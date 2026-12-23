@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Separate package; debug VM service needs loopback networking. Test blocks HTTP clients. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove"/>
+    <application android:label="동파 오프라인 QA" tools:replace="android:label"/>
+</manifest>

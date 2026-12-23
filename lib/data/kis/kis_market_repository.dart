@@ -1,0 +1,327 @@
+import '../../core/date_format.dart';
+import '../../core/error.dart';
+import '../../core/logger.dart';
+import '../../domain/market/market_models.dart';
+import 'kis_client.dart';
+import 'kis_endpoints.dart';
+
+abstract interface class KisMarketClient {
+  Future<Map<String, dynamic>> get(
+    String path, {
+    required String trId,
+    required Map<String, String> params,
+  });
+}
+
+final class LiveKisMarketClient implements KisMarketClient {
+  const LiveKisMarketClient(this._client);
+
+  final KisClient _client;
+
+  @override
+  Future<Map<String, dynamic>> get(
+    String path, {
+    required String trId,
+    required Map<String, String> params,
+  }) {
+    return _client.get(path, trId: trId, params: params);
+  }
+}
+
+abstract interface class MarketRateLimiter {
+  Future<void> waitTurn();
+  Future<void> backoffFor(Object error);
+}
+
+final class FixedIntervalMarketRateLimiter implements MarketRateLimiter {
+  FixedIntervalMarketRateLimiter({
+    this.interval = const Duration(milliseconds: 250),
+    this.rateLimitBackoff = const Duration(seconds: 1),
+  });
+
+  final Duration interval;
+  final Duration rateLimitBackoff;
+  DateTime? _lastRequestAt;
+
+  @override
+  Future<void> waitTurn() async {
+    final lastRequestAt = _lastRequestAt;
+    final now = DateTime.now();
+    if (lastRequestAt != null) {
+      final elapsed = now.difference(lastRequestAt);
+      final remaining = interval - elapsed;
+      if (!remaining.isNegative) {
+        await Future.delayed(remaining);
+      }
+    }
+    _lastRequestAt = DateTime.now();
+  }
+
+  @override
+  Future<void> backoffFor(Object error) async {
+    if (_isKisRateLimitError(error)) {
+      await Future.delayed(rateLimitBackoff);
+    }
+  }
+}
+
+final class KisMarketRepository {
+  KisMarketRepository({
+    required KisMarketClient client,
+    MarketRateLimiter? rateLimiter,
+    DateTime Function()? now,
+  }) : _client = client,
+       _rateLimiter = rateLimiter ?? FixedIntervalMarketRateLimiter(),
+       _now = now ?? DateTime.now;
+
+  final KisMarketClient _client;
+  final MarketRateLimiter _rateLimiter;
+  final DateTime Function() _now;
+
+  Future<MarketQuote> getQuote(MarketSymbol symbol) async {
+    await _rateLimiter.waitTurn();
+    final raw = await _client.get(
+      KisEndpoints.currentPrice,
+      trId: TrIds.overseasPrice,
+      params: {
+        'AUTH': '',
+        'EXCD': symbol.quoteExchangeCode,
+        'SYMB': symbol.normalizedSymbol,
+      },
+    );
+    return _mapQuote(symbol, raw);
+  }
+
+  Future<List<MarketWatchItem>> getWatchQuotes(
+    List<MarketSymbol> symbols,
+  ) async {
+    final rows = <MarketWatchItem>[];
+    for (final symbol in symbols) {
+      try {
+        final quote = await getQuote(symbol);
+        rows.add(MarketWatchItem(symbol: symbol, quote: quote));
+      } catch (error) {
+        await _rateLimiter.backoffFor(error);
+        rows.add(
+          MarketWatchItem(symbol: symbol, quote: _staleQuote(symbol, error)),
+        );
+      }
+    }
+    return rows;
+  }
+
+  Future<List<MarketChartBar>> getChartBars(
+    MarketSymbol symbol,
+    MarketChartInterval interval,
+  ) async {
+    return _getChartBarsPage(symbol, interval, endDate: _now());
+  }
+
+  Future<List<MarketChartBar>> getDailyChartBars(
+    MarketSymbol symbol, {
+    required int minimumBars,
+  }) async {
+    if (minimumBars <= 0) return const [];
+    final barsByDate = <DateTime, MarketChartBar>{};
+    var endDate = _now();
+    for (var page = 0; page < 6 && barsByDate.length < minimumBars; page += 1) {
+      final pageBars = await _getChartBarsPage(
+        symbol,
+        MarketChartInterval.oneDay,
+        endDate: endDate,
+      );
+      if (pageBars.isEmpty) break;
+      final beforeCount = barsByDate.length;
+      for (final bar in pageBars) {
+        barsByDate.putIfAbsent(bar.time, () => bar);
+      }
+      if (barsByDate.length == beforeCount) break;
+      endDate = pageBars.first.time.subtract(const Duration(days: 1));
+    }
+    final merged = barsByDate.values.toList()
+      ..sort((a, b) => a.time.compareTo(b.time));
+    return merged;
+  }
+
+  Future<List<MarketChartBar>> _getChartBarsPage(
+    MarketSymbol symbol,
+    MarketChartInterval interval, {
+    required DateTime endDate,
+  }) async {
+    final candidates = _chartExchangeCandidates(symbol);
+    for (var index = 0; index < candidates.length; index += 1) {
+      final exchangeCode = candidates[index];
+      await _rateLimiter.waitTurn();
+      final Map<String, dynamic> raw;
+      try {
+        raw = await _getChartBarsRaw(
+          symbol,
+          interval,
+          exchangeCode,
+          endDate: endDate,
+        );
+      } on KisApiError catch (error) {
+        if (_isKisRateLimitError(error) || index == candidates.length - 1) {
+          rethrow;
+        }
+        appLogger.d(
+          'KIS dailyprice retry ${symbol.normalizedSymbol} '
+          '${interval.label} $exchangeCode: ${error.message}',
+        );
+        continue;
+      }
+      final bars = _mapChartBars(raw);
+      appLogger.d(
+        'KIS dailyprice bars ${symbol.normalizedSymbol} '
+        '${interval.label} $exchangeCode: '
+        'raw=${_rawChartRowCount(raw)} mapped=${bars.length}',
+      );
+      if (bars.isNotEmpty) return bars;
+    }
+    return const [];
+  }
+
+  Future<Map<String, dynamic>> _getChartBarsRaw(
+    MarketSymbol symbol,
+    MarketChartInterval interval,
+    String exchangeCode, {
+    required DateTime endDate,
+  }) {
+    return _client.get(
+      KisEndpoints.overseasDailyPrice,
+      trId: TrIds.overseasDailyPrice,
+      params: {
+        'AUTH': '',
+        'EXCD': exchangeCode,
+        'SYMB': symbol.normalizedSymbol,
+        'GUBN': interval.rangePolicy.dailyPriceMode,
+        'BYMD': dateCompact(endDate),
+        'MODP': '1',
+      },
+    );
+  }
+
+  MarketQuote _mapQuote(MarketSymbol symbol, Map<String, dynamic> raw) {
+    final outputRaw = raw['output'];
+    final output = outputRaw is Map<String, dynamic>
+        ? outputRaw
+        : const <String, dynamic>{};
+    return MarketQuote.fromKisPriceStrings(
+      symbol: symbol,
+      price: _field(output, 'last', 'ovrs_nmix_prpr'),
+      previousClose: _field(output, 'base'),
+      changeRate: _field(output, 'rate'),
+      volume: _field(output, 'tvol', 'acml_vol'),
+      fetchedAt: _now(),
+    );
+  }
+
+  MarketQuote _staleQuote(MarketSymbol symbol, Object error) {
+    final message = switch (error) {
+      KisApiError(:final code, :final message) when code != null =>
+        '$code $message',
+      KisApiError(:final message) => message,
+      _ => error.toString(),
+    };
+    return MarketQuote(
+      symbol: symbol,
+      price: 0,
+      previousClose: 0,
+      change: 0,
+      changeRate: 0,
+      volume: 0,
+      fetchedAt: _now(),
+      status: MarketDataStatus.stale,
+      message: message,
+    );
+  }
+}
+
+List<MarketChartBar> _mapChartBars(Map<String, dynamic> raw) {
+  final output = raw['output2'];
+  final rows = output is List ? output : const [];
+  final bars = <MarketChartBar>[];
+  for (final row in rows) {
+    if (row is! Map<String, dynamic>) continue;
+    final time = _parseYmd(_field(row, 'xymd', 'date'));
+    final open = double.tryParse(_field(row, 'open', 'ovrs_nmix_oprc'));
+    final high = double.tryParse(_field(row, 'high', 'ovrs_nmix_hgpr'));
+    final low = double.tryParse(_field(row, 'low', 'ovrs_nmix_lwpr'));
+    final close = double.tryParse(_field(row, 'clos', 'ovrs_nmix_prpr'));
+    final volume = int.tryParse(
+      _field(row, 'tvol', 'acml_vol').replaceAll(',', ''),
+    );
+    if (time == null ||
+        open == null ||
+        high == null ||
+        low == null ||
+        close == null ||
+        !open.isFinite ||
+        !high.isFinite ||
+        !low.isFinite ||
+        !close.isFinite ||
+        open <= 0 ||
+        high <= 0 ||
+        low <= 0 ||
+        close <= 0) {
+      continue;
+    }
+    bars.add(
+      MarketChartBar(
+        time: time,
+        open: open,
+        high: high,
+        low: low,
+        close: close,
+        volume: volume ?? 0,
+      ),
+    );
+  }
+  bars.sort((a, b) => a.time.compareTo(b.time));
+  return bars;
+}
+
+int _rawChartRowCount(Map<String, dynamic> raw) {
+  final output = raw['output2'];
+  return output is List ? output.length : 0;
+}
+
+List<String> _chartExchangeCandidates(MarketSymbol symbol) {
+  const supported = ['AMS', 'NYS', 'NAS'];
+  final primary = symbol.quoteExchangeCode;
+  final candidates = <String>[primary];
+  for (final exchangeCode in supported) {
+    if (exchangeCode != primary) candidates.add(exchangeCode);
+  }
+  return candidates;
+}
+
+DateTime? _parseYmd(String value) {
+  if (value.length != 8) return null;
+  final year = int.tryParse(value.substring(0, 4));
+  final month = int.tryParse(value.substring(4, 6));
+  final day = int.tryParse(value.substring(6, 8));
+  if (year == null || month == null || day == null) return null;
+  final result = DateTime.utc(year, month, day);
+  if (year < 1900 ||
+      result.year != year ||
+      result.month != month ||
+      result.day != day) {
+    return null;
+  }
+  return result;
+}
+
+String _field(Map<String, dynamic> output, String key, [String? fallbackKey]) {
+  final value =
+      output[key] ?? (fallbackKey == null ? null : output[fallbackKey]);
+  return value?.toString() ?? '';
+}
+
+bool _isKisRateLimitError(Object error) {
+  return switch (error) {
+    KisApiError(:final code, :final message) =>
+      code == 'EGW00201' || message.contains('EGW00201'),
+    _ => error.toString().contains('EGW00201'),
+  };
+}

@@ -1,0 +1,5 @@
+# Fixture hashes are calculated on UTF-8 bytes with LF line endings.
+test/fixtures/**/*.json text eol=lf
+*.png binary
+android/gradlew text eol=lf
+android/gradlew.bat text eol=crlf

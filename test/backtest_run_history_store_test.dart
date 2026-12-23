@@ -1,0 +1,420 @@
+// BacktestRunHistoryStore 단위 테스트. 직렬화 라운드트립, 최근 N건 상한,
+// 손상 파일 폴백(JsonStore의 자가치유에 위임)을 검증한다.
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:trade_bot/data/backtest/backtest_run_history_store.dart';
+import 'package:trade_bot/data/persistence/paths.dart';
+import 'package:trade_bot/domain/backtest/backtest_scenario.dart';
+import 'package:trade_bot/domain/backtest/backtest_stats.dart';
+import 'package:trade_bot/domain/backtest/benchmark.dart';
+import 'package:trade_bot/domain/backtest/monte_carlo.dart';
+
+import 'support/fake_path_provider.dart';
+
+const _stats = BacktestStats(
+  totalReturnRate: 0.12,
+  cagr: 0.14,
+  sharpe: 1.1,
+  sortino: 1.3,
+  calmar: 2.0,
+  maxDrawdownRate: 0.12,
+  maxDrawdownDays: 10,
+  sqn: 1.8,
+  meanProfitPValue: 0.04,
+  profitFactor: 1.6,
+  winRate: 0.5,
+  maxConsecutiveWins: 2,
+  maxConsecutiveLosses: 1,
+  tradeCount: 2,
+  annualVolatility: 0.2,
+  exposureTimeRate: 0.6,
+  avgHoldingDays: 14,
+  bestTradePnl: 192,
+  worstTradePnl: -50,
+  avgWinPnl: 192,
+  avgLossPnl: -50,
+  expectancy: 71,
+  kellyFraction: 0.3,
+);
+
+const _benchmark = BenchmarkStats(
+  totalReturnRate: 0.08,
+  cagr: 0.09,
+  maxDrawdownRate: 0.1,
+);
+
+const _monteCarlo = MonteCarloResult(
+  pathCount: 500,
+  tradeCount: 2,
+  totalReturn: (p05: -0.05, p25: 0.02, p50: 0.10, p75: 0.18, p95: 0.30),
+  maxDrawdown: (p05: 0.05, p25: 0.09, p50: 0.14, p75: 0.20, p95: 0.28),
+  lossProbability: 0.15,
+);
+
+BacktestRunHistoryEntry _entry({
+  required String id,
+  DateTime? executedAt,
+  BacktestStrategy strategy = BacktestStrategy.dongpa,
+  bool withMonteCarlo = true,
+}) => BacktestRunHistoryEntry(
+  id: id,
+  executedAt: executedAt ?? DateTime(2026, 7, 15, 10, 0),
+  strategy: strategy,
+  symbol: 'SOXL',
+  startDate: DateTime(2022, 1, 3),
+  endDate: DateTime(2026, 1, 1),
+  slippageBps: 5,
+  configSnapshot: dongpaConfigSnapshot(
+    seedSplit: 7,
+    initialCapital: 13000,
+    safeBuyRate: 0.03,
+    safeSellRate: 0.02,
+    safeHoldDays: 20,
+    aggressiveBuyRate: 0.05,
+    aggressiveSellRate: 0.04,
+    aggressiveHoldDays: 7,
+    renewalPeriod: 10,
+    profitCompoundRate: 0.8,
+    lossCompoundRate: 0.3,
+    commissionRate: 0.0007,
+  ),
+  stats: _stats,
+  benchmark: _benchmark,
+  monteCarlo: withMonteCarlo
+      ? BacktestHistoryMonteCarloSummary.fromResult(_monteCarlo)
+      : null,
+);
+
+void main() {
+  group('BacktestRunHistoryEntry 직렬화', () {
+    test('toJson -> fromJson 라운드트립이 모든 필드를 보존한다(몬테카를로 포함)', () {
+      final original = _entry(id: 'e1');
+      final restored = BacktestRunHistoryEntry.fromJson(original.toJson());
+
+      expect(restored.id, original.id);
+      expect(restored.executedAt, original.executedAt);
+      expect(restored.strategy, original.strategy);
+      expect(restored.symbol, original.symbol);
+      expect(restored.startDate, original.startDate);
+      expect(restored.endDate, original.endDate);
+      expect(restored.slippageBps, original.slippageBps);
+      expect(restored.configSnapshot, original.configSnapshot);
+      expect(restored.stats.totalReturnRate, original.stats.totalReturnRate);
+      expect(restored.stats.sharpe, original.stats.sharpe);
+      expect(restored.stats.meanProfitPValue, original.stats.meanProfitPValue);
+      expect(
+        restored.benchmark.totalReturnRate,
+        original.benchmark.totalReturnRate,
+      );
+      expect(
+        restored.monteCarlo?.totalReturnP50,
+        original.monteCarlo?.totalReturnP50,
+      );
+      expect(
+        restored.monteCarlo?.lossProbability,
+        original.monteCarlo?.lossProbability,
+      );
+    });
+
+    test('몬테카를로/종료일이 없으면 null로 왕복 보존된다', () {
+      final original = BacktestRunHistoryEntry(
+        id: 'e2',
+        executedAt: DateTime(2026, 7, 15),
+        strategy: BacktestStrategy.breakout,
+        symbol: 'QQQ',
+        startDate: DateTime(2023, 1, 1),
+        slippageBps: 0,
+        configSnapshot: breakoutConfigSnapshot(
+          initialCapital: 10000,
+          entryChannelDays: 20,
+          exitChannelDays: 10,
+          atrPeriod: 20,
+          riskPerTradeRate: 0.01,
+          stopLossAtrMultiple: 2.0,
+          maxUnits: 4,
+          pyramidSpacingAtrMultiple: 0.5,
+          commissionRate: 0.0007,
+        ),
+        stats: _stats,
+        benchmark: _benchmark,
+      );
+      final restored = BacktestRunHistoryEntry.fromJson(original.toJson());
+
+      expect(restored.endDate, isNull);
+      expect(restored.monteCarlo, isNull);
+      expect(restored.strategy, BacktestStrategy.breakout);
+      expect(restored.configSnapshot['entryChannelDays'], 20);
+    });
+
+    test('meanProfitPValue가 null이면 왕복 보존된다', () {
+      final original = _entry(id: 'e3').stats;
+      final withNullP = BacktestStats(
+        totalReturnRate: original.totalReturnRate,
+        cagr: original.cagr,
+        sharpe: original.sharpe,
+        sortino: original.sortino,
+        calmar: original.calmar,
+        maxDrawdownRate: original.maxDrawdownRate,
+        maxDrawdownDays: original.maxDrawdownDays,
+        sqn: original.sqn,
+        meanProfitPValue: null,
+        profitFactor: original.profitFactor,
+        winRate: original.winRate,
+        maxConsecutiveWins: original.maxConsecutiveWins,
+        maxConsecutiveLosses: original.maxConsecutiveLosses,
+        tradeCount: original.tradeCount,
+      );
+      final entry = BacktestRunHistoryEntry(
+        id: 'e3',
+        executedAt: DateTime(2026, 7, 15),
+        strategy: BacktestStrategy.dongpa,
+        symbol: 'SOXL',
+        startDate: DateTime(2022, 1, 3),
+        slippageBps: 0,
+        configSnapshot: const {},
+        stats: withNullP,
+        benchmark: _benchmark,
+      );
+      final restored = BacktestRunHistoryEntry.fromJson(entry.toJson());
+      expect(restored.stats.meanProfitPValue, isNull);
+    });
+
+    test('V2 출금 포함 성과와 종료일 경고를 왕복 보존한다', () {
+      final original = BacktestRunHistoryEntry(
+        id: 'v2-cashflow',
+        executedAt: DateTime(2026, 7, 17),
+        strategy: BacktestStrategy.dongpaV2,
+        symbol: 'SOXL',
+        startDate: DateTime(2025, 1, 2),
+        slippageBps: 7,
+        configSnapshot: const {'maxHorses': 7},
+        stats: _stats,
+        totalWealthStats: const BacktestStats(
+          totalReturnRate: 0.22,
+          cagr: 0.2,
+          sharpe: 1,
+          sortino: 1,
+          calmar: 1,
+          maxDrawdownRate: 0.1,
+          maxDrawdownDays: 1,
+          sqn: 1,
+          meanProfitPValue: 0.1,
+          profitFactor: 2,
+          winRate: 0.5,
+          maxConsecutiveWins: 1,
+          maxConsecutiveLosses: 1,
+          tradeCount: 2,
+        ),
+        cumulativeContributions: 200,
+        cumulativeWithdrawals: 300,
+        pendingForcedExitCount: 1,
+        benchmark: _benchmark,
+        schemaVersion: 3,
+      );
+
+      final restored = BacktestRunHistoryEntry.fromJson(original.toJson());
+      expect(restored.strategy, BacktestStrategy.dongpaV2);
+      expect(restored.totalWealthStats?.totalReturnRate, 0.22);
+      expect(restored.cumulativeContributions, 200);
+      expect(restored.cumulativeWithdrawals, 300);
+      expect(restored.pendingForcedExitCount, 1);
+    });
+
+    test('Infinity Calmar/Profit Factor는 JSON 문자열로 안전하게 왕복한다', () {
+      final base = _entry(id: 'nonfinite');
+      final entry = BacktestRunHistoryEntry(
+        id: base.id,
+        executedAt: base.executedAt,
+        strategy: base.strategy,
+        symbol: base.symbol,
+        startDate: base.startDate,
+        endDate: base.endDate,
+        slippageBps: base.slippageBps,
+        configSnapshot: base.configSnapshot,
+        stats: const BacktestStats(
+          totalReturnRate: 0.1,
+          cagr: 0.1,
+          sharpe: 0,
+          sortino: 0,
+          calmar: double.infinity,
+          maxDrawdownRate: 0,
+          maxDrawdownDays: 0,
+          sqn: 0,
+          meanProfitPValue: null,
+          profitFactor: double.infinity,
+          winRate: 1,
+          maxConsecutiveWins: 1,
+          maxConsecutiveLosses: 0,
+          tradeCount: 1,
+        ),
+        benchmark: base.benchmark,
+      );
+      final json = entry.toJson();
+      final stats = json['stats']! as Map<String, dynamic>;
+      expect(stats['calmar'], 'Infinity');
+      expect(stats['profitFactor'], 'Infinity');
+      final restored = BacktestRunHistoryEntry.fromJson(json);
+      expect(restored.stats.calmar.isInfinite, isTrue);
+      expect(restored.stats.profitFactor.isInfinite, isTrue);
+    });
+  });
+
+  group('BacktestRunHistoryStore', () {
+    late Directory tempDir;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync(
+        'backtest_run_history_store_test',
+      );
+      PathProviderPlatform.instance = FakePathProviderPlatform(tempDir);
+    });
+
+    tearDown(() {
+      tempDir.deleteSync(recursive: true);
+    });
+
+    test('기록이 없으면 load()는 빈 리스트다', () async {
+      const store = BacktestRunHistoryStore();
+      expect(await store.load(), isEmpty);
+    });
+
+    test('append로 저장한 기록을 load에서 최신순으로 읽어온다', () async {
+      const store = BacktestRunHistoryStore();
+      await store.append(_entry(id: 'old', executedAt: DateTime(2026, 7, 10)));
+      await store.append(_entry(id: 'new', executedAt: DateTime(2026, 7, 15)));
+
+      final all = await store.load();
+      expect(all.map((e) => e.id).toList(), ['new', 'old']);
+    });
+
+    test('최근 30건을 초과하면 오래된 기록부터 삭제된다', () async {
+      const store = BacktestRunHistoryStore();
+      // 오래된 것부터 33건 append(각기 다른 시각) → 최신 30건만 남아야 한다.
+      for (var i = 0; i < 33; i++) {
+        await store.append(
+          _entry(
+            id: 'e$i',
+            executedAt: DateTime(2026, 1, 1).add(Duration(minutes: i)),
+          ),
+        );
+      }
+
+      final all = await store.load();
+      expect(all, hasLength(BacktestRunHistoryStore.maxEntries));
+      // 가장 최근(마지막 append, i=32)이 맨 앞이고 가장 오래된 3건(e0,e1,e2)은
+      // 상한 초과로 삭제되어 없어야 한다.
+      expect(all.first.id, 'e32');
+      expect(all.map((e) => e.id), isNot(contains('e0')));
+      expect(all.map((e) => e.id), isNot(contains('e1')));
+      expect(all.map((e) => e.id), isNot(contains('e2')));
+      expect(all.map((e) => e.id), contains('e3'));
+    });
+
+    test('delete는 지정한 id만 지운다', () async {
+      const store = BacktestRunHistoryStore();
+      await store.append(_entry(id: 'a', executedAt: DateTime(2026, 7, 1)));
+      await store.append(_entry(id: 'b', executedAt: DateTime(2026, 7, 2)));
+
+      final updated = await store.delete('a');
+      expect(updated.map((e) => e.id), ['b']);
+      expect((await store.load()).map((e) => e.id), ['b']);
+    });
+
+    test('동시 append는 어느 실행 기록도 유실하지 않는다', () async {
+      const store = BacktestRunHistoryStore();
+
+      await Future.wait([
+        for (var i = 0; i < 12; i++)
+          store.append(
+            _entry(
+              id: 'concurrent-$i',
+              executedAt: DateTime(2026, 7, 15).add(Duration(minutes: i)),
+            ),
+          ),
+      ]);
+
+      final ids = (await store.load()).map((entry) => entry.id).toSet();
+      expect(ids, {for (var i = 0; i < 12; i++) 'concurrent-$i'});
+    });
+
+    test('손상된 JSON 파일은 JsonStore 자가치유로 빈 리스트를 반환한다', () async {
+      const store = BacktestRunHistoryStore();
+      final path = await AppPaths.backtestRunHistoryFile();
+      await File(path).parent.create(recursive: true);
+      await File(path).writeAsString('{ not valid json');
+
+      final all = await store.load();
+      expect(all, isEmpty);
+      expect(File('$path.corrupt').existsSync(), isTrue);
+    });
+  });
+
+  group('computeBacktestConfigHash', () {
+    test('같은 입력은 항상 같은 해시(결정론)', () {
+      String hash() => computeBacktestConfigHash(
+        symbol: 'SOXL',
+        startDate: DateTime(2026, 3, 5),
+        endDate: DateTime(2026, 7, 1),
+        slippageBps: 5,
+        configSnapshot: {'seedSplit': 7, 'initialCapital': 13000},
+        engineConfigSnapshot: {'b': 2, 'a': 1},
+      );
+      expect(hash(), hash());
+      expect(hash(), hasLength(16));
+    });
+
+    test('맵 키 순서와 무관하게 동일 해시(canonical)', () {
+      final h1 = computeBacktestConfigHash(
+        symbol: 'SOXL',
+        startDate: DateTime(2026, 3, 5),
+        slippageBps: 5,
+        configSnapshot: {'a': 1, 'b': 2},
+      );
+      final h2 = computeBacktestConfigHash(
+        symbol: 'SOXL',
+        startDate: DateTime(2026, 3, 5),
+        slippageBps: 5,
+        configSnapshot: {'b': 2, 'a': 1},
+      );
+      expect(h1, h2);
+    });
+
+    test('입력이 다르면 해시가 다르다', () {
+      final base = computeBacktestConfigHash(
+        symbol: 'SOXL',
+        startDate: DateTime(2026, 3, 5),
+        slippageBps: 5,
+        configSnapshot: {'seedSplit': 7},
+      );
+      final different = computeBacktestConfigHash(
+        symbol: 'SOXL',
+        startDate: DateTime(2026, 3, 5),
+        slippageBps: 5,
+        configSnapshot: {'seedSplit': 5},
+      );
+      expect(base, isNot(different));
+    });
+
+    test('configHash는 JSON 왕복에서 보존되고 레거시는 null', () {
+      final entry = BacktestRunHistoryEntry(
+        id: '1',
+        executedAt: DateTime(2026, 7, 24),
+        strategy: BacktestStrategy.dongpa,
+        symbol: 'SOXL',
+        startDate: DateTime(2026, 3, 5),
+        slippageBps: 5,
+        configSnapshot: const {'seedSplit': 7},
+        stats: _stats,
+        benchmark: _benchmark,
+        configHash: 'abcd1234abcd1234',
+      );
+      final restored = BacktestRunHistoryEntry.fromJson(entry.toJson());
+      expect(restored.configHash, 'abcd1234abcd1234');
+
+      final legacyJson = entry.toJson()..remove('configHash');
+      expect(BacktestRunHistoryEntry.fromJson(legacyJson).configHash, isNull);
+    });
+  });
+}

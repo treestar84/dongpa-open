@@ -1,0 +1,11 @@
+{
+  "source": "synthetic-v1",
+  "sessions": 614,
+  "files": {
+    "SOXL.json": "206b796709e78a75a07631e59382f21f42b8b6cfd5aece766137e65994983d6a",
+    "QQQ.json": "cf304b837419f94c53729396fb5d2d6527317c18b9b378ecac0dec9645f2611a",
+    "SGOV.json": "6ab0c68581bebe447dfef101d770d2c34e2957b83e5dd614109b87a1aae69ec2",
+    "distributions.json": "dbd3201142c294beed3af758d285985a3987b3d9ac6698ca25d7abe119f161e3",
+    "distribution-reference.json": "8ee7344cbcf1b2cff6a027c81cc47b16cd1a30605794a7b41d1dd11bae8bad4a"
+  }
+}

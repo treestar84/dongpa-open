@@ -1,0 +1,133 @@
+{
+  "start": "2026-01-02",
+  "through": "2026-11-30",
+  "priorCutoff": "2026-11-11",
+  "sessions": 229,
+  "addedSessions": 12,
+  "initialUsd": 13000.0,
+  "defaultCommissionPerSide": 0.0007,
+  "snapshotSha256": "80f9122704ae032cf789ef1f093aa0b7e9054e8d8572adf85799b1276d68e3c2",
+  "model": "funded-loop-replay-v1",
+  "display": {
+    "defaultCase": "dial_40",
+    "labels": {
+      "dial_20": "큰루프 다이얼 20",
+      "dial_40": "큰루프 다이얼 40",
+      "dial_70": "큰루프 다이얼 70",
+      "dongpa_soxl": "동파 SOXL 단독",
+      "breakout_soxl": "돌파 SOXL 단독",
+      "bond_sgov": "SGOV 단독",
+      "fixed_25_75": "동파 25%·SGOV 75% 고정 목표",
+      "soxl_buy_hold": "SOXL 매수 후 보유"
+    },
+    "feeComparison": {
+      "baseCase": "dial_40",
+      "perSide": {
+        "dial_40": 0.0007,
+        "dial_40_17bps": 0.0017,
+        "dial_40_32bps": 0.0032
+      }
+    },
+    "assumptions": "다이얼 사례는 동파·돌파·SGOV를 배분합니다. 종가 체결과 매수·매도 각각의 수수료를 가정했습니다. 세금·환전·호가 차이와 실제 부분체결은 별도입니다."
+  },
+  "cases": {
+    "dial_20": {
+      "return": 0.01743307692307683,
+      "maxDrawdown": 0.0527894451363623,
+      "finalEquity": 13226.63,
+      "feesUsd": 33.19,
+      "turnoverUsd": 47447.74,
+      "fills": 84,
+      "monthReturn": -0.0157864032300552,
+      "extensionReturn": -0.013979268160860037
+    },
+    "dial_40": {
+      "return": 0.05703076923076922,
+      "maxDrawdown": 0.09484648358252568,
+      "finalEquity": 13741.4,
+      "feesUsd": 58.67,
+      "turnoverUsd": 83850.98,
+      "fills": 100,
+      "monthReturn": -0.028050683336657722,
+      "extensionReturn": -0.02091773554362031
+    },
+    "dial_70": {
+      "return": 0.09490923076923075,
+      "maxDrawdown": 0.1480265996691451,
+      "finalEquity": 14233.82,
+      "feesUsd": 96.11,
+      "turnoverUsd": 137325.79,
+      "fills": 107,
+      "monthReturn": -0.04838877894849447,
+      "extensionReturn": -0.040876146529348234
+    },
+    "dongpa_soxl": {
+      "return": 0.04740999999999995,
+      "maxDrawdown": 0.2194829668603413,
+      "finalEquity": 13616.33,
+      "feesUsd": 139.33,
+      "turnoverUsd": 199042.39,
+      "fills": 75,
+      "monthReturn": -0.07955417323782099,
+      "extensionReturn": -0.07581198768231678
+    },
+    "breakout_soxl": {
+      "return": 0.723493076923077,
+      "maxDrawdown": 0.26829281940460703,
+      "finalEquity": 22405.41,
+      "feesUsd": 35.32,
+      "turnoverUsd": 50452.17,
+      "fills": 18,
+      "monthReturn": 0.0,
+      "extensionReturn": 0.0
+    },
+    "bond_sgov": {
+      "return": 0.03170461538461544,
+      "maxDrawdown": 0.0006815384615385112,
+      "finalEquity": 13412.16,
+      "feesUsd": 9.14,
+      "turnoverUsd": 13054.66,
+      "fills": 3,
+      "monthReturn": 0.003000290157672225,
+      "extensionReturn": 0.0018450101811695596
+    },
+    "fixed_25_75": {
+      "return": 0.031324615384615395,
+      "maxDrawdown": 0.0555162212589656,
+      "finalEquity": 13407.22,
+      "feesUsd": 37.09,
+      "turnoverUsd": 52994.27,
+      "fills": 82,
+      "monthReturn": -0.018022762279274906,
+      "extensionReturn": -0.017668056821478983
+    },
+    "dial_40_17bps": {
+      "return": 0.050452307692307574,
+      "maxDrawdown": 0.09607937737686034,
+      "finalEquity": 13655.88,
+      "feesUsd": 142.9,
+      "turnoverUsd": 84052.02,
+      "fills": 100,
+      "monthReturn": -0.028634756061127753,
+      "extensionReturn": -0.0211764908266745
+    },
+    "dial_40_32bps": {
+      "return": 0.04064846153846147,
+      "maxDrawdown": 0.09800979876174509,
+      "finalEquity": 13528.43,
+      "feesUsd": 268.63,
+      "turnoverUsd": 83951.43,
+      "fills": 100,
+      "monthReturn": -0.029492364884350586,
+      "extensionReturn": -0.021518247583889427
+    },
+    "soxl_buy_hold": {
+      "return": -0.15976692307692297,
+      "maxDrawdown": 0.8965081199968565,
+      "finalEquity": 10923.03,
+      "feesUsd": 9.06,
+      "monthReturn": -0.4843816160341158,
+      "extensionReturn": -0.398672160794061
+    }
+  }
+}

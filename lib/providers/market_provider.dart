@@ -1,0 +1,488 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../data/kis/kis_market_repository.dart';
+import '../data/kis/kis_realtime_client.dart';
+import '../data/kiwoom/kiwoom_repository.dart';
+import '../domain/market/market_models.dart';
+import 'kis_provider.dart';
+import 'kiwoom_provider.dart';
+
+enum MarketSortMode { watchlist, symbol, price, changeRate }
+
+final class MarketDataMode {
+  const MarketDataMode({
+    required this.isDemo,
+    required this.label,
+    this.supportsDailyBars = true,
+  });
+
+  final bool isDemo;
+  final bool supportsDailyBars;
+  final String label;
+}
+
+abstract interface class MarketQuoteRepository {
+  Future<List<MarketWatchItem>> getWatchQuotes(List<MarketSymbol> symbols);
+
+  Future<List<MarketChartBar>> getChartBars(
+    MarketSymbol symbol,
+    MarketChartInterval interval,
+  );
+
+  Future<List<MarketChartBar>> getIndicatorChartBars(MarketSymbol symbol);
+}
+
+const defaultMarketSymbols = [
+  MarketSymbol(
+    symbol: 'SOXL',
+    name: 'Direxion Daily Semiconductor Bull 3X',
+    exchange: 'AMEX',
+  ),
+  MarketSymbol(symbol: 'QQQ', name: 'Invesco QQQ Trust', exchange: 'NASD'),
+  MarketSymbol(
+    symbol: 'TQQQ',
+    name: 'ProShares UltraPro QQQ',
+    exchange: 'NASD',
+  ),
+  MarketSymbol(symbol: 'SPY', name: 'SPDR S&P 500 ETF', exchange: 'AMEX'),
+  MarketSymbol(symbol: 'AAPL', name: 'Apple Inc.', exchange: 'NASD'),
+  // Observation universe only; does not enable strategy execution.
+  MarketSymbol(symbol: 'RSP', name: 'S&P 500 동일가중 ETF', exchange: 'AMEX'),
+  MarketSymbol(symbol: 'IWM', name: '러셀 2000 · 미국 소형주 ETF', exchange: 'AMEX'),
+  MarketSymbol(symbol: 'SOXX', name: '반도체 ETF · iShares', exchange: 'NASD'),
+  MarketSymbol(symbol: 'AIQ', name: 'AI·빅데이터 ETF · Global X', exchange: 'NASD'),
+  MarketSymbol(
+    symbol: 'GRID',
+    name: '전력망·인프라 ETF · First Trust',
+    exchange: 'NASD',
+  ),
+  MarketSymbol(
+    symbol: 'CIBR',
+    name: '사이버보안 ETF · First Trust',
+    exchange: 'NASD',
+  ),
+  MarketSymbol(
+    symbol: 'URA',
+    name: '우라늄·원전 산업 ETF · Global X',
+    exchange: 'AMEX',
+  ),
+  MarketSymbol(symbol: 'SGOV', name: '미국 초단기 국채 ETF · 0–3개월', exchange: 'NYSE'),
+  MarketSymbol(symbol: 'IEF', name: '미국 중기 국채 ETF · 7–10년', exchange: 'NASD'),
+  MarketSymbol(symbol: 'GLD', name: '금 현물 신탁 · SPDR', exchange: 'AMEX'),
+  MarketSymbol(
+    symbol: 'CHIP',
+    name: '반도체 장비·제조 ETF · REX',
+    exchange: 'NASD',
+    observationNote:
+        '2026-09-23 설정된 신생 ETF입니다. 장기 지표의 이력이 부족할 수 있으며 거래량·스프레드를 함께 확인하세요.',
+  ),
+  MarketSymbol(symbol: 'ASML', name: '반도체 장비 · 노광 · ASML', exchange: 'NASD'),
+  MarketSymbol(
+    symbol: 'AMAT',
+    name: '반도체 장비 · 소재공학 · Applied Materials',
+    exchange: 'NASD',
+  ),
+  MarketSymbol(
+    symbol: 'LRCX',
+    name: '반도체 장비 · 식각·증착 · Lam Research',
+    exchange: 'NASD',
+  ),
+  MarketSymbol(symbol: 'KLAC', name: '반도체 장비 · 검사·계측 · KLA', exchange: 'NASD'),
+  MarketSymbol(
+    symbol: 'QYLD',
+    name: '나스닥 100 커버드콜 ETF · Global X',
+    exchange: 'NASD',
+    observationNote: _coveredCallNote,
+  ),
+  MarketSymbol(
+    symbol: 'XYLD',
+    name: 'S&P 500 커버드콜 ETF · Global X',
+    exchange: 'AMEX',
+    observationNote: _coveredCallNote,
+  ),
+  MarketSymbol(
+    symbol: 'JEPI',
+    name: '미국 주식 커버드콜형 인컴 · ELN',
+    exchange: 'AMEX',
+    observationNote: _elnIncomeNote,
+  ),
+  MarketSymbol(
+    symbol: 'JEPQ',
+    name: '나스닥 커버드콜형 인컴 · ELN',
+    exchange: 'NASD',
+    observationNote: _elnIncomeNote,
+  ),
+];
+
+const _coveredCallNote =
+    '콜 매도로 상승 수익이 제한될 수 있습니다. 분배율은 확정 수익률이 아니며, 가격 차트·지표는 분배금 재투자 총수익을 계산하지 않습니다.';
+const _elnIncomeNote =
+    '액티브 주식·ELN 옵션 인컴으로 ELN 발행사·유동성 위험도 있습니다. 분배율은 확정 수익률이 아니며, 가격 차트·지표는 분배금 재투자 총수익을 계산하지 않습니다.';
+
+final marketQuoteRepositoryProvider = Provider<MarketQuoteRepository?>((ref) {
+  final client = ref.watch(kisClientProvider).valueOrNull;
+  if (client != null) {
+    return _LiveMarketQuoteRepository(
+      KisMarketRepository(client: LiveKisMarketClient(client)),
+    );
+  }
+  final kiwoomRepo = ref.watch(kiwoomRepositoryProvider).valueOrNull;
+  if (kiwoomRepo != null) {
+    return _KiwoomMarketQuoteRepository(kiwoomRepo);
+  }
+  return null;
+});
+
+final marketRealtimeClientProvider = Provider<MarketRealtimeClient>((ref) {
+  return FixtureMarketRealtimeClient(
+    ticksBySymbol: _demoTicksBySymbol,
+    depthBySymbol: _demoDepthBySymbol,
+  );
+});
+
+/// [marketRealtimeClientProvider]는 현재 항상 고정된 데모 체결/호가 데이터를
+/// 반환한다. 실시간 시세 연동이 붙기 전까지는 항상 true.
+final marketRealtimeIsDemoProvider = Provider<bool>((ref) {
+  return ref.watch(marketRealtimeClientProvider) is FixtureMarketRealtimeClient;
+});
+
+final marketDataModeProvider = Provider<MarketDataMode>((ref) {
+  final repository = ref.watch(marketQuoteRepositoryProvider);
+  if (repository == null) {
+    return const MarketDataMode(
+      isDemo: true,
+      label: '데모 시세',
+      supportsDailyBars: false,
+    );
+  }
+  if (repository is _KiwoomMarketQuoteRepository) {
+    return const MarketDataMode(
+      isDemo: false,
+      label: '키움 시세',
+      supportsDailyBars: false,
+    );
+  }
+  return const MarketDataMode(isDemo: false, label: 'KIS 시세');
+});
+
+final selectedMarketSymbolProvider = StateProvider<MarketSymbol>(
+  (_) => defaultMarketSymbols.first,
+);
+
+final marketSortModeProvider = StateProvider<MarketSortMode>(
+  (_) => MarketSortMode.watchlist,
+);
+
+final selectedMarketChartIntervalProvider = StateProvider<MarketChartInterval>(
+  (_) => MarketChartInterval.oneDay,
+);
+
+final marketWatchSnapshotProvider = FutureProvider<List<MarketWatchItem>>((
+  ref,
+) async {
+  final repository = ref.watch(marketQuoteRepositoryProvider);
+  if (repository == null) return _demoWatchItems();
+  return repository.getWatchQuotes(defaultMarketSymbols);
+});
+
+final sortedMarketWatchRowsProvider =
+    Provider<AsyncValue<List<MarketWatchItem>>>((ref) {
+      final snapshot = ref.watch(marketWatchSnapshotProvider);
+      final sortMode = ref.watch(marketSortModeProvider);
+      return snapshot.whenData((rows) => _sortRows(rows, sortMode));
+    });
+
+final selectedMarketQuoteProvider = Provider<AsyncValue<MarketQuote?>>((ref) {
+  final selected = ref.watch(selectedMarketSymbolProvider);
+  final snapshot = ref.watch(marketWatchSnapshotProvider);
+  return snapshot.whenData((rows) {
+    for (final row in rows) {
+      if (row.symbol.normalizedSymbol == selected.normalizedSymbol) {
+        return row.quote;
+      }
+    }
+    return null;
+  });
+});
+
+final selectedMarketChartBarsProvider = FutureProvider<List<MarketChartBar>>((
+  ref,
+) async {
+  final symbol = ref.watch(selectedMarketSymbolProvider);
+  final interval = ref.watch(selectedMarketChartIntervalProvider);
+  final repository = ref.watch(marketQuoteRepositoryProvider);
+  if (repository == null) return const [];
+  final bars = await repository.getChartBars(symbol, interval);
+  return _visibleChartBars(bars, interval);
+});
+
+final selectedMarketDetailSnapshotProvider =
+    FutureProvider<MarketDetailSnapshot>((ref) async {
+      final symbol = ref.watch(selectedMarketSymbolProvider);
+      final rows = await ref.watch(marketWatchSnapshotProvider.future);
+      final chartBars = await ref.watch(selectedMarketChartBarsProvider.future);
+      for (final row in rows) {
+        if (row.symbol.normalizedSymbol == symbol.normalizedSymbol) {
+          return MarketDetailSnapshot(
+            symbol: row.symbol,
+            quote: row.quote,
+            chartBars: chartBars,
+            fetchedAt: row.quote.fetchedAt,
+            status: row.quote.status,
+            message: row.quote.message,
+          );
+        }
+      }
+      return MarketDetailSnapshot(
+        symbol: symbol,
+        quote: null,
+        chartBars: chartBars,
+        fetchedAt: DateTime.now().toUtc(),
+        status: MarketDataStatus.unavailable,
+        message: 'selected symbol is not in the current watchlist snapshot',
+      );
+    });
+
+final selectedMarketRealtimeEventsProvider =
+    StreamProvider<MarketRealtimeEvent>((ref) {
+      final symbol = ref.watch(selectedMarketSymbolProvider);
+      final client = ref.watch(marketRealtimeClientProvider);
+      return client.watchSymbol(symbol);
+    });
+
+final selectedMarketRealtimeTapeProvider =
+    StreamProvider<List<MarketRealtimeEvent>>((ref) async* {
+      final symbol = ref.watch(selectedMarketSymbolProvider);
+      final client = ref.watch(marketRealtimeClientProvider);
+      final events = <MarketRealtimeEvent>[];
+      await for (final event in client.watchSymbol(symbol)) {
+        events.add(event);
+        yield List.unmodifiable(events);
+      }
+    });
+
+final class _LiveMarketQuoteRepository implements MarketQuoteRepository {
+  const _LiveMarketQuoteRepository(this._repository);
+
+  final KisMarketRepository _repository;
+
+  @override
+  Future<List<MarketWatchItem>> getWatchQuotes(List<MarketSymbol> symbols) {
+    return _repository.getWatchQuotes(symbols);
+  }
+
+  @override
+  Future<List<MarketChartBar>> getChartBars(
+    MarketSymbol symbol,
+    MarketChartInterval interval,
+  ) {
+    return _repository.getChartBars(symbol, interval);
+  }
+
+  @override
+  Future<List<MarketChartBar>> getIndicatorChartBars(MarketSymbol symbol) {
+    return _repository.getDailyChartBars(symbol, minimumBars: 320);
+  }
+}
+
+final class _KiwoomMarketQuoteRepository implements MarketQuoteRepository {
+  const _KiwoomMarketQuoteRepository(this._repository);
+
+  final KiwoomRepository _repository;
+
+  @override
+  Future<List<MarketWatchItem>> getWatchQuotes(
+    List<MarketSymbol> symbols,
+  ) async {
+    final rows = <MarketWatchItem>[];
+    for (final symbol in symbols) {
+      final fetchedAt = DateTime.now().toUtc();
+      try {
+        final cp = await _repository.getCurrentPrice(
+          symbol: symbol.normalizedSymbol,
+          exchange: symbol.normalizedExchange,
+        );
+        rows.add(
+          MarketWatchItem(
+            symbol: symbol,
+            quote: MarketQuote(
+              symbol: symbol,
+              price: cp.price,
+              previousClose: cp.previousClose,
+              change: cp.price - cp.previousClose,
+              changeRate: cp.changeRate,
+              volume: 0,
+              fetchedAt: fetchedAt,
+              status: MarketDataStatus.fresh,
+            ),
+          ),
+        );
+      } catch (error) {
+        rows.add(
+          MarketWatchItem(
+            symbol: symbol,
+            quote: MarketQuote(
+              symbol: symbol,
+              price: 0,
+              previousClose: 0,
+              change: 0,
+              changeRate: 0,
+              volume: 0,
+              fetchedAt: fetchedAt,
+              status: MarketDataStatus.unavailable,
+              message: error.toString(),
+            ),
+          ),
+        );
+      }
+    }
+    return rows;
+  }
+
+  @override
+  Future<List<MarketChartBar>> getChartBars(
+    MarketSymbol symbol,
+    MarketChartInterval interval,
+  ) async {
+    return const [];
+  }
+
+  @override
+  Future<List<MarketChartBar>> getIndicatorChartBars(
+    MarketSymbol symbol,
+  ) async {
+    return const [];
+  }
+}
+
+List<MarketWatchItem> _sortRows(
+  List<MarketWatchItem> rows,
+  MarketSortMode sortMode,
+) {
+  final sorted = [...rows];
+  switch (sortMode) {
+    case MarketSortMode.watchlist:
+      return sorted;
+    case MarketSortMode.symbol:
+      sorted.sort((a, b) => a.symbol.symbol.compareTo(b.symbol.symbol));
+    case MarketSortMode.price:
+      sorted.sort((a, b) => b.quote.price.compareTo(a.quote.price));
+    case MarketSortMode.changeRate:
+      sorted.sort((a, b) => b.quote.changeRate.compareTo(a.quote.changeRate));
+  }
+  return sorted;
+}
+
+List<MarketChartBar> _visibleChartBars(
+  List<MarketChartBar> bars,
+  MarketChartInterval interval,
+) {
+  if (bars.isEmpty) return const [];
+  final sorted = [...bars]..sort((a, b) => a.time.compareTo(b.time));
+  if (interval != MarketChartInterval.oneMonth) return sorted;
+
+  final policy = interval.rangePolicy;
+  final latest = sorted.last.time;
+  final cutoff = latest.subtract(policy.lookback);
+  final recent = sorted
+      .where((bar) => !bar.time.isBefore(cutoff))
+      .toList(growable: false);
+
+  if (recent.length >= policy.minimumBars ||
+      sorted.length <= policy.minimumBars) {
+    return recent.isEmpty ? sorted : recent;
+  }
+  return sorted.sublist(sorted.length - policy.minimumBars);
+}
+
+List<MarketWatchItem> _demoWatchItems() {
+  final fetchedAt = DateTime.utc(2026, 6, 3, 13, 30);
+  return [
+    for (final symbol in defaultMarketSymbols)
+      _demoWatchItem(symbol, fetchedAt),
+  ];
+}
+
+const _demoPrices = {
+  'SOXL': (44.2, 42.1, 4.99, 1200000),
+  'QQQ': (430.5, 435.0, -1.03, 880000),
+  'TQQQ': (64.0, 64.0, 0.0, 770000),
+  'SPY': (530.0, 529.0, 0.19, 650000),
+  'AAPL': (190.25, 188.0, 1.2, 1500000),
+};
+
+MarketWatchItem _demoWatchItem(MarketSymbol symbol, DateTime fetchedAt) {
+  final price = _demoPrices[symbol.normalizedSymbol];
+  return MarketWatchItem(
+    symbol: symbol,
+    quote: MarketQuote(
+      symbol: symbol,
+      price: price?.$1 ?? 0,
+      previousClose: price?.$2 ?? 0,
+      change: price == null ? 0 : price.$1 - price.$2,
+      changeRate: price?.$3 ?? 0,
+      volume: price?.$4 ?? 0,
+      fetchedAt: fetchedAt,
+      status: price == null
+          ? MarketDataStatus.unavailable
+          : MarketDataStatus.demo,
+      message: price == null ? 'KIS 연결(또는 키움 연결) 후 시세를 확인하세요.' : null,
+    ),
+  );
+}
+
+const _demoDepthLevels = [
+  MarketDepthLevel(
+    side: MarketDepthSide.ask,
+    level: 1,
+    price: 44.3,
+    quantity: 1200,
+  ),
+  MarketDepthLevel(
+    side: MarketDepthSide.ask,
+    level: 2,
+    price: 44.4,
+    quantity: 900,
+  ),
+  MarketDepthLevel(
+    side: MarketDepthSide.bid,
+    level: 1,
+    price: 44.2,
+    quantity: 1800,
+  ),
+  MarketDepthLevel(
+    side: MarketDepthSide.bid,
+    level: 2,
+    price: 44.1,
+    quantity: 1300,
+  ),
+];
+
+final _demoTicksBySymbol = {
+  for (final symbol in defaultMarketSymbols.where(
+    (s) => _demoPrices.containsKey(s.normalizedSymbol),
+  ))
+    symbol.normalizedSymbol: [
+      MarketTradeTick(
+        symbol: symbol,
+        time: DateTime.utc(2026, 6, 3, 13, 30, 1),
+        price: 44.2,
+        quantity: 100,
+        direction: MarketPriceDirection.up,
+      ),
+      MarketTradeTick(
+        symbol: symbol,
+        time: DateTime.utc(2026, 6, 3, 13, 30, 2),
+        price: 44.1,
+        quantity: 80,
+        direction: MarketPriceDirection.down,
+      ),
+    ],
+};
+
+final _demoDepthBySymbol = {
+  for (final symbol in defaultMarketSymbols.where(
+    (s) => _demoPrices.containsKey(s.normalizedSymbol),
+  ))
+    symbol.normalizedSymbol: _demoDepthLevels,
+};

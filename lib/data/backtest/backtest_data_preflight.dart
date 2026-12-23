@@ -1,0 +1,340 @@
+import '../../core/trading_date.dart';
+import '../../domain/backtest/backtest_data_contract.dart';
+import '../../domain/dongpa/dongpa_types.dart';
+import 'us_equity_calendar.dart';
+
+DateTime normalizeBacktestDate(DateTime value) =>
+    DateTime(value.year, value.month, value.day);
+
+/// 공식 미국 현물시장 달력상 휴장인 평일만 반환한다.
+///
+/// 가격에서 빠진 평일을 휴장으로 추정하지 않는다. 누락된 정상 거래일은
+/// [preflightBacktestData]가 차단하고, 이 Set은 백테스트 전용으로 기존
+/// `simulate()`의 holidays 인자에 주입한다.
+Set<DateTime> buildObservedClosedWeekdays(List<(DateTime, double)> prices) {
+  if (prices.length < 2) return <DateTime>{};
+  return UsEquityBacktestCalendar.closedWeekdaysBetween(
+    normalizeBacktestDate(prices.first.$1),
+    normalizeBacktestDate(prices.last.$1),
+  );
+}
+
+/// 가격을 검증하고 백테스트에 실제로 사용될 범위를 계산한다.
+///
+/// 성공 여부와 무관하게 가능한 범위 정보를 반환하려면 입력에 적어도 한 봉이
+/// 필요하다. 빈 입력은 [ArgumentError]로 처리한다.
+BacktestDataCoverage preflightBacktestData({
+  required List<(DateTime, double)> prices,
+  required DateTime requestedStart,
+  DateTime? requestedEnd,
+  required int requiredWarmupBars,
+  required DateTime now,
+  List<WeekMode>? weekModes,
+  bool requireWeekModes = false,
+  DateTime? fetchedAtUtc,
+  List<BacktestDataIssue> additionalIssues = const [],
+  BacktestDataValidationPolicy policy = BacktestDataValidationPolicy.strict,
+}) {
+  if (prices.isEmpty) {
+    throw ArgumentError.value(prices, 'prices', '가격 데이터가 없습니다');
+  }
+  final issues = <BacktestDataIssue>[...additionalIssues];
+  final normalized = <(DateTime, double)>[];
+  DateTime? previous;
+  for (final (rawDate, close) in prices) {
+    final date = normalizeBacktestDate(rawDate);
+    if (!close.isFinite || close <= 0) {
+      issues.add(
+        const BacktestDataIssue(
+          code: 'INVALID_PRICE',
+          severity: BacktestIssueSeverity.blocking,
+          message: '가격은 유한한 양수여야 합니다.',
+        ),
+      );
+    }
+    if (previous != null && !date.isAfter(previous)) {
+      issues.add(
+        const BacktestDataIssue(
+          code: 'INVALID_PRICE',
+          severity: BacktestIssueSeverity.blocking,
+          message: '가격 날짜는 중복 없이 오름차순이어야 합니다.',
+        ),
+      );
+    }
+    previous = date;
+    normalized.add((date, close));
+  }
+
+  final start = normalizeBacktestDate(requestedStart);
+  final end = requestedEnd == null ? null : normalizeBacktestDate(requestedEnd);
+  final today = normalizeBacktestDate(now);
+  if (end != null && start.isAfter(end)) {
+    issues.add(
+      const BacktestDataIssue(
+        code: 'INVALID_RANGE',
+        severity: BacktestIssueSeverity.blocking,
+        message: '시작일은 종료일보다 늦을 수 없습니다.',
+      ),
+    );
+  }
+  if (end != null && end.isAfter(today)) {
+    issues.add(
+      const BacktestDataIssue(
+        code: 'FUTURE_END',
+        severity: BacktestIssueSeverity.blocking,
+        message: '미래 종료일은 백테스트할 수 없습니다.',
+      ),
+    );
+  }
+
+  final availableStart = normalized.first.$1;
+  final availableEnd = normalized.last.$1;
+  if (policy.rejectFuturePriceBars && availableEnd.isAfter(today)) {
+    issues.add(
+      BacktestDataIssue(
+        code: 'FUTURE_PRICE_BARS',
+        severity: BacktestIssueSeverity.blocking,
+        message:
+            '현재 날짜 이후의 가격 봉이 포함되었습니다: ${_dateList([for (final (date, _) in normalized)
+              if (date.isAfter(today)) date])}',
+      ),
+    );
+  }
+  if (start.isBefore(availableStart)) {
+    issues.add(
+      const BacktestDataIssue(
+        code: 'START_NOT_COVERED',
+        severity: BacktestIssueSeverity.blocking,
+        message: '요청 시작일이 가용 가격 범위보다 앞섭니다.',
+      ),
+    );
+  }
+  if (end != null && end.isAfter(availableEnd)) {
+    final lag = calendarDayDifference(end, availableEnd);
+    issues.add(
+      BacktestDataIssue(
+        code: lag <= 4 ? 'LATEST_END_PARTIAL' : 'END_NOT_COVERED',
+        severity: lag <= 4
+            ? BacktestIssueSeverity.warning
+            : BacktestIssueSeverity.blocking,
+        message: lag <= 4
+            ? '요청 종료일의 최신 가격 봉이 아직 없을 수 있습니다.'
+            : '요청 종료일까지 가격 데이터가 없습니다.',
+      ),
+    );
+  }
+  if (requestedEnd == null && fetchedAtUtc != null) {
+    final age = today
+        .difference(normalizeBacktestDate(fetchedAtUtc.toLocal()))
+        .inHours;
+    if (age >= 20) {
+      issues.add(
+        const BacktestDataIssue(
+          code: 'LATEST_DATA_STALE',
+          severity: BacktestIssueSeverity.warning,
+          message: '최신 가격 데이터의 조회 시각이 오래되었습니다.',
+        ),
+      );
+    }
+  }
+  if (fetchedAtUtc == null) {
+    issues.add(
+      const BacktestDataIssue(
+        code: 'FETCH_TIME_UNKNOWN',
+        severity: BacktestIssueSeverity.warning,
+        message: '가격 데이터의 조회 시각을 알 수 없습니다.',
+      ),
+    );
+  }
+
+  if (policy.requireLatestSessionCoverage && requestedEnd == null) {
+    final expected = _latestCompletedTradingSession(today);
+    if (availableEnd.isBefore(expected)) {
+      issues.add(
+        BacktestDataIssue(
+          code: 'LATEST_SESSION_NOT_COVERED',
+          severity: BacktestIssueSeverity.blocking,
+          message:
+              '최신 가용 가격일이 완료된 최근 거래일보다 오래됐습니다 '
+              '(필요 ${_dateList([expected])}, 실제 ${_dateList([availableEnd])}).',
+        ),
+      );
+    }
+  }
+
+  final result = normalized
+      .where(
+        (p) => !p.$1.isBefore(start) && (end == null || !p.$1.isAfter(end)),
+      )
+      .toList(growable: false);
+  if (result.length < 2) {
+    issues.add(
+      const BacktestDataIssue(
+        code: 'TOO_FEW_RESULT_BARS',
+        severity: BacktestIssueSeverity.blocking,
+        message: '실제 계산 구간에는 최소 2개 가격 봉이 필요합니다.',
+      ),
+    );
+  }
+  final effectiveStart = result.isEmpty ? availableStart : result.first.$1;
+  final effectiveEnd = result.isEmpty ? availableEnd : result.last.$1;
+
+  if (result.isNotEmpty) {
+    final observed = result.map((point) => point.$1).toSet();
+    final missing = <DateTime>[];
+    final unexpected = <DateTime>[];
+    var cursor = effectiveStart;
+    while (!cursor.isAfter(effectiveEnd)) {
+      final tradingDay = UsEquityBacktestCalendar.isTradingDay(cursor);
+      if (tradingDay && !observed.contains(cursor)) missing.add(cursor);
+      if (!tradingDay && observed.contains(cursor)) unexpected.add(cursor);
+      cursor = shiftCivilDate(cursor, 1);
+    }
+    if (missing.isNotEmpty) {
+      issues.add(
+        BacktestDataIssue(
+          code: 'MISSING_TRADING_DAYS',
+          severity: BacktestIssueSeverity.blocking,
+          message: '정상 거래일 가격이 누락되었습니다: ${_dateList(missing)}',
+        ),
+      );
+    }
+    if (unexpected.isNotEmpty) {
+      issues.add(
+        BacktestDataIssue(
+          code: 'UNEXPECTED_MARKET_CLOSED_BARS',
+          severity: BacktestIssueSeverity.blocking,
+          message: '휴장일로 확인되는 가격 봉이 포함되었습니다: ${_dateList(unexpected)}',
+        ),
+      );
+    }
+  }
+  if (policy.requireEngineInputContinuity &&
+      result.isNotEmpty &&
+      availableStart.isBefore(effectiveStart)) {
+    final observed = normalized.map((point) => point.$1).toSet();
+    final missing = <DateTime>[];
+    final unexpected = <DateTime>[];
+    var cursor = availableStart;
+    while (cursor.isBefore(effectiveStart)) {
+      final tradingDay = UsEquityBacktestCalendar.isTradingDay(cursor);
+      if (tradingDay && !observed.contains(cursor)) missing.add(cursor);
+      if (!tradingDay && observed.contains(cursor)) unexpected.add(cursor);
+      cursor = shiftCivilDate(cursor, 1);
+    }
+    if (missing.isNotEmpty) {
+      issues.add(
+        BacktestDataIssue(
+          code: 'MISSING_ENGINE_INPUT_DAYS',
+          severity: BacktestIssueSeverity.blocking,
+          message: '지표·워밍업 구간의 정상 거래일 가격이 누락됐습니다: ${_dateList(missing)}',
+        ),
+      );
+    }
+    if (unexpected.isNotEmpty) {
+      issues.add(
+        BacktestDataIssue(
+          code: 'UNEXPECTED_ENGINE_INPUT_BARS',
+          severity: BacktestIssueSeverity.blocking,
+          message: '지표·워밍업 구간에 휴장일 가격 봉이 포함됐습니다: ${_dateList(unexpected)}',
+        ),
+      );
+    }
+  }
+  final warmup = normalized.where((p) => p.$1.isBefore(effectiveStart)).length;
+  if (warmup < requiredWarmupBars) {
+    issues.add(
+      BacktestDataIssue(
+        code: 'INSUFFICIENT_WARMUP',
+        severity: BacktestIssueSeverity.blocking,
+        message: '워밍업 가격 봉이 부족합니다 (필요 $requiredWarmupBars, 실제 $warmup).',
+      ),
+    );
+  }
+
+  var largestGap = 0;
+  for (var i = 1; i < result.length; i++) {
+    final missingDays =
+        calendarDayDifference(result[i].$1, result[i - 1].$1) - 1;
+    if (missingDays > largestGap) largestGap = missingDays;
+  }
+  if (largestGap >= 7) {
+    issues.add(
+      BacktestDataIssue(
+        code: 'INTERNAL_LONG_GAP',
+        severity: BacktestIssueSeverity.warning,
+        message: '실제 가격 봉 사이에 최대 $largestGap일 공백이 있습니다.',
+      ),
+    );
+  }
+
+  if (requireWeekModes && result.isNotEmpty) {
+    final modes = weekModes ?? const <WeekMode>[];
+    final uncovered = result.any(
+      (p) => !modes.any((m) => !p.$1.isBefore(m.start) && !p.$1.isAfter(m.end)),
+    );
+    if (uncovered) {
+      issues.add(
+        const BacktestDataIssue(
+          code: 'REGIME_MODE_UNCOVERED',
+          severity: BacktestIssueSeverity.blocking,
+          message: '동파 주간 모드가 없는 가격 봉이 있습니다.',
+        ),
+      );
+    }
+  }
+
+  final baseline = normalized
+      .lastWhere(
+        (p) => p.$1.isBefore(effectiveStart),
+        orElse: () => (
+          effectiveStart,
+          result.isEmpty ? normalized.first.$2 : result.first.$2,
+        ),
+      )
+      .$1;
+  final engineInputBars = normalized
+      .where((p) => !p.$1.isAfter(effectiveEnd))
+      .length;
+  return BacktestDataCoverage(
+    requestedStart: start,
+    requestedEnd: end,
+    availableStart: availableStart,
+    availableEnd: availableEnd,
+    effectiveStart: effectiveStart,
+    effectiveEnd: effectiveEnd,
+    baselineDate: baseline,
+    engineInputBarCount: engineInputBars,
+    warmupBarCount: warmup,
+    resultBarCount: result.length,
+    largestGapCalendarDays: largestGap,
+    issues: issues,
+  );
+}
+
+/// 장중·장 마감 시간대 차이로 오탐하지 않도록 오늘은 완료 세션에서
+/// 제외한다. 주말·휴장일에는 그 직전 거래일을 반환한다.
+DateTime _latestCompletedTradingSession(DateTime today) {
+  var cursor = UsEquityBacktestCalendar.isTradingDay(today)
+      ? shiftCivilDate(today, -1)
+      : today;
+  while (!UsEquityBacktestCalendar.isTradingDay(cursor)) {
+    cursor = shiftCivilDate(cursor, -1);
+  }
+  return cursor;
+}
+
+String _dateList(List<DateTime> values) {
+  const limit = 5;
+  final labels = values
+      .take(limit)
+      .map((date) {
+        return '${date.year.toString().padLeft(4, '0')}-'
+            '${date.month.toString().padLeft(2, '0')}-'
+            '${date.day.toString().padLeft(2, '0')}';
+      })
+      .join(', ');
+  return values.length <= limit
+      ? labels
+      : '$labels 외 ${values.length - limit}일';
+}

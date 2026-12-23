@@ -1,0 +1,101 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# Local process & temporary artifacts
+evidence/
+flutter_*.log
+/tool/*
+!/tool/generate_market_fixtures.dart
+!/tool/portfolio_loop_data.dart
+!/tool/portfolio_loop_replay.dart
+!/tool/portfolio_loop_stress.dart
+
+# Public docs and README visual assets
+/docs/*
+!/docs/assets/
+!/docs/market-ux.md
+!/docs/release-checks.md
+/docs/assets/*
+!/docs/assets/readme/
+!/docs/assets/readme/*
+
+# IntelliJ / Android Studio related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# Private tooling, exported records and local device artifacts
+AGENTS.md
+CLAUDE.md
+.claude/
+.codex/
+*.sqlite*
+*.db
+*.db-*
+*.apk
+*.aab
+*.xlsx
+*.xlsm
+*.xls
+*.bundle
+*.tsv
+*.csv
+dongpa_backup_*.json
+kis_config.json
+kiwoom_config.json
+tracked_orders*.json
+last_restore_result.json
+offline-recovery*.json
+
+# Local environment and secrets — never track financial credentials
+.env
+.env.*
+*.env
+local.properties
+key.properties
+secrets.*
+*.secret
+*.secrets
+credentials.json
+**/*.keystore
+**/*.jks
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*credentials*
+**/*apikey*
+**/*api_key*
+
+# Symbolication & obfuscation related
+app.*.symbols
+app.*.map.json
+
+# Android build artifacts
+/android/app/debug
+/android/app/profile
+/android/app/release
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties

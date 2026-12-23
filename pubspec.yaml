@@ -1,0 +1,90 @@
+name: trade_bot
+description: 미국 주식의 분할매수 계획과 주문 승인, 체결 내역 대조를 지원하는 로컬 Android 앱
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.8.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # 상태관리
+  flutter_riverpod: ^2.5.1
+  riverpod_annotation: ^2.3.5
+
+  # 네비게이션
+  go_router: ^14.2.0
+
+  # 네트워크
+  dio: ^5.7.0
+  http: ^1.6.0
+
+  # 데이터 모델
+  freezed_annotation: ^2.4.4
+  json_annotation: ^4.9.0
+
+  # 차트
+  fl_chart: ^1.2.0
+
+  # 영속화
+  shared_preferences: ^2.3.2
+  sqflite: ^2.4.0
+  path_provider: ^2.1.4
+  path: ^1.9.0
+  flutter_secure_storage: ^9.2.2
+
+  # 알림
+  flutter_local_notifications: ^17.2.3
+  timezone: ^0.9.4
+
+  # 유틸
+  intl: ^0.19.0
+  collection: ^1.18.0
+  logger: ^2.4.0
+  crypto: ^3.0.5
+  decimal: ^3.0.2
+
+  # 생체인증 (Live Gate)
+  local_auth: ^2.3.0
+
+  # 백업/복원 (내보내기 공유 창 / 파일 선택)
+  share_plus: ^10.1.4
+  file_selector: ^1.0.3
+
+  # 앱 아이콘 quick actions
+  quick_actions: ^1.1.0
+
+  cupertino_icons: ^1.0.8
+  candlesticks: ^3.0.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+
+  # 코드 생성
+  build_runner: ^2.4.13
+  freezed: ^2.5.7
+  json_serializable: ^6.8.0
+  riverpod_generator: ^2.4.3
+
+  # 린트
+  custom_lint: ^0.7.3
+  riverpod_lint: ^2.4.0
+  flutter_lints: ^6.0.0
+
+  # 테스트
+  mocktail: ^1.0.4
+  path_provider_platform_interface: ^2.1.2
+  plugin_platform_interface: ^2.1.8
+  sqflite_common_ffi: ^2.4.0+3
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/seeds/
+    - assets/research/
+    - assets/policy/

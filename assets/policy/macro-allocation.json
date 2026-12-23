@@ -1,0 +1,17 @@
+{
+  "version": "market-allocation-v1",
+  "lookbackSessions": 20,
+  "reviewMinutes": 60,
+  "maxObservationAgeDays": 5,
+  "funding": {
+    "dongpa_soxl": {"defaultRiskBudget": 0.45, "seedVolatility": 0.50},
+    "dongpa_tqqq": {"defaultRiskBudget": 0.25},
+    "breakout_soxl": {"defaultRiskBudget": 0.30, "seedVolatility": 0.60}
+  },
+  "references": {"SPY": "미국 대형주", "RSP": "S&P 500 동일가중", "QQQ": "나스닥 100"},
+  "strategies": [
+    {"id": "dongpa_soxl", "feeSchedule": "dongpa", "label": "동파 SOXL", "symbol": "SOXL", "principle": "반도체 레버리지 ETF의 분할 평균회귀. 지속적인 하락 추세와 큰 낙폭은 회복을 어렵게 한다."},
+    {"id": "breakout_soxl", "feeSchedule": "breakout", "label": "돌파 SOXL", "symbol": "SOXL", "principle": "반도체 레버리지 ETF의 돌파 추종. 추세 지속이 유리하고 잦은 반전은 매매비용과 손절을 늘린다."},
+    {"id": "dongpa_tqqq", "feeSchedule": "dongpa-tqqq", "label": "동파 TQQQ", "symbol": "TQQQ", "principle": "나스닥 레버리지 ETF의 분할 평균회귀. 지속 하락과 나스닥·반도체 노출 중첩을 함께 본다."}
+  ]
+}

@@ -1,0 +1,849 @@
+// BacktestLabCard 위젯 테스트. 실제 Isolate 리플레이·네트워크 없이
+// backtestLabRunnerProvider를 fake로 override해 결과를 즉시 주입하고 렌더를
+// 검증한다(sweep_card_test.dart의 fake runner 패턴). 실행 기록(저장·비교)은
+// 인메모리 fake 스토어로 override한다 — 위젯 테스트는 FakeAsync 존이라 실제
+// dart:io 파일 IO Future가 완료되지 않아(경로를 FakePathProviderPlatform으로
+// 바꿔도 마찬가지) 실제 스토어를 쓰면 pumpAndSettle이 타임아웃한다.
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:trade_bot/data/backtest/backtest_price_cache.dart';
+import 'package:trade_bot/data/backtest/backtest_price_service.dart';
+import 'package:trade_bot/data/backtest/backtest_run_history_store.dart';
+import 'package:trade_bot/domain/backtest/backtest_scenario.dart';
+import 'package:trade_bot/domain/backtest/backtest_data_contract.dart';
+import 'package:trade_bot/domain/backtest/backtest_series.dart';
+import 'package:trade_bot/domain/backtest/backtest_stats.dart';
+import 'package:trade_bot/domain/backtest/backtest_validation.dart';
+import 'package:trade_bot/domain/backtest/benchmark.dart';
+import 'package:trade_bot/domain/backtest/monte_carlo.dart';
+import 'package:trade_bot/domain/backtest/risk_xray.dart';
+import 'package:trade_bot/domain/breakout/breakout_config.dart';
+import 'package:trade_bot/domain/dongpa/dongpa_config.dart';
+import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
+import 'package:trade_bot/domain/dongpa_v2/dongpa_v2_config.dart';
+import 'package:trade_bot/presentation/verification/backtest_lab_card.dart';
+import 'package:trade_bot/providers/backtest_lab_provider.dart';
+import 'package:trade_bot/providers/breakout_provider.dart';
+import 'package:trade_bot/providers/dongpa_provider.dart';
+import 'package:trade_bot/providers/dongpa_v2_provider.dart';
+import 'package:trade_bot/providers/regime_provider.dart';
+
+final _dongpaConfig = DongpaConfig(
+  startDate: DateTime(2022, 1, 3),
+  initialCapital: 10000000,
+  seedSplit: 5,
+  safeBuyRate: 0.03,
+  safeSellRate: 0.02,
+  safeHoldDays: 20,
+  aggressiveBuyRate: 0.05,
+  aggressiveSellRate: 0.04,
+  aggressiveHoldDays: 7,
+  renewalPeriod: 10,
+  profitCompoundRate: 0.8,
+  lossCompoundRate: 0.3,
+  commissionRate: 0.0007,
+);
+
+final _breakoutConfig = BreakoutConfig(
+  startDate: DateTime(2022, 1, 3),
+  initialCapital: 10000000,
+);
+
+final _priceData = DongpaPriceData(
+  prices: const [('2022-01-03', 100), ('2022-01-04', 101)],
+  rsiPrices: const [('2022-01-03', 90), ('2022-01-04', 88)],
+  symbolPrices: const {
+    'SOXL': [('2022-01-03', 100), ('2022-01-04', 101)],
+  },
+);
+
+BacktestSeries _fakeSeries() {
+  final equity = [
+    EquityPoint(date: DateTime(2022, 1, 3), equity: 10000),
+    EquityPoint(date: DateTime(2022, 1, 10), equity: 10800),
+    EquityPoint(date: DateTime(2022, 1, 20), equity: 9500),
+    EquityPoint(date: DateTime(2022, 2, 1), equity: 11200),
+  ];
+  final trades = [
+    TradeRecord(
+      entryDate: DateTime(2022, 1, 3),
+      entryPrice: 100,
+      qty: 10,
+      exitDate: DateTime(2022, 1, 20),
+      exitPrice: 95,
+      pnl: -50,
+      holdingDays: 17,
+      tag: 'SF',
+    ),
+    TradeRecord(
+      entryDate: DateTime(2022, 1, 21),
+      entryPrice: 96,
+      qty: 12,
+      exitDate: DateTime(2022, 2, 1),
+      exitPrice: 112,
+      pnl: 192,
+      holdingDays: 11,
+      tag: 'AG',
+    ),
+    // 미청산 트레이드 — pnl null.
+    TradeRecord(
+      entryDate: DateTime(2022, 2, 2),
+      entryPrice: 105,
+      qty: 8,
+      tag: 'SF',
+    ),
+  ];
+  return BacktestSeries(equity: equity, trades: trades, barsInPosition: 3);
+}
+
+BacktestStats _fakeStats() => const BacktestStats(
+  totalReturnRate: 0.12,
+  cagr: 0.14,
+  sharpe: 1.1,
+  sortino: 1.3,
+  calmar: 2.0,
+  maxDrawdownRate: 0.12,
+  maxDrawdownDays: 10,
+  sqn: 1.8,
+  meanProfitPValue: 0.04,
+  profitFactor: 1.6,
+  winRate: 0.5,
+  maxConsecutiveWins: 2,
+  maxConsecutiveLosses: 1,
+  tradeCount: 2,
+  annualVolatility: 0.2,
+  exposureTimeRate: 0.6,
+  avgHoldingDays: 14,
+  bestTradePnl: 192,
+  worstTradePnl: -50,
+  avgWinPnl: 192,
+  avgLossPnl: -50,
+  expectancy: 71,
+  kellyFraction: 0.3,
+);
+
+const _benchmark = BenchmarkStats(
+  totalReturnRate: 0.08,
+  cagr: 0.09,
+  maxDrawdownRate: 0.1,
+);
+
+const _monteCarlo = MonteCarloResult(
+  pathCount: 500,
+  tradeCount: 2,
+  totalReturn: (p05: -0.05, p25: 0.02, p50: 0.10, p75: 0.18, p95: 0.30),
+  maxDrawdown: (p05: 0.05, p25: 0.09, p50: 0.14, p75: 0.20, p95: 0.28),
+  lossProbability: 0.15,
+);
+
+List<EquityPoint> _fakeBenchmarkEquity() => [
+  EquityPoint(date: DateTime(2022, 1, 3), equity: 10000),
+  EquityPoint(date: DateTime(2022, 1, 10), equity: 10200),
+  EquityPoint(date: DateTime(2022, 1, 20), equity: 9800),
+  EquityPoint(date: DateTime(2022, 2, 1), equity: 10800),
+];
+
+BacktestRunResult _fakeResult({bool withMonteCarlo = true}) =>
+    BacktestRunResult(
+      scenario: BacktestScenario(
+        strategy: BacktestStrategy.dongpa,
+        startDate: DateTime(2022, 1, 3),
+      ),
+      series: _fakeSeries(),
+      stats: _fakeStats(),
+      benchmark: _benchmark,
+      benchmarkEquity: _fakeBenchmarkEquity(),
+      monteCarlo: withMonteCarlo ? _monteCarlo : null,
+      elapsed: const Duration(milliseconds: 42),
+    );
+
+/// 검증 3종 + 리스크 X-ray가 모두 채워진 결과 — 검증 패널 렌더 검증용.
+BacktestRunResult _fakeResultWithValidation() => BacktestRunResult(
+  scenario: BacktestScenario(
+    strategy: BacktestStrategy.dongpa,
+    startDate: DateTime(2022, 1, 3),
+  ),
+  series: _fakeSeries(),
+  stats: _fakeStats(),
+  benchmark: _benchmark,
+  benchmarkEquity: _fakeBenchmarkEquity(),
+  monteCarlo: _monteCarlo,
+  elapsed: const Duration(milliseconds: 42),
+  permutation: const PermutationTestResult(
+    observedSharpe: 1.1,
+    observedCumulativeReturn: 0.12,
+    pValue: 0.031,
+    permutations: 1000,
+  ),
+  bootstrapSharpe: const BootstrapSharpeResult(
+    observedSharpe: 1.1,
+    ci95Low: 0.2,
+    ci95High: 1.9,
+    probPositive: 0.94,
+    resamples: 1000,
+  ),
+  walkForward: const WalkForwardResult(
+    segmentSharpes: [1.2, -0.3, 0.8, 1.5],
+    consistencyRate: 0.75,
+    segments: 4,
+  ),
+  riskXray: const RiskXrayResult(
+    var95: 0.03,
+    var99: 0.05,
+    es95: 0.04,
+    es99: 0.06,
+    downsideDeviation: 0.18,
+    annualVolatility: 0.22,
+    tradesPerYear: 12.5,
+  ),
+);
+
+/// 실행 기록 목록/비교 위젯 테스트용 fake 기록 — 스토어에 직접 주입한다
+/// (BacktestRunHistoryStore.append).
+BacktestRunHistoryEntry _historyEntry({
+  required String id,
+  int seedSplit = 5,
+  double totalReturnRate = 0.12,
+  double sharpe = 1.0,
+  String? configHash,
+  DateTime? executedAt,
+}) => BacktestRunHistoryEntry(
+  id: id,
+  executedAt: executedAt ?? DateTime(2026, 7, 15, 10, 30),
+  strategy: BacktestStrategy.dongpa,
+  symbol: 'SOXL',
+  startDate: DateTime(2022, 1, 3),
+  slippageBps: 0,
+  configHash: configHash,
+  configSnapshot: dongpaConfigSnapshot(
+    seedSplit: seedSplit,
+    initialCapital: 10000000,
+    safeBuyRate: 0.03,
+    safeSellRate: 0.02,
+    safeHoldDays: 20,
+    aggressiveBuyRate: 0.05,
+    aggressiveSellRate: 0.04,
+    aggressiveHoldDays: 7,
+    renewalPeriod: 10,
+    profitCompoundRate: 0.8,
+    lossCompoundRate: 0.3,
+    commissionRate: 0.0007,
+  ),
+  stats: BacktestStats(
+    totalReturnRate: totalReturnRate,
+    cagr: 0.1,
+    sharpe: sharpe,
+    sortino: 1.0,
+    calmar: 1.0,
+    maxDrawdownRate: 0.1,
+    maxDrawdownDays: 5,
+    sqn: 1.0,
+    meanProfitPValue: 0.1,
+    profitFactor: 1.5,
+    winRate: 0.5,
+    maxConsecutiveWins: 2,
+    maxConsecutiveLosses: 1,
+    tradeCount: 2,
+  ),
+  benchmark: _benchmark,
+);
+
+class _FakeBacktestLabRunner extends BacktestLabRunner {
+  _FakeBacktestLabRunner(this.result)
+    : super(
+        priceService: BacktestPriceService(),
+        priceCache: BacktestPriceCache(),
+      );
+
+  final BacktestRunResult result;
+
+  /// 마지막 prepare() 호출에 전달된 시나리오(테스트 검증용).
+  BacktestScenario? capturedScenario;
+  int callCount = 0;
+
+  @override
+  Future<PreparedBacktestRun> prepare({
+    required BacktestScenario scenario,
+    required DongpaConfig dongpaBaseConfig,
+    required BreakoutConfig breakoutBaseConfig,
+    required DongpaPriceData dongpaPriceData,
+    DongpaV2Settings? dongpaV2BaseSettings,
+    DateTime Function()? clock,
+  }) async {
+    capturedScenario = scenario;
+    return _preparedFor(scenario);
+  }
+
+  @override
+  Future<BacktestRunResult> execute(PreparedBacktestRun prepared) async {
+    callCount++;
+    return result;
+  }
+}
+
+PreparedBacktestRun _preparedFor(BacktestScenario scenario) {
+  final start = DateTime(2022, 1, 3);
+  final end = DateTime(2022, 1, 4);
+  final coverage = BacktestDataCoverage(
+    requestedStart: start,
+    requestedEnd: null,
+    availableStart: start,
+    availableEnd: end,
+    effectiveStart: start,
+    effectiveEnd: end,
+    baselineDate: DateTime(2021, 12, 31),
+    engineInputBarCount: 3,
+    warmupBarCount: 1,
+    resultBarCount: 2,
+    largestGapCalendarDays: 2,
+  );
+  return PreparedBacktestRun(
+    scenario: scenario,
+    prices: [(DateTime(2021, 12, 31), 99), (start, 100), (end, 101)],
+    weekModes: const [],
+    observedClosedWeekdays: const {},
+    simulationEnd: end,
+    initialCapital: 10000000,
+    coverage: coverage,
+    provenance: const BacktestDataProvenance(
+      source: 'test',
+      sourceVersion: 'test-v1',
+      fetchedAtUtc: null,
+      marketDataSha256: 'test',
+      engineVersion: 'test-v1',
+    ),
+    costModel: const BacktestCostModelSnapshot(
+      model: 'test',
+      baseCommissionRate: 0,
+      extraCostPerSideBps: 0,
+      effectiveCommissionRate: 0,
+      secFeeRate: 0,
+      valueSource: 'test',
+    ),
+    dongpaConfig: scenario.strategy == BacktestStrategy.dongpa
+        ? _dongpaConfig
+        : null,
+    dongpaV2Settings: scenario.strategy == BacktestStrategy.dongpaV2
+        ? DongpaV2Settings.standardDefault
+        : null,
+    breakoutConfig: scenario.strategy == BacktestStrategy.breakout
+        ? _breakoutConfig
+        : null,
+  );
+}
+
+/// 실행 기록 인메모리 fake — 파일 IO 없이 load/append/delete를 흉내낸다.
+class _InMemoryHistoryStore extends BacktestRunHistoryStore {
+  _InMemoryHistoryStore();
+
+  final List<BacktestRunHistoryEntry> entries = [];
+
+  @override
+  Future<List<BacktestRunHistoryEntry>> load() async {
+    final copy = [...entries]
+      ..sort((a, b) => b.executedAt.compareTo(a.executedAt));
+    return copy;
+  }
+
+  @override
+  Future<List<BacktestRunHistoryEntry>> append(
+    BacktestRunHistoryEntry entry, {
+    int limit = BacktestRunHistoryStore.maxEntries,
+  }) async {
+    entries.insert(0, entry);
+    if (entries.length > limit) {
+      entries.removeRange(limit, entries.length);
+    }
+    return load();
+  }
+
+  @override
+  Future<List<BacktestRunHistoryEntry>> delete(String id) async {
+    entries.removeWhere((e) => e.id == id);
+    return load();
+  }
+}
+
+List<Override> _providerOverrides({
+  BacktestLabRunner? runner,
+  BacktestRunHistoryStore? historyStore,
+}) => [
+  dongpaEffectiveConfigProvider.overrideWith((ref) async => _dongpaConfig),
+  breakoutConfigProvider.overrideWith((ref) async => _breakoutConfig),
+  dongpaPriceDataProvider.overrideWith((ref) async => _priceData),
+  dongpaV2SettingsProvider.overrideWith(
+    (ref) async => DongpaV2Settings.standardDefault,
+  ),
+  backtestRunHistoryStoreProvider.overrideWithValue(
+    historyStore ?? _InMemoryHistoryStore(),
+  ),
+  if (runner != null) backtestLabRunnerProvider.overrideWithValue(runner),
+];
+
+Future<void> _pumpCard(
+  WidgetTester tester, {
+  List<Override> overrides = const [],
+}) async {
+  await tester.binding.setSurfaceSize(const Size(700, 2600));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [..._providerOverrides(), ...overrides],
+      child: const MaterialApp(
+        home: Scaffold(body: SingleChildScrollView(child: BacktestLabCard())),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  // DsExpandable(ExpansionTile) 펼치기.
+  await tester.tap(find.text('백테스트 랩'));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('카드 렌더 → 시나리오 행 표시', (tester) async {
+    await _pumpCard(tester);
+
+    expect(
+      find.byKey(const ValueKey('backtest-lab-symbol-field')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('backtest-lab-slippage-field')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('backtest-lab-start-date-button')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('backtest-lab-end-date-button')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('backtest-lab-run-button')),
+      findsOneWidget,
+    );
+    expect(find.text('SOXL'), findsOneWidget);
+    expect(find.text('최신'), findsOneWidget);
+  });
+
+  testWidgets('심볼 입력은 대문자 영문·숫자만 허용한다', (tester) async {
+    await _pumpCard(tester);
+
+    final field = find.byKey(const ValueKey('backtest-lab-symbol-field'));
+    await tester.enterText(field, 'aapl-1!');
+    await tester.pumpAndSettle();
+
+    expect(find.text('AAPL1'), findsOneWidget);
+  });
+
+  testWidgets('슬리피지 입력은 숫자만 허용한다(음수 부호 차단)', (tester) async {
+    await _pumpCard(tester);
+
+    final field = find.byKey(const ValueKey('backtest-lab-slippage-field'));
+    await tester.enterText(field, '-12a.5b');
+    await tester.pumpAndSettle();
+
+    expect(find.text('12.5'), findsOneWidget);
+  });
+
+  testWidgets('실행 버튼 → fake runner 호출 → 결과 렌더', (tester) async {
+    final runner = _FakeBacktestLabRunner(_fakeResult());
+    final historyStore = _InMemoryHistoryStore();
+    await _pumpCard(
+      tester,
+      overrides: _providerOverrides(runner: runner, historyStore: historyStore),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('backtest-lab-preflight')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pumpAndSettle();
+
+    expect(runner.callCount, 1);
+    expect(runner.capturedScenario?.symbol, 'SOXL');
+    expect(runner.capturedScenario?.strategy, BacktestStrategy.dongpa);
+
+    // 통계 타일 렌더.
+    expect(
+      find.byKey(const ValueKey('backtest-lab-stats-grid')),
+      findsOneWidget,
+    );
+    expect(find.text('12.00%'), findsWidgets); // 총수익률 0.12
+
+    // 차트 렌더.
+    expect(
+      find.byKey(const ValueKey('backtest-lab-equity-chart')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('backtest-lab-drawdown-chart')),
+      findsOneWidget,
+    );
+
+    // 몬테카를로 섹션 렌더.
+    expect(
+      find.byKey(const ValueKey('backtest-lab-monte-carlo-section')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('backtest-lab-calculation-basis')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('backtest-lab-result-basis')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('동파 V1 · SOXL'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('backtest-lab-monte-carlo-limit')),
+      findsOneWidget,
+    );
+
+    // 실행 성공 시 실행 기록에 자동 저장된다 — 저장소에서 직접 확인.
+    final history = await historyStore.load();
+    expect(history, hasLength(1));
+    expect(history.single.symbol, 'SOXL');
+    expect(history.single.strategy, BacktestStrategy.dongpa);
+    expect(history.single.stats.totalReturnRate, 0.12);
+
+    // 실행 기록 섹션에도 즉시 반영된다.
+    await tester.tap(find.text('실행 기록'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('backtest-lab-history-list')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('동파 V2 탭은 V2 시나리오와 독립 설정으로 준비한다', (tester) async {
+    final runner = _FakeBacktestLabRunner(_fakeResult());
+    await _pumpCard(tester, overrides: _providerOverrides(runner: runner));
+
+    await tester.tap(find.text('동파 V2'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pumpAndSettle();
+
+    expect(runner.capturedScenario?.strategy, BacktestStrategy.dongpaV2);
+    expect(
+      find.byKey(const ValueKey('backtest-lab-preflight')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('실행 후 입력을 바꾸면 이전 준비·결과를 즉시 무효화한다', (tester) async {
+    final runner = _FakeBacktestLabRunner(_fakeResult());
+    await _pumpCard(tester, overrides: _providerOverrides(runner: runner));
+
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('backtest-lab-stats-grid')),
+      findsOneWidget,
+    );
+
+    await tester.enterText(
+      find.byKey(const ValueKey('backtest-lab-slippage-field')),
+      '12.5',
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('backtest-lab-stats-grid')), findsNothing);
+    expect(find.byKey(const ValueKey('backtest-lab-preflight')), findsNothing);
+  });
+
+  testWidgets('실행 중에는 심볼·비용 입력을 수정할 수 없다', (tester) async {
+    final runner = _PendingBacktestLabRunner(_fakeResult());
+    await _pumpCard(tester, overrides: _providerOverrides(runner: runner));
+
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pump();
+
+    final symbol = tester.widget<TextField>(
+      find.byKey(const ValueKey('backtest-lab-symbol-field')),
+    );
+    final cost = tester.widget<TextField>(
+      find.byKey(const ValueKey('backtest-lab-slippage-field')),
+    );
+    expect(symbol.enabled, isFalse);
+    expect(cost.enabled, isFalse);
+
+    runner.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('실행 기록 삭제 버튼으로 개별 기록을 지운다', (tester) async {
+    final store = _InMemoryHistoryStore();
+    await store.append(_historyEntry(id: 'h1'));
+
+    await _pumpCard(tester, overrides: _providerOverrides(historyStore: store));
+    await tester.tap(find.text('실행 기록'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('backtest-lab-history-row-h1')),
+      findsOneWidget,
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey('backtest-lab-history-delete-h1')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('backtest-lab-history-row-h1')),
+      findsNothing,
+    );
+    expect(await store.load(), isEmpty);
+  });
+
+  testWidgets('2건 선택 후 비교 → 서로 다른 파라미터·통계가 모달에 렌더된다', (tester) async {
+    final store = _InMemoryHistoryStore();
+    await store.append(
+      _historyEntry(id: 'h1', seedSplit: 5, totalReturnRate: 0.12),
+    );
+    await store.append(
+      _historyEntry(id: 'h2', seedSplit: 7, totalReturnRate: 0.30),
+    );
+
+    await _pumpCard(tester, overrides: _providerOverrides(historyStore: store));
+    await tester.tap(find.text('실행 기록'));
+    await tester.pumpAndSettle();
+
+    // 비교 버튼은 2건 미만 선택 시 비활성.
+    final compareButton = find.byKey(
+      const ValueKey('backtest-lab-history-compare-button'),
+    );
+    expect(tester.widget<OutlinedButton>(compareButton).onPressed, isNull);
+
+    await tester.tap(find.byType(Checkbox).at(0));
+    await tester.tap(find.byType(Checkbox).at(1));
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<OutlinedButton>(compareButton).onPressed, isNotNull);
+
+    await tester.tap(compareButton);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('backtest-lab-compare-dialog')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('backtest-lab-compare-params-table')),
+      findsOneWidget,
+    );
+    // seedSplit 값이 서로 다르므로 diff 행에 두 값이 모두 표시된다.
+    expect(find.text('5'), findsWidgets);
+    expect(find.text('7'), findsWidgets);
+    // 총수익률이 서로 다르므로 두 값 모두 통계 표에 렌더된다.
+    expect(find.text('12.00%'), findsWidgets);
+    expect(find.text('30.00%'), findsWidgets);
+  });
+
+  testWidgets('트레이드 표: 미청산 트레이드는 보유중으로 표시', (tester) async {
+    final runner = _FakeBacktestLabRunner(_fakeResult());
+    await _pumpCard(tester, overrides: _providerOverrides(runner: runner));
+
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pumpAndSettle();
+
+    // 트레이드 목록 DsExpandable 펼치기.
+    await tester.tap(find.text('트레이드 목록'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('backtest-lab-trades-table')),
+      findsOneWidget,
+    );
+    expect(find.text('보유중'), findsOneWidget);
+  });
+
+  testWidgets('monteCarlo가 null이면 섹션이 생략된다', (tester) async {
+    final runner = _FakeBacktestLabRunner(_fakeResult(withMonteCarlo: false));
+    await _pumpCard(tester, overrides: _providerOverrides(runner: runner));
+
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('backtest-lab-stats-grid')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('backtest-lab-monte-carlo-section')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('검증 결과가 있으면 통계 검증 패널이 렌더된다', (tester) async {
+    final runner = _FakeBacktestLabRunner(_fakeResultWithValidation());
+    await _pumpCard(tester, overrides: _providerOverrides(runner: runner));
+
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('backtest-lab-validation-panel')),
+      findsOneWidget,
+    );
+    expect(find.text('통계 검증'), findsOneWidget);
+    expect(find.text('리스크 X-ray'), findsOneWidget);
+    // p-value 표기(0.031).
+    expect(find.textContaining('0.031'), findsOneWidget);
+    // 표본 부족 문구는 나오지 않는다(모든 검증 결과가 채워짐).
+    expect(find.text('표본 부족'), findsNothing);
+  });
+
+  testWidgets('같은 configHash 2건이면 감쇠 상태 칩이 표시된다', (tester) async {
+    final store = _InMemoryHistoryStore();
+    // 같은 입력(hash)으로 3회 실행하되 샤프가 계속 악화 → monitoring 이상.
+    await store.append(
+      _historyEntry(
+        id: 'd1',
+        configHash: 'abcd1234abcd1234',
+        sharpe: 1.5,
+        executedAt: DateTime(2026, 7, 10),
+      ),
+    );
+    await store.append(
+      _historyEntry(
+        id: 'd2',
+        configHash: 'abcd1234abcd1234',
+        sharpe: 0.5,
+        executedAt: DateTime(2026, 7, 11),
+      ),
+    );
+    await store.append(
+      _historyEntry(
+        id: 'd3',
+        configHash: 'abcd1234abcd1234',
+        sharpe: 0.5,
+        executedAt: DateTime(2026, 7, 12),
+      ),
+    );
+
+    await _pumpCard(tester, overrides: _providerOverrides(historyStore: store));
+    await tester.tap(find.text('실행 기록'));
+    await tester.pumpAndSettle();
+
+    // 짧은 configHash가 노출된다.
+    expect(find.textContaining('#abcd1234'), findsWidgets);
+    // 감쇠 상태 칩이 하나 이상 렌더된다(관찰/감쇠 등).
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w.key is ValueKey &&
+            (w.key as ValueKey).value.toString().startsWith(
+              'backtest-lab-decay-chip-',
+            ),
+      ),
+      findsWidgets,
+    );
+  });
+
+  testWidgets('실행 도중 위젯이 dispose돼도 결과는 전역 provider에 기록된다(dispose-safety)', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(700, 2600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final runner = _PendingBacktestLabRunner(_fakeResult());
+    final container = ProviderContainer(
+      overrides: _providerOverrides(runner: runner),
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: Scaffold(body: SingleChildScrollView(child: BacktestLabCard())),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('백테스트 랩'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+    await tester.pump();
+    expect(runner.callCount, 1);
+
+    // 실행이 pending인 상태에서 카드를 트리에서 제거한다.
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: Scaffold(body: SizedBox.shrink())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // dispose 이후에 러너 실행을 완료시켜도 예외 없이 전역 provider에 기록된다.
+    runner.complete();
+    await tester.pumpAndSettle();
+
+    expect(container.read(backtestLabResultProvider), isNotNull);
+    expect(
+      container.read(backtestLabResultProvider)!.stats.totalReturnRate,
+      _fakeResult().stats.totalReturnRate,
+    );
+  });
+}
+
+/// run()이 completer로 제어될 때까지 대기하는 fake — dispose-safety 회귀
+/// 테스트용(위젯이 사라진 뒤 completer를 완료해도 예외가 나지 않아야 한다).
+class _PendingBacktestLabRunner extends BacktestLabRunner {
+  _PendingBacktestLabRunner(this.result)
+    : super(
+        priceService: BacktestPriceService(),
+        priceCache: BacktestPriceCache(),
+      );
+
+  final BacktestRunResult result;
+  final _completer = Completer<void>();
+  int callCount = 0;
+
+  void complete() {
+    if (!_completer.isCompleted) _completer.complete();
+  }
+
+  @override
+  Future<PreparedBacktestRun> prepare({
+    required BacktestScenario scenario,
+    required DongpaConfig dongpaBaseConfig,
+    required BreakoutConfig breakoutBaseConfig,
+    required DongpaPriceData dongpaPriceData,
+    DongpaV2Settings? dongpaV2BaseSettings,
+    DateTime Function()? clock,
+  }) async => _preparedFor(scenario);
+
+  @override
+  Future<BacktestRunResult> execute(PreparedBacktestRun prepared) async {
+    callCount++;
+    await _completer.future;
+    return result;
+  }
+}

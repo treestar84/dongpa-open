@@ -1,0 +1,46 @@
+<svg width="1200" height="310" viewBox="0 0 1200 310" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title">
+  <title id="title">수동 주문의 세 단계</title>
+  <rect width="1200" height="310" rx="24" fill="#0B0F17"/>
+  <rect x="1" y="1" width="1198" height="308" rx="23" fill="none" stroke="#1E293B" stroke-width="2"/>
+
+  <text x="44" y="48" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="22" font-weight="800" fill="#F8FAFC">수동 주문은 이렇게 진행합니다</text>
+
+  <!-- Step 1 -->
+  <g transform="translate(40, 74)">
+    <rect width="346" height="204" rx="18" fill="#131B2B" stroke="#334155" stroke-width="1.5"/>
+    <rect x="20" y="18" width="94" height="28" rx="14" fill="#11293B"/>
+    <text x="67" y="37" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="13" font-weight="800" fill="#38BDF8" text-anchor="middle">01   /   한국 낮</text>
+    <text x="20" y="76" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="21" font-weight="800" fill="#F8FAFC">오늘 계획 검토</text>
+    <text x="20" y="108" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="16" fill="#BDCADB">• 전일 체결과 계좌 잔고 대조</text>
+    <text x="20" y="134" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="16" fill="#BDCADB">• 목표가와 매수·매도 수량 확인</text>
+    <text x="20" y="160" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="16" fill="#6EE7B7" font-weight="600">• 검토한 계획의 지문을 기기에 저장</text>
+  </g>
+
+  <!-- Arrow 1 -->
+  <path d="M396 176 L420 176 M413 169 L421 176 L413 183" stroke="#475569" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+
+  <!-- Step 2 -->
+  <g transform="translate(428, 74)">
+    <rect width="346" height="204" rx="18" fill="#171422" stroke="#FF4D87" stroke-width="1.8"/>
+    <rect x="20" y="18" width="116" height="28" rx="14" fill="#331524"/>
+    <text x="78" y="37" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="13" font-weight="800" fill="#FF85AD" text-anchor="middle">02   /   정규장</text>
+    <text x="20" y="76" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="21" font-weight="800" fill="#F8FAFC">금액 확인과 승인</text>
+    <text x="20" y="108" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="16" fill="#CBD5E1">• 낮에 검토한 계획과 일치 여부 확인</text>
+    <text x="20" y="134" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="16" fill="#CBD5E1">• 예상 금액과 종가 대비 차이 검토</text>
+    <text x="20" y="160" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="16" fill="#FF85AD" font-weight="700">• 주문별 승인 후 최종 확인</text>
+  </g>
+
+  <!-- Arrow 2 -->
+  <path d="M784 176 L808 176 M801 169 L809 176 L801 183" stroke="#475569" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+
+  <!-- Step 3 -->
+  <g transform="translate(816, 74)">
+    <rect width="344" height="204" rx="18" fill="#131B2B" stroke="#334155" stroke-width="1.5"/>
+    <rect x="20" y="18" width="110" height="28" rx="14" fill="#102A22"/>
+    <text x="75" y="37" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="13" font-weight="800" fill="#34D399" text-anchor="middle">03   /   정산</text>
+    <text x="20" y="76" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="21" font-weight="800" fill="#F8FAFC">접수 결과 확인</text>
+    <text x="20" y="108" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="16" fill="#BDCADB">• 증권사 체결 내역과 원장 비교</text>
+    <text x="20" y="134" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="16" fill="#BDCADB">• 불확실한 주문은 재전송 보류</text>
+    <text x="20" y="160" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="16" fill="#38BDF8" font-weight="600">• 수량과 비용 확인 후 다음 회차 준비</text>
+  </g>
+</svg>
