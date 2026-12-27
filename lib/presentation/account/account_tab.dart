@@ -634,6 +634,15 @@ class _ErrorBanner extends StatelessWidget {
 
 // ── 잔고 카드 ─────────────────────────────────────────────────────────────────
 
+// Let the amount use its own line before it runs into the label.
+Widget _balanceLine(Widget label, Widget value) => Wrap(
+  alignment: WrapAlignment.spaceBetween,
+  crossAxisAlignment: WrapCrossAlignment.center,
+  spacing: 8,
+  runSpacing: 4,
+  children: [label, value],
+);
+
 class _BalanceCard extends ConsumerWidget {
   const _BalanceCard({required this.balance});
 
@@ -715,21 +724,18 @@ class _BalanceCard extends ConsumerWidget {
             const SizedBox(height: 6),
             const CurrencyRateCaption(),
           ] else ...[
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  '총자산 (${currency.code})',
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 13),
+            _balanceLine(
+              Text(
+                '총자산 (${currency.code})',
+                style: TextStyle(color: AppColors.textMuted, fontSize: 13),
+              ),
+              _BrokerMoneyText(
+                usd: balance.totalAssets,
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
                 ),
-                _BrokerMoneyText(
-                  usd: balance.totalAssets,
-                  style: const TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
+              ),
             ),
             _AccountCurrencyCaption(balance: balance),
             Divider(height: 20, color: AppColors.border),
@@ -889,26 +895,23 @@ class _KisAppMoneyRow extends ConsumerWidget {
       currency,
       usdKrwRate: usdKrwRate,
     );
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(
-          label,
-          style: TextStyle(
-            color: prominent ? AppColors.textPrimary : AppColors.textSecondary,
-            fontSize: prominent ? 15 : 13,
-            fontWeight: prominent ? FontWeight.w700 : FontWeight.w500,
-          ),
+    return _balanceLine(
+      Text(
+        label,
+        style: TextStyle(
+          color: prominent ? AppColors.textPrimary : AppColors.textSecondary,
+          fontSize: prominent ? 15 : 13,
+          fontWeight: prominent ? FontWeight.w700 : FontWeight.w500,
         ),
-        Text(
-          value,
-          style: TextStyle(
-            color: AppColors.textPrimary,
-            fontSize: prominent ? 22 : 14,
-            fontWeight: prominent ? FontWeight.bold : FontWeight.w600,
-          ),
+      ),
+      Text(
+        value,
+        style: TextStyle(
+          color: AppColors.textPrimary,
+          fontSize: prominent ? 22 : 14,
+          fontWeight: prominent ? FontWeight.bold : FontWeight.w600,
         ),
-      ],
+      ),
     );
   }
 }
@@ -921,29 +924,23 @@ class _KisAppKrwMoneyRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Expanded(
-          child: Text(
-            label,
-            style: const TextStyle(
-              color: AppColors.textSecondary,
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
+    return _balanceLine(
+      Text(
+        label,
+        style: const TextStyle(
+          color: AppColors.textSecondary,
+          fontSize: 13,
+          fontWeight: FontWeight.w500,
         ),
-        const SizedBox(width: 8),
-        Text(
-          formatKrw(krw),
-          style: const TextStyle(
-            color: AppColors.textPrimary,
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-          ),
+      ),
+      Text(
+        formatKrw(krw),
+        style: const TextStyle(
+          color: AppColors.textPrimary,
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
         ),
-      ],
+      ),
     );
   }
 }
@@ -966,23 +963,20 @@ class _KisAppPnlRow extends ConsumerWidget {
         ? _formatSignedKrw(pnlUsd * usdKrwRate)
         : _formatSignedUsd(pnlUsd);
     final value = pct == null ? amount : '$amount (${_formatSignedPct(pct)})';
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        const Text(
-          '평가손익',
-          style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+    return _balanceLine(
+      const Text(
+        '평가손익',
+        style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+      ),
+      Text(
+        value,
+        key: const ValueKey('account-kis-app-pnl'),
+        style: TextStyle(
+          color: color,
+          fontSize: 14,
+          fontWeight: FontWeight.w700,
         ),
-        Text(
-          value,
-          key: const ValueKey('account-kis-app-pnl'),
-          style: TextStyle(
-            color: color,
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      ],
+      ),
     );
   }
 }
@@ -1634,19 +1628,16 @@ class _MoneyRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
-        ),
-        _BrokerMoneyText(
-          usd: amount,
-          colorize: colorize,
-          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-        ),
-      ],
+    return _balanceLine(
+      Text(
+        label,
+        style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
+      ),
+      _BrokerMoneyText(
+        usd: amount,
+        colorize: colorize,
+        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+      ),
     );
   }
 }

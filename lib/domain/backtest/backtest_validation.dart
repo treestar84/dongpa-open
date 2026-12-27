@@ -53,7 +53,7 @@ class BootstrapSharpeResult {
   final int resamples;
 }
 
-/// 워크포워드 구간별 일관성 결과.
+/// 같은 표본을 시간순으로 나눈 구간별 통계. 학습·검증 분리는 하지 않는다.
 class WalkForwardResult {
   const WalkForwardResult({
     required this.segmentSharpes,
@@ -61,10 +61,10 @@ class WalkForwardResult {
     required this.segments,
   });
 
-  /// 구간별 연환산 샤프(제로-분산 구간은 0.0).
-  final List<double> segmentSharpes;
+  /// 분산이 0인 구간은 null로 보존한다.
+  final List<double?> segmentSharpes;
 
-  /// 샤프 > 0인 구간의 비율(0~1).
+  /// 샤프를 계산할 수 있는 구간 중 양수인 비율(0~1).
   final double consistencyRate;
 
   /// 실제 사용된 구간 수.
@@ -109,7 +109,7 @@ PermutationTestResult? runPermutationTest({
   int permutations = 1000,
   int seed = 42,
 }) {
-  if (dailyReturns.length < 20) return null;
+  if (dailyReturns.length < 20 || permutations < 1) return null;
   final observedSharpe = _annualizedSharpe(dailyReturns);
   if (observedSharpe == null) return null;
   final observedCumulativeReturn = _cumulativeReturn(dailyReturns);
@@ -117,23 +117,27 @@ PermutationTestResult? runPermutationTest({
   final random = math.Random(seed);
   final n = dailyReturns.length;
   var extremeCount = 0;
+  var validCount = 0;
   final permuted = List<double>.filled(n, 0.0);
   for (var p = 0; p < permutations; p++) {
     for (var i = 0; i < n; i++) {
       final sign = random.nextBool() ? 1.0 : -1.0;
       permuted[i] = dailyReturns[i] * sign;
     }
-    final permutedSharpe = _annualizedSharpe(permuted) ?? 0.0;
+    final permutedSharpe = _annualizedSharpe(permuted);
+    if (permutedSharpe == null) continue;
+    validCount++;
     if (permutedSharpe >= observedSharpe) extremeCount++;
   }
 
-  final pValue = (1 + extremeCount) / (1.0 + permutations);
+  if (validCount == 0) return null;
+  final pValue = (1 + extremeCount) / (1.0 + validCount);
 
   return PermutationTestResult(
     observedSharpe: observedSharpe,
     observedCumulativeReturn: observedCumulativeReturn,
     pValue: pValue,
-    permutations: permutations,
+    permutations: validCount,
   );
 }
 
@@ -180,7 +184,7 @@ BootstrapSharpeResult? runBootstrapSharpeCi({
     ci95Low: pick(0.025),
     ci95High: pick(0.975),
     probPositive: probPositive,
-    resamples: resamples,
+    resamples: sharpes.length,
   );
 }
 
@@ -196,24 +200,21 @@ WalkForwardResult? runWalkForward({
   final n = dailyReturns.length;
   if (n < 40) return null;
 
-  var segCount = segments < 2 ? 2 : segments;
-  while (segCount > 2 && (n ~/ segCount) < 20) {
-    segCount--;
-  }
-
+  final segCount = segments.clamp(2, n ~/ 20);
   final baseLen = n ~/ segCount;
-  final segmentSharpes = <double>[];
+  final segmentSharpes = <double?>[];
   var idx = 0;
   for (var i = 0; i < segCount; i++) {
     final isLast = i == segCount - 1;
     final end = isLast ? n : idx + baseLen;
     final segment = dailyReturns.sublist(idx, end);
-    segmentSharpes.add(_annualizedSharpe(segment) ?? 0.0);
+    segmentSharpes.add(_annualizedSharpe(segment));
     idx = end;
   }
 
-  final consistencyRate =
-      segmentSharpes.where((s) => s > 0).length / segmentSharpes.length;
+  final valid = segmentSharpes.whereType<double>();
+  if (valid.length < 2) return null;
+  final consistencyRate = valid.where((s) => s > 0).length / valid.length;
 
   return WalkForwardResult(
     segmentSharpes: segmentSharpes,

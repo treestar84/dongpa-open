@@ -6,6 +6,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:trade_bot/core/trading_date.dart';
 import 'package:trade_bot/domain/backtest/backtest_series.dart';
 import 'package:trade_bot/domain/backtest/backtest_stats.dart';
 import 'package:trade_bot/data/backtest/sweep_driver.dart';
@@ -150,6 +151,66 @@ void main() {
       expect(series.equity, isEmpty);
       expect(series.trades, isEmpty);
       expect(series.barsInPosition, 0);
+    });
+  });
+
+  group('시간가중수익률', () {
+    final d = [for (var i = 1; i <= 4; i++) DateTime(2026, 6, i)];
+    BacktestSeries series(List<double> values, List<BacktestCashFlow> flows) =>
+        BacktestSeries(
+          equity: [
+            for (var i = 0; i < values.length; i++)
+              EquityPoint(date: d[i], equity: values[i]),
+          ],
+          trades: const [],
+          barsInPosition: 0,
+          cashFlows: flows,
+        );
+
+    test('매매 전 입금과 매매 후 출금을 같은 날 반영하며 원잔액을 보존한다', () {
+      // Day 1 +10% on 200, withdraw 40. Day 2 -10% on 180, withdraw 12.
+      final raw = series(
+        [100, 180, 150],
+        [
+          BacktestCashFlow(date: d[1], contribution: 100),
+          BacktestCashFlow(date: d[1], withdrawal: 40),
+          BacktestCashFlow(date: d[2], withdrawal: 12),
+        ],
+      );
+      final twr = timeWeightedSeries(raw);
+      final stats = computeStatsFromSeries(twr);
+      expect(stats.totalReturnRate, closeTo(-.01, 1e-10));
+      expect(stats.maxDrawdownRate, closeTo(.10, 1e-10));
+      expect(twr.equity.last.equity, closeTo(99, 1e-10));
+      expect(raw.equity.last.equity, 150);
+      expect(timeWeightedSeries(twr), same(twr));
+    });
+
+    test('수익 없이 전액 인출 후 재입금해도 낙폭과 수익이 생기지 않는다', () {
+      final raw = series(
+        [100, 0, 0, 200],
+        [
+          BacktestCashFlow(date: d[1], withdrawal: 100),
+          BacktestCashFlow(date: d[3], contribution: 200),
+        ],
+      );
+      final twr = timeWeightedSeries(raw);
+      expect(twr.equity.map((p) => p.equity), [100, 100, 100, 100]);
+      expect(computeStatsFromSeries(twr).maxDrawdownRate, 0);
+    });
+
+    test('기준점·다른 날의 자금과 잘못된 금액을 묵인하지 않는다', () {
+      for (final flow in [
+        BacktestCashFlow(date: d.first, contribution: 50),
+        BacktestCashFlow(date: d.last, withdrawal: 50),
+        BacktestCashFlow(date: d[1], contribution: -10),
+        BacktestCashFlow(date: d[1], withdrawal: double.nan),
+      ]) {
+        expect(
+          () => timeWeightedSeries(series([100, 110], [flow])),
+          throwsStateError,
+        );
+      }
     });
   });
 
@@ -647,7 +708,7 @@ void main() {
           if (d.weekday != DateTime.saturday && d.weekday != DateTime.sunday) {
             dates.add(d);
           }
-          d = d.add(const Duration(days: 1));
+          d = shiftCivilDate(d, 1);
         }
         return dates;
       }

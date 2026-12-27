@@ -6,7 +6,6 @@
   "addedSessions": 12,
   "initialUsd": 13000.0,
   "defaultCommissionPerSide": 0.0007,
-  "snapshotSha256": "80f9122704ae032cf789ef1f093aa0b7e9054e8d8572adf85799b1276d68e3c2",
   "model": "funded-loop-replay-v1",
   "display": {
     "defaultCase": "dial_40",

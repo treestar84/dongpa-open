@@ -19,6 +19,14 @@ import 'package:trade_bot/providers/dongpa_provider.dart';
 import 'package:trade_bot/providers/kis_provider.dart';
 import 'package:trade_bot/providers/security_provider.dart';
 
+Finder _guideTitle(String title) => find.byWidgetPredicate(
+  (w) =>
+      w is Text &&
+      w.semanticsLabel == title &&
+      w.data?.replaceAll('\u2060', '') == title,
+  description: 'guide title $title',
+);
+
 extension on WidgetTester {
   Future<void> tapVisible(Finder target) async {
     if (target.evaluate().isEmpty) {
@@ -71,7 +79,7 @@ void main() {
       await t.pump();
       await t.pump(const Duration(milliseconds: 400));
       expect(find.byType(OperatingGuideScreen), findsOneWidget);
-      expect(find.text(EasyGuideStep.today.title), findsOneWidget);
+      expect(_guideTitle(EasyGuideStep.today.title), findsOneWidget);
       await t.pumpWidget(const SizedBox.shrink());
     },
   );
@@ -161,27 +169,27 @@ void main() {
       await t.pumpAndSettle();
       final next = find.byKey(const ValueKey('easy-guide-next'));
       await t.tapVisible(find.text('처음 사용법'));
-      expect(find.text(EasyGuideStep.today.title), findsOneWidget);
-      expect(find.text(GuideStep.rehearse.title), findsNothing);
+      expect(_guideTitle(EasyGuideStep.today.title), findsOneWidget);
+      expect(_guideTitle(GuideStep.rehearse.title), findsNothing);
       await t.tapVisible(next);
       expect(find.text('예시 · 3주를 주문한 경우'), findsOneWidget);
       expect(find.text('2주 체결 · 1주 미체결'), findsOneWidget);
       await t.pageBack();
       await t.pumpAndSettle();
       await t.tapVisible(find.text('사용법 이어보기'));
-      expect(find.text(EasyGuideStep.orders.title), findsOneWidget);
+      expect(_guideTitle(EasyGuideStep.orders.title), findsOneWidget);
       await t.tapVisible(find.text('이전'));
-      expect(find.text(EasyGuideStep.today.title), findsOneWidget);
+      expect(_guideTitle(EasyGuideStep.today.title), findsOneWidget);
       await t.tapVisible(next);
       await t.tapVisible(next);
-      expect(find.text(EasyGuideStep.balance.title), findsOneWidget);
+      expect(_guideTitle(EasyGuideStep.balance.title), findsOneWidget);
       await t.tapVisible(find.text('오늘로 가기'));
       expect(router.state.uri.path, '/today');
       await t.tapVisible(find.text('일상 운용 순서'));
       expect(find.text('장 마감 후'), findsOneWidget);
-      expect(find.text(GuideStep.adjust.title), findsNothing);
+      expect(_guideTitle(GuideStep.adjust.title), findsNothing);
       await t.tapVisible(find.text('처음 사용법 다시 보기'));
-      expect(find.text(EasyGuideStep.today.title), findsOneWidget);
+      expect(_guideTitle(EasyGuideStep.today.title), findsOneWidget);
       expect(brokerReads, 0);
       expect(t.takeException(), isNull);
     },
@@ -204,12 +212,12 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      expect(find.text(GuideStep.limits.title), findsOneWidget);
+      expect(_guideTitle(GuideStep.limits.title), findsOneWidget);
       await t.tapVisible(find.text('처음 사용법 보기'));
       await t.tapVisible(find.byKey(const ValueKey('easy-guide-next')));
-      expect(find.text(EasyGuideStep.orders.title), findsOneWidget);
+      expect(_guideTitle(EasyGuideStep.orders.title), findsOneWidget);
       await t.tapVisible(find.text('읽던 가이드로'));
-      expect(find.text(GuideStep.limits.title), findsOneWidget);
+      expect(_guideTitle(GuideStep.limits.title), findsOneWidget);
     },
   );
 
@@ -256,7 +264,7 @@ void main() {
         await t.pumpAndSettle();
         await t.tap(next.hitTestable());
         await t.pumpAndSettle();
-        expect(find.text(GuideStep.fills.title), findsOneWidget);
+        expect(_guideTitle(GuideStep.fills.title), findsOneWidget);
       }
     },
   );
@@ -290,12 +298,12 @@ void main() {
       await t.tapVisible(find.text('설정·운용 가이드'));
       await t.tapVisible(find.byKey(const ValueKey('guide-index-rehearse')));
       for (final step in GuideStep.values) {
-        expect(find.text(step.title), findsOneWidget);
+        expect(_guideTitle(step.title), findsOneWidget);
         await t.tapVisible(find.byKey(const ValueKey('guide-next')));
       }
       expect(find.text('일상 운용 순서'), findsOneWidget);
       await t.tapVisible(find.text('필요할 때 더 보기'));
-      await t.tapVisible(find.text(GuideStep.adjust.title));
+      await t.tapVisible(_guideTitle(GuideStep.adjust.title));
       expect(find.text(GuideStep.adjust.instruction), findsOneWidget);
       await t.tap(find.byTooltip('일상 운용 순서로 돌아가기'));
       await t.pumpAndSettle();
@@ -303,7 +311,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tapVisible(find.byKey(const ValueKey('guide-index-unknown')));
       await t.tapVisible(find.text('이전 단계'));
-      expect(find.text(GuideStep.fills.title), findsOneWidget);
+      expect(_guideTitle(GuideStep.fills.title), findsOneWidget);
       expect(brokerReads, 0);
       expect(t.takeException(), isNull);
     },

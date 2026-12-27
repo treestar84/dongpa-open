@@ -25,6 +25,7 @@ flutter_*.log
 /docs/*
 !/docs/assets/
 !/docs/market-ux.md
+!/docs/operating-review.md
 !/docs/release-checks.md
 /docs/assets/*
 !/docs/assets/readme/

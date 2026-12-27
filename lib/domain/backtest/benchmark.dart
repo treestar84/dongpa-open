@@ -2,6 +2,8 @@
 // report-only 벤치마크.
 import 'dart:math' as math;
 
+import '../../core/trading_date.dart';
+
 /// 매수후보유 구간 요약 통계.
 class BenchmarkStats {
   const BenchmarkStats({
@@ -57,7 +59,7 @@ BenchmarkStats computeBuyHold(
       '기준점은 첫 가격 봉과 같거나 앞서야 합니다',
     );
   }
-  final spanDays = prices.last.$1.difference(statsStart).inDays;
+  final spanDays = calendarDayDifference(prices.last.$1, statsStart);
   final years = spanDays / 365.0;
   final isAnnualized = spanDays >= 365 && startPrice > 0 && endPrice > 0;
   final cagr = isAnnualized

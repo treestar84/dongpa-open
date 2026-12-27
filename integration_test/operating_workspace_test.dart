@@ -162,7 +162,7 @@ void main() {
             brokerId: BrokerId.kis,
             isConfigured: true,
             environment: 'real',
-            accountMask: '****4821',
+            accountMask: '****0000',
           ),
         ),
         orderAccountScopeProvider.overrideWith(
@@ -331,7 +331,7 @@ void main() {
       await t.tap(category);
       await settle();
       expect(t.widget<ChoiceChip>(category).selected, isTrue);
-      expect(find.textContaining('실전투자 · ****4821'), findsOneWidget);
+      expect(find.textContaining('실전투자 · ****0000'), findsOneWidget);
       await frame('05-settings');
       // Mount the same strategy detail and order segment reached from 운용 → 동파 SOXL.
       await t.pumpWidget(

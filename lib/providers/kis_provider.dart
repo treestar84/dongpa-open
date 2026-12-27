@@ -1,5 +1,6 @@
 import '../data/account/account_section_history.dart';
 import '../data/kis/kis_connection_probe.dart';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,6 +16,7 @@ import '../data/kis/kis_endpoints.dart';
 import '../data/kis/mock_submit_history_store.dart';
 import '../data/kis/kis_repository.dart';
 import '../data/repositories/config_repository.dart';
+import '../domain/account/account_evidence.dart';
 import '../domain/account/account_models.dart';
 import '../data/kiwoom/kiwoom_endpoints.dart';
 import '../domain/broker/broker_types.dart';
@@ -96,6 +98,20 @@ final accountSectionHistoryProvider = Provider((ref) {
   }
   return AccountSectionHistory();
 });
+
+/// A single deadline per observation. Expiry revokes the displayed figures,
+/// without polling or making a broker request. Submission rechecks the clock.
+final accountEvidenceFreshProvider = Provider.autoDispose
+    .family<bool, DateTime>((ref, observedAt) {
+      final remaining = accountEvidenceRemaining(
+        observedAt,
+        ref.watch(orderClockProvider)(),
+      );
+      if (remaining == Duration.zero) return false;
+      final timer = Timer(remaining, ref.invalidateSelf);
+      ref.onDispose(timer.cancel);
+      return true;
+    });
 
 final accountSnapshotProvider = FutureProvider.autoDispose<AccountSnapshot?>((
   ref,

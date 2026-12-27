@@ -6,7 +6,7 @@ import '../market/us_daily_prices.dart';
 // Live, self-updating data source. Bumping this string invalidates any cached
 // `dongpa_db.json` produced by an older static-snapshot build,
 // forcing a fresh live fetch on next load.
-const dongpaMarketDataSourceVersion = 'live-yahoo-et-v2';
+const dongpaMarketDataSourceVersion = 'live-yahoo-et-closed-v3';
 
 class DongpaMarketDataFetcher {
   DongpaMarketDataFetcher({Dio? dio})
@@ -59,18 +59,26 @@ class DongpaMarketDataFetcher {
       'SOXL',
       soxlPeriod1,
       period2,
+      asOfUtc: now,
     );
     final qqqPrices = await fetchUsDailyPrices(
       _dio,
       'QQQ',
       qqqPeriod1,
       period2,
+      asOfUtc: now,
     );
     // TQQQ is auxiliary display-only data; its outage must not break the
     // strategy, so a TQQQ failure is tolerated and simply omitted.
     List<(String, double)> tqqqPrices = const [];
     try {
-      tqqqPrices = await fetchUsDailyPrices(_dio, 'TQQQ', soxlPeriod1, period2);
+      tqqqPrices = await fetchUsDailyPrices(
+        _dio,
+        'TQQQ',
+        soxlPeriod1,
+        period2,
+        asOfUtc: now,
+      );
     } catch (_) {
       tqqqPrices = const [];
     }

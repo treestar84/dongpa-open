@@ -31,7 +31,7 @@
     <text x="100" y="216" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="15" font-weight="700" fill="#A1A1AA" text-anchor="middle">거절</text>
 
     <rect x="194" y="190" width="326" height="42" rx="10" fill="#FF4D87"/>
-    <text x="357" y="216" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="15" font-weight="800" fill="#100E13" text-anchor="middle">승인</text>
+    <text x="357" y="216" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="15" font-weight="800" fill="#100E13" text-anchor="middle">주문 검토</text>
   </g>
 
   <!-- Right Annotations -->
@@ -54,6 +54,6 @@
     <circle cx="16" cy="198" r="14" fill="#1E293B" stroke="#A78BFA" stroke-width="1.5"/>
     <text x="16" y="203" font-size="13" font-weight="800" fill="#A78BFA" text-anchor="middle">4</text>
     <text x="42" y="196" font-size="16" font-weight="800" fill="#F8FAFC">전송 전 확인</text>
-    <text x="42" y="217" font-size="14" fill="#BDCADB">승인을 누르면 최종 확인창이 열립니다. 주문 후에는 접수 결과를 확인하세요.</text>
+    <text x="42" y="217" font-size="14" fill="#BDCADB">‘주문 검토’로 계좌와 방식을 확인한 뒤 제출합니다. 접수와 체결은 구분합니다.</text>
   </g>
 </svg>

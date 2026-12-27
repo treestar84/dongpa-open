@@ -27,7 +27,7 @@
     <text x="20" y="76" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="21" font-weight="800" fill="#F8FAFC">금액 확인과 승인</text>
     <text x="20" y="108" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="16" fill="#CBD5E1">• 낮에 검토한 계획과 일치 여부 확인</text>
     <text x="20" y="134" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="16" fill="#CBD5E1">• 예상 금액과 종가 대비 차이 검토</text>
-    <text x="20" y="160" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="16" fill="#FF85AD" font-weight="700">• 주문별 승인 후 최종 확인</text>
+    <text x="20" y="160" font-family="'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif" font-size="16" fill="#FF85AD" font-weight="700">• 주문 검토 후 한 건씩 제출</text>
   </g>
 
   <!-- Arrow 2 -->

@@ -41,8 +41,9 @@ List<double> smaRsi14(List<double> closes) {
 }
 
 List<(DateTime, DateTime, double)> groupWeeklyCloses(
-  List<(DateTime, double)> prices,
-) {
+  List<(DateTime, double)> prices, {
+  bool keepPartialWeek = false,
+}) {
   if (prices.isEmpty) return [];
 
   final weeks = <(DateTime, DateTime, double)>[];
@@ -65,7 +66,7 @@ List<(DateTime, DateTime, double)> groupWeeklyCloses(
   }
   weeks.add((weekStart, weekEnd, weekClose));
 
-  if (weeks.isNotEmpty) {
+  if (!keepPartialWeek && weeks.isNotEmpty) {
     final lastWe = weeks.last.$2;
     if (lastWe.weekday < 3) weeks.removeLast();
   }
@@ -125,6 +126,7 @@ List<WeekMode> computeWeekModes(
   List<(String, double)> rsiPrices,
   DateTime startDate, {
   List<(String, String, double)> weeklyRsiValues = const [],
+  DateTime? through,
 }) {
   DateTime parseDate(String s) {
     final p = s.split('-');
@@ -141,28 +143,47 @@ List<WeekMode> computeWeekModes(
     var prevMode = DongpaMode.safe;
     for (var i = 0; i < weeklyRsi.length; i++) {
       final (ws, we, rsi) = weeklyRsi[i];
+      if (through != null && ws.isAfter(through)) break;
+      final partial = through != null && we.isAfter(through);
       final r = i >= 1 ? weeklyRsi[i - 1].$3 : 50.0;
       final rr = i >= 2 ? weeklyRsi[i - 2].$3 : 50.0;
       final mode = determineMode(rr, r, prevMode);
       prevMode = mode;
       if (!we.isBefore(startDate)) {
         result.add(
-          WeekMode(start: ws, end: we, mode: mode, rsi: rsi, previousRsi: r),
+          WeekMode(
+            start: ws,
+            end: partial ? through : we,
+            mode: mode,
+            rsi: partial ? null : rsi,
+            previousRsi: r,
+          ),
         );
       }
+      if (partial) break;
     }
     return result;
   }
 
-  final soxlSorted = allPrices.map((e) => (parseDate(e.$1), e.$2)).toList()
-    ..sort((a, b) => a.$1.compareTo(b.$1));
-  final weeklySoxl = groupWeeklyCloses(soxlSorted);
+  // The active week's mode uses only prior closes. Keep its Mon/Tue
+  // interval for a historical run, but never look past the last input bar.
+  List<(DateTime, DateTime, double)> weekly(List<(String, double)> rows) {
+    final sorted =
+        rows
+            .map((e) => (parseDate(e.$1), e.$2))
+            .where((e) => through == null || !e.$1.isAfter(through))
+            .toList()
+          ..sort((a, b) => a.$1.compareTo(b.$1));
+    return groupWeeklyCloses(sorted, keepPartialWeek: through != null);
+  }
 
-  final qqqSorted = rsiPrices.map((e) => (parseDate(e.$1), e.$2)).toList()
-    ..sort((a, b) => a.$1.compareTo(b.$1));
-  final weeklyQqq = groupWeeklyCloses(qqqSorted);
+  final weeklySoxl = weekly(allPrices);
+  final weeklyQqq = weekly(rsiPrices);
 
-  if (weeklySoxl.length < 2 || weeklyQqq.length < 2) return [];
+  if (weeklySoxl.isEmpty || weeklyQqq.isEmpty) return [];
+  if (through == null && (weeklySoxl.length < 2 || weeklyQqq.length < 2)) {
+    return [];
+  }
 
   final qqqCloses = weeklyQqq.map((e) => e.$3).toList();
   final rsiValues = smaRsi14(qqqCloses);
@@ -193,7 +214,7 @@ List<WeekMode> computeWeekModes(
     }
   }
 
-  if (validQqqWeeks.length >= 2) {
+  if (through == null && validQqqWeeks.length >= 2) {
     final len = validQqqWeeks.length;
     final lastWe = validQqqWeeks[len - 1].$2;
     final r = validQqqWeeks[len - 1].$3;

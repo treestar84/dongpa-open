@@ -10,6 +10,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:trade_bot/core/trading_date.dart';
 import 'package:trade_bot/data/dongpa/dongpa_simulator.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_config.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
@@ -22,7 +23,7 @@ List<DateTime> _tradingDates(DateTime start, int count) {
     if (d.weekday != DateTime.saturday && d.weekday != DateTime.sunday) {
       dates.add(d);
     }
-    d = d.add(const Duration(days: 1));
+    d = shiftCivilDate(d, 1);
   }
   return dates;
 }
@@ -36,9 +37,7 @@ void main() {
   const cutoffIndex = 89; // T-30 (마지막 인덱스 119에서 30 거래일 이전)
 
   final dates = _tradingDates(DateTime(2024, 1, 1), totalDays);
-  final prices = [
-    for (var i = 0; i < totalDays; i++) (dates[i], _closeFor(i)),
-  ];
+  final prices = [for (var i = 0; i < totalDays; i++) (dates[i], _closeFor(i))];
 
   // weekMode 경계를 절단 시점(cutoffIndex)과 정확히 맞물리게 배치한다:
   // safe(0..49) -> aggressive(50..89) -> safe(90..119). cutoffIndex(89)가
@@ -71,6 +70,30 @@ void main() {
     commissionRate: 0.0007,
   );
 
+  test('UTC 일봉과 현지 설정의 시작일·종료일·모드를 거래일 기준으로 맞춘다', () {
+    final from = DateTime(2026, 3, 6);
+    final to = DateTime(2026, 3, 9);
+    final bars = [
+      (DateTime.utc(2026, 3, 6), 100.0),
+      (DateTime.utc(2026, 3, 9), 100.0),
+    ];
+    final rows = simulate(
+      config.copyWith(startDate: from, aggressiveHoldDays: 1),
+      bars,
+      [WeekMode(start: from, end: to, mode: DongpaMode.aggressive)],
+      holidays,
+      to,
+    );
+    expect(rows.map((r) => r.date), bars.map((p) => p.$1));
+    expect(rows.map((r) => r.mode), everyElement(DongpaMode.aggressive));
+    expect(rows.first.stopLossDate, bars.last.$1);
+    expect(
+      rows.first.sellDate,
+      isNull,
+      reason: '진행 중인 주문표의 당일 MOC는 체결로 미리 계산하지 않는다',
+    );
+  });
+
   // sellDate/sellFillPrice/sellAmount/sellCommissionSec/realizedPnl은 매수일
   // 행에 "체결 시점에 앞으로 언제 팔릴지"를 findSellDate()로 미리 계산해
   // 기록한다(스탑로스/목표가 도달 시점 탐색은 today 경계까지만 허용). 그 매도
@@ -93,8 +116,7 @@ void main() {
       expect(
         truncatedValue,
         anyOf(isNull, equals(fullValue)),
-        reason:
-            '$reason: $label (미래 미확정 구간은 null 또는 full과 동일해야 함)',
+        reason: '$reason: $label (미래 미확정 구간은 null 또는 full과 동일해야 함)',
       );
     }
   }
@@ -176,7 +198,11 @@ void main() {
       a.periodRealizedPnl,
       reason: '$reason: periodRealizedPnl',
     );
-    expect(b.withdrawalRate, a.withdrawalRate, reason: '$reason: withdrawalRate');
+    expect(
+      b.withdrawalRate,
+      a.withdrawalRate,
+      reason: '$reason: withdrawalRate',
+    );
     expect(
       b.withdrawalAmount,
       a.withdrawalAmount,

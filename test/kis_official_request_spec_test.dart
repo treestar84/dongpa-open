@@ -211,7 +211,7 @@ void main() {
         acntPrdtCd: '01',
         ovrsExcgCd: 'NASD',
         pdno: 'AAPL',
-        orgOdno: '30135009',
+        orgOdno: '00000011',
         rvseQty: '1',
         ovrsOrdUnpr: '0',
       ).toJson();
@@ -249,7 +249,7 @@ void main() {
           'frcr_pchs_amt1': '200.00',
         });
         final pending = KisNccsOutput.fromJson(const {
-          'odno': '30135009',
+          'odno': '00000011',
           'orgn_odno': '',
           'pdno': 'MSFT',
           'sll_buy_dvsn_cd': '02',
@@ -261,7 +261,7 @@ void main() {
           'nccs_qty': '1',
         });
         final filled = KisCcnlOutput.fromJson(const {
-          'odno': '30135010',
+          'odno': '00000012',
           'pdno': 'TSLA',
           'sll_buy_dvsn_cd': '01',
           'ft_ord_qty': '5',

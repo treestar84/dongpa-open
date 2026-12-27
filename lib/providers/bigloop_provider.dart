@@ -105,6 +105,10 @@ final bigloopDialHistoryProvider = FutureProvider<List<DialChangeRecord>>((
 /// 손상(비유한·0 이하)이면 null(REQ-014 fail-closed의 입력 신호).
 final bigLoopTotalCapitalProvider = FutureProvider<double?>((ref) async {
   final snapshot = await ref.watch(accountSnapshotProvider.future);
+  if (snapshot == null ||
+      !ref.watch(accountEvidenceFreshProvider(snapshot.fetchedAt))) {
+    return null;
+  }
   return verifiedAccountCapital(snapshot, ref.watch(orderClockProvider)());
 });
 

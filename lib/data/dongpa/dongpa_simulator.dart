@@ -39,12 +39,33 @@ class _Position {
   double? realizedPnl;
 }
 
+/// All V1 research surfaces use the same closed, cash-funded sessions.
+/// Keep the live worksheet and its still pending close on their existing path.
+List<SimRow> simulateFundedHistory(
+  DongpaConfig config,
+  List<(DateTime, double)> prices,
+  List<WeekMode> weekModes,
+  Set<DateTime> holidays,
+  DateTime through,
+) => simulate(
+  config,
+  prices,
+  weekModes,
+  holidays,
+  through,
+  lastCloseConfirmed: true,
+  replayExecution: ReplayExecution(),
+);
+
 List<SimRow> simulate(
   DongpaConfig config,
   List<(DateTime, double)> prices,
   List<WeekMode> weekModes,
   Set<DateTime> holidays,
-  DateTime today, {
+  DateTime through, {
+  // Backtests with a confirmed final bar can settle its scheduled MOC.
+  // Live order planning leaves that session's MOC pending.
+  bool lastCloseConfirmed = false,
   // 큰루프 자본 조정(REQ-058, DEC-8). 기본 빈 목록 = 기존 동작과 100% 동일.
   // 각 조정은 발효일 이후 첫 갱신일 경계에서만 capital을 덮어쓰며, 그 이전
   // 구간의 행은 조정이 없을 때와 완전히 같다(골든 테스트로 고정).
@@ -57,7 +78,24 @@ List<SimRow> simulate(
   // Offline funded replay only. Null preserves standard simulation parity.
   ReplayExecution? replayExecution,
 }) {
-  final allCloses = prices.toList();
+  // Settings and ledger dates can be local while imported daily bars use
+  // UTC keys. Preserve the trading date, never shift it by the device offset.
+  final utcKeys = prices.firstOrNull?.$1.isUtc ?? through.isUtc;
+  DateTime priceDay(DateTime date) => date.isUtc == utcKeys
+      ? date
+      : utcKeys
+      ? DateTime.utc(date.year, date.month, date.day)
+      : DateTime(date.year, date.month, date.day);
+  final start = priceDay(config.startDate);
+  final today = priceDay(through);
+  final withdrawalStart = config.withdrawalStartDate == null
+      ? null
+      : priceDay(config.withdrawalStartDate!);
+  final modes = [
+    for (final week in weekModes)
+      (priceDay(week.start), priceDay(week.end), week.mode),
+  ];
+  final allCloses = prices.where((p) => !p.$1.isAfter(today)).toList();
   final pendingAdjustments = sanitizeCapitalAdjustments(capitalAdjustments);
   var nextAdjustmentIdx = 0;
 
@@ -81,9 +119,7 @@ List<SimRow> simulate(
         .add(DongpaExecutionException.dayKey(e.date));
   }
 
-  final tradingDays = prices
-      .where((p) => !p.$1.isBefore(config.startDate) && !p.$1.isAfter(today))
-      .toList();
+  final tradingDays = allCloses.where((p) => !p.$1.isBefore(start)).toList();
 
   final rows = <SimRow>[];
   replayExecution?.validateDates(tradingDays.map((p) => p.$1));
@@ -117,13 +153,10 @@ List<SimRow> simulate(
     tradingDayCount++;
 
     final mode =
-        weekModes
-            .cast<WeekMode?>()
-            .firstWhere(
-              (wm) => !date.isBefore(wm!.start) && !date.isAfter(wm.end),
-              orElse: () => null,
-            )
-            ?.mode ??
+        modes
+            .where((m) => !date.isBefore(m.$1) && !date.isAfter(m.$2))
+            .firstOrNull
+            ?.$3 ??
         DongpaMode.safe;
 
     final seedCapital = capital;
@@ -155,16 +188,21 @@ List<SimRow> simulate(
       DongpaExecutionException.dayKey(date),
     );
     // Pre-trade affordability uses the LOC limit, not today's unknown close.
-    final quotedAmount = calcBuyQty(seedAmount, buyOrderPrice) * buyOrderPrice;
+    final requestedQty = calcBuyQty(seedAmount, buyOrderPrice);
+    final quotedAmount = requestedQty * buyOrderPrice;
     final funded =
         replayExecution == null ||
         quotedAmount + calcCommission(quotedAmount, config.commissionRate) <=
             spendableCash + 0.000001;
-    final buyFillPrice =
+    final eligible =
         slotAvailable &&
-            !buySkippedToday &&
-            funded &&
-            !(replayExecution?.blockedBuyDates.contains(date) ?? false)
+        !buySkippedToday &&
+        !(replayExecution?.blockedBuyDates.contains(date) ?? false);
+    final cashBlocked =
+        eligible &&
+        replayExecution != null &&
+        (!funded || (requestedQty <= 0 && buyOrderPrice > 0));
+    final buyFillPrice = eligible && funded && requestedQty > 0
         ? calcBuyFill(buyOrderPrice, close)
         : null;
 
@@ -174,8 +212,8 @@ List<SimRow> simulate(
 
     // 분할 원금이 주문가에 못 미치면 수량 0인 포지션을 만들어
     // 슬롯을 점유하거나 유령 매도 예약을 만들지 않는다.
-    if (buyFillPrice != null && calcBuyQty(seedAmount, buyOrderPrice) > 0) {
-      final qty = calcBuyQty(seedAmount, buyOrderPrice);
+    if (buyFillPrice != null) {
+      final qty = requestedQty;
       final amount = calcBuyAmount(buyFillPrice, qty);
       final commission = calcCommission(amount, config.commissionRate);
       final target = calcSellTargetPrice(
@@ -189,18 +227,25 @@ List<SimRow> simulate(
           : config.aggressiveHoldDays;
       final stop = calcStopLossDate(date, holdDays, holidays);
 
-      final closesForSell = allCloses.map((e) => (e.$1, e.$2)).toList();
       // sellMissed(B, M): 계산상 매도일(X)이 실집행되지 않은 날이면 놓친 날
       // 이후로 재계산한다(ADR-0008). findSellDate 수식 자체는 불변이다.
       final sd = _resolveMissedSellDate(
-        findSellDate(date, stop, target, closesForSell, today),
+        findSellDate(
+          date,
+          stop,
+          target,
+          allCloses,
+          today,
+          lastCloseConfirmed: lastCloseConfirmed,
+        ),
         missed:
             missedSellDates[DongpaExecutionException.dayKey(date)] ??
             const <DateTime>{},
         stopLossDate: stop,
         sellTargetPrice: target,
-        closes: closesForSell,
+        closes: allCloses,
         today: today,
+        lastCloseConfirmed: lastCloseConfirmed,
       );
 
       double? sellFill, sellAmt, sellCommSec, realized;
@@ -265,8 +310,7 @@ List<SimRow> simulate(
     double? effectiveLossCompoundRate;
     if (isRenewed) {
       final withdrawalActive =
-          config.withdrawalStartDate != null &&
-          !date.isBefore(config.withdrawalStartDate!);
+          withdrawalStart != null && !date.isBefore(withdrawalStart);
       if (withdrawalActive) {
         withdrawalRenewalCount++;
       }
@@ -306,7 +350,9 @@ List<SimRow> simulate(
       // REQ-058: 발효일이 지난 자본 조정을 이 갱신 경계에서 반영한다. 같은
       // 경계에 여러 건이 밀려 있으면 마지막(최신) 조정이 이긴다.
       while (nextAdjustmentIdx < pendingAdjustments.length &&
-          !pendingAdjustments[nextAdjustmentIdx].effectiveFrom.isAfter(date)) {
+          !priceDay(
+            pendingAdjustments[nextAdjustmentIdx].effectiveFrom,
+          ).isAfter(date)) {
         capital = pendingAdjustments[nextAdjustmentIdx].targetCapital;
         nextAdjustmentIdx++;
       }
@@ -351,6 +397,7 @@ List<SimRow> simulate(
         seedAmount: seedAmount,
         buyOrderPrice: buyOrderPrice,
         closePrice: close,
+        cashBlocked: cashBlocked,
         buyFillPrice: buyFill,
         buyQty: buyQty,
         buyAmount: buyAmount,
@@ -387,10 +434,10 @@ List<SimRow> simulate(
 /// - 놓친 날 M 이후 첫 날 중 (날짜 < 손절예정일) && (종가 ≥ 목표가) → 그날
 ///   종가 매도(LOC 철학 유지 — 목표가 매도는 '오늘'도 체결로 인정).
 /// - 없고 손절예정일 > M → 손절예정일 종가 매도(기존 규칙 그대로. findSellDate와
-///   동일하게 '오늘'이 손절일이면 MOC 대기 중이므로 확정하지 않는다).
+///   동일하게 오늘이 손절일이고 종가가 미확정이면 MOC 대기로 둔다).
 /// - 손절예정일 ≤ M(손절일 자체를 놓침) → M 다음 거래일 종가 매도(손절예정일
 ///   초과 보유 금지 → 최단시일 청산. 그날도 missed면 그 다음 거래일로 반복.
-///   '오늘'은 아직 체결 전이므로 확정하지 않는다).
+///   마지막 날은 종가가 확정된 검증에서만 청산한다).
 /// - 가격 데이터 끝까지 매도일이 없으면 미매도 보유(null) — 기존 의미와 동일.
 DateTime? _resolveMissedSellDate(
   DateTime? initialSellDate, {
@@ -399,6 +446,7 @@ DateTime? _resolveMissedSellDate(
   required double sellTargetPrice,
   required List<(DateTime, double)> closes,
   required DateTime today,
+  required bool lastCloseConfirmed,
 }) {
   if (missed.isEmpty) return initialSellDate;
   var sd = initialSellDate;
@@ -416,7 +464,7 @@ DateTime? _resolveMissedSellDate(
       if (next == null) {
         for (final (d, _) in closes) {
           if (d.isAfter(today)) break;
-          if (d == stopLossDate && d != today) {
+          if (d == stopLossDate && (lastCloseConfirmed || d != today)) {
             next = d;
             break;
           }
@@ -425,7 +473,7 @@ DateTime? _resolveMissedSellDate(
     } else {
       for (final (d, _) in closes) {
         if (d.isAfter(today)) break;
-        if (d.isAfter(m) && d != today) {
+        if (d.isAfter(m) && (lastCloseConfirmed || d != today)) {
           next = d;
           break;
         }

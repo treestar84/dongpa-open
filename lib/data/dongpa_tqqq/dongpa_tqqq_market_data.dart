@@ -5,7 +5,7 @@ import '../market/us_daily_prices.dart';
 
 // Live, self-updating data source — 동일한 관례를 V1(dongpa_market_data.dart)
 // 와 공유한다. 캐시 무효화 버전 문자열도 독립적으로 관리한다.
-const dongpaTqqqMarketDataSourceVersion = 'live-yahoo-et-v2';
+const dongpaTqqqMarketDataSourceVersion = 'live-yahoo-et-closed-v3';
 
 /// 동파법 TQQQ(위험 슬리브 다변화, M4) 전용 가격 fetcher. `DongpaMarketDataFetcher`
 /// 와 동일한 Yahoo 조회 방식을 쓰되, 거래 가격은 TQQQ(나스닥100 3배)로 하고
@@ -45,12 +45,14 @@ class DongpaTqqqMarketDataFetcher {
       'TQQQ',
       tqqqPeriod1,
       period2,
+      asOfUtc: now,
     );
     final qqqPrices = await fetchUsDailyPrices(
       _dio,
       'QQQ',
       qqqPeriod1,
       period2,
+      asOfUtc: now,
     );
 
     final fetchedAt = now.toIso8601String();

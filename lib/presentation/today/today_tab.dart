@@ -11,7 +11,9 @@ import '../../data/kiwoom/kiwoom_endpoints.dart' show kiwoomUsOrderSpecVerified;
 import '../../providers/account_reconciliation_provider.dart';
 import '../../data/kis/kis_error_mapper.dart' show formatOrderSubmitFailure;
 import '../../core/us_market_hours.dart';
+import '../../domain/account/account_evidence.dart';
 import '../../domain/account/account_models.dart';
+import '../../domain/strategy/strategy_allocation.dart';
 import '../../domain/breakout/breakout_types.dart';
 import '../../domain/broker/broker_types.dart';
 import '../../domain/dongpa/dongpa_data_health.dart';
@@ -23,24 +25,31 @@ import '../../providers/breakout_provider.dart';
 import '../../providers/broker_provider.dart';
 import '../../providers/daytime_pre_approval_provider.dart';
 import '../../providers/dongpa_provider.dart';
+import '../../providers/dongpa_operating_provider.dart';
 import '../../providers/kis_provider.dart' show accountSnapshotProvider;
 import '../../providers/order_color_mode_provider.dart';
 import '../../providers/order_coordinator_provider.dart';
 import '../../providers/orders_provider.dart';
 import '../../providers/session_provider.dart';
+import '../../providers/today_approval_provider.dart';
+import '../widgets/order_review_action.dart';
 import 'approval_ticket.dart';
 import 'today_execution_status.dart';
 import '../theme/colors.dart';
 import '../guide/guide_entry.dart';
 import '../operations/strategy_detail_screen.dart';
 import '../shell/nav_state.dart';
+import '../verification/verification_page.dart';
 import '../widgets/async_value_view.dart';
 import '../widgets/money_text.dart';
+import '../widgets/korean_text.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_chip.dart';
 
 Future<void> refreshTodayData(WidgetRef ref) async {
   ref.invalidate(dongpaNowProvider);
+  ref.invalidate(haltTrippedProvider);
+  ref.invalidate(trackedOrdersProvider);
   ref.invalidate(dongpaPriceDataProvider);
   ref.invalidate(dongpaStateProvider);
   ref.invalidate(accountSnapshotProvider);
@@ -89,6 +98,7 @@ class _TodayTabState extends ConsumerState<TodayTab> {
         children: [
           const GuideHomeHeading(),
           TodayExecutionStatus(onRefresh: _refresh),
+          const _VerificationEntry(),
           AsyncValueView<DongpaState>(
             value: state,
             data: (_) => const SizedBox.shrink(),
@@ -113,15 +123,28 @@ class _TodayTabState extends ConsumerState<TodayTab> {
         onRefresh: _refresh,
         accountNo: accountNo,
         brokerConfig: brokerConfig,
-        accountSnapshot: accountSnapshot.maybeWhen(
-          data: (snapshot) => snapshot,
-          orElse: () => null,
-        ),
+        accountSnapshot: accountSnapshot.isLoading
+            ? null
+            : accountSnapshot.asData?.value,
         orderSession: orderSession,
         isMarketClosedDate: isMarketClosedDate,
       ),
     );
   }
+}
+
+class _VerificationEntry extends StatelessWidget {
+  const _VerificationEntry();
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    key: const ValueKey('today-verify-strategy'),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+    title: const Text('주문 없이 전략 검증'),
+    subtitle: const Text('백테스트 랩에서 단순 보유와 수익률·낙폭 비교'),
+    trailing: const Icon(Icons.chevron_right),
+    onTap: () => Navigator.of(context).push(VerificationPage.route()),
+  );
 }
 
 class _TodayBody extends ConsumerWidget {
@@ -192,6 +215,7 @@ class _TodayBody extends ConsumerWidget {
             _TodayApprovalQueueCard(
               key: ObjectKey(ref.watch(activeBrokerRepositoryProvider.future)),
               lines: state.orderLines,
+              onRefresh: onRefresh,
               accountNo: accountNo ?? brokerConfig?.accountMask,
               broker: brokerConfig,
               snapshot: accountSnapshot,
@@ -205,12 +229,13 @@ class _TodayBody extends ConsumerWidget {
               lines: state.orderLines,
               dongpaState: state,
               snapshot: accountSnapshot,
-              priceReady: _canReviewPrice(health),
+              priceReady: canReviewPrice(health),
             ),
           const _BigloopCoordinationCard(),
           TodayExecutionStatus(onRefresh: onRefresh),
           const _TodayBreakoutOrderCard(),
           const _SessionChecklistCard(),
+          const _VerificationEntry(),
           PageStorage(
             bucket: PageStorageBucket(),
             child: ExpansionTile(
@@ -227,7 +252,10 @@ class _TodayBody extends ConsumerWidget {
               ],
             ),
           ),
-          _AssetSummaryCard(snapshot: accountSnapshot),
+          _AssetSummaryCard(
+            snapshot: accountSnapshot,
+            broker: brokerConfig?.brokerId,
+          ),
           SectionCard(
             title: '참고',
             padding: EdgeInsets.zero,
@@ -319,11 +347,7 @@ class _TodayBody extends ConsumerWidget {
   }
 }
 
-/// 큰루프 OrderCoordinator 어드바이저리(§10 REQ-075) — 오늘 승인 큐에 올릴
-/// 동파·돌파·bond_sgov 세 루프 주문을 미리 조정해 "오늘 이대로 승인하면 무슨
-/// 일이 생기는지" 읽기 전용으로 보여준다. 계산 자체가 report-only이므로 이
-/// 카드는 어떤 저장소도 쓰지 않는다. 계산이 안 되면(결과가 null이거나
-/// 조정할 것이 없으면) 섹션 자체를 숨긴다.
+/// 전략별 입력 누락, 주문 억제와 현금 조정을 보여 주는 읽기 전용 미리보기.
 class _BigloopCoordinationCard extends ConsumerWidget {
   const _BigloopCoordinationCard();
 
@@ -333,16 +357,11 @@ class _BigloopCoordinationCard extends ConsumerWidget {
     return coordination.maybeWhen(
       data: (result) {
         if (result == null) return const SizedBox.shrink();
-        final zeroedCount = result.cashAdjustments
-            .where((a) => a.adjustedQty <= 0)
-            .length;
-        final originalCount =
-            result.submitLines.length +
-            result.suppressedLines.length +
-            zeroedCount;
+        final originalCount = result.inputs.length;
         final adjustedCount = result.submitLines.length;
         if (result.suppressedLines.isEmpty &&
             result.cashAdjustments.isEmpty &&
+            result.unavailableStrategies.isEmpty &&
             !result.cashJudgmentDeferred) {
           return const SizedBox.shrink();
         }
@@ -378,6 +397,19 @@ class _BigloopCoordinationCard extends ConsumerWidget {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
+                if (result.unavailableStrategies.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    '계산에서 제외 · ${result.unavailableStrategies.map(strategyLabel).join(', ')}\n'
+                    '전략 조회에 실패했습니다. 표시한 수량과 충돌 여부는 조회된 주문만 기준으로 합니다.',
+                    key: const ValueKey('coordination-incomplete'),
+                    style: const TextStyle(
+                      color: AppColors.textPrimary,
+                      fontSize: 13,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
                 if (result.cashJudgmentDeferred) ...[
                   const SizedBox(height: 6),
                   Text(
@@ -392,7 +424,7 @@ class _BigloopCoordinationCard extends ConsumerWidget {
                 for (final suppressed in result.suppressedLines) ...[
                   const SizedBox(height: 6),
                   Text(
-                    '억제 — ${suppressed.line.symbol} ${suppressed.line.qty}주: ${suppressed.reason}',
+                    '매수 보류 · ${suppressed.line.symbol} ${suppressed.line.qty}주\n${suppressed.reason}',
                     style: const TextStyle(
                       color: AppColors.textSecondary,
                       fontSize: 12,
@@ -403,7 +435,7 @@ class _BigloopCoordinationCard extends ConsumerWidget {
                 for (final adjustment in result.cashAdjustments) ...[
                   const SizedBox(height: 6),
                   Text(
-                    '예수금 축소 — ${adjustment.strategyId} ${adjustment.sourceRef}: '
+                    '매수 조정 · ${strategyLabel(adjustment.strategyId)} ${adjustment.sourceRef}\n'
                     '${adjustment.originalQty}주 → ${adjustment.adjustedQty}주',
                     style: const TextStyle(
                       color: AppColors.textSecondary,
@@ -956,13 +988,6 @@ bool _shouldShowRealApprovalQueue({
   return orderSession.isRegular;
 }
 
-bool _canReviewPrice(DongpaDataHealth? health) =>
-    health != null &&
-    !health.isPriceStale &&
-    health.lastPriceDate != null &&
-    health.lastPriceDate == health.expectedLastTradingDay &&
-    health.missingDates.isEmpty;
-
 class _TodayApprovalClosedNotice extends ConsumerWidget {
   const _TodayApprovalClosedNotice({
     required this.orderSession,
@@ -1072,12 +1097,93 @@ class _ApprovalDecision {
   final String? orderNo;
 }
 
+class _ApprovalHoldNotice extends ConsumerWidget {
+  const _ApprovalHoldNotice({required this.hold, required this.onRefresh});
+  final ReviewHold hold;
+  final Future<void> Function() onRefresh;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final label = switch (hold.action) {
+      ReviewAction.refresh => '시세·계좌 새로고침',
+      ReviewAction.orders => '주문 기록 확인',
+      ReviewAction.ledger => '실제 원장 확인',
+      ReviewAction.settings => '전략 설정 확인',
+      ReviewAction.wait => null,
+    };
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        key: const ValueKey('today-review-hold'),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: AppColors.focusAmber.withValues(alpha: .09),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(
+                  Icons.pause_circle_outline,
+                  color: AppColors.focusAmber,
+                  size: 20,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    hold.reason,
+                    style: const TextStyle(
+                      color: AppColors.focusAmber,
+                      fontSize: 14,
+                      height: 1.45,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (label != null)
+              TextButton(
+                onPressed: () {
+                  switch (hold.action) {
+                    case ReviewAction.refresh:
+                      onRefresh();
+                    case ReviewAction.orders:
+                      context.go('/dashboard?section=orders');
+                    case ReviewAction.ledger:
+                    case ReviewAction.settings:
+                      openStrategyDetail(
+                        context,
+                        ref,
+                        dongpaSoxlStrategyId,
+                        focus: hold.action == ReviewAction.ledger
+                            ? DongpaDetailPanel.ledger
+                            : DongpaDetailPanel.allocation,
+                      );
+                    case ReviewAction.wait:
+                      break;
+                  }
+                },
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                child: Text(label),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _TodayApprovalQueueCard extends ConsumerStatefulWidget {
   const _TodayApprovalQueueCard({
     super.key,
     required this.lines,
     required this.accountNo,
     required this.broker,
+    required this.onRefresh,
     required this.snapshot,
     required this.dongpaState,
     required this.health,
@@ -1086,6 +1192,7 @@ class _TodayApprovalQueueCard extends ConsumerStatefulWidget {
   final List<DongpaOrderLine> lines;
   final String? accountNo;
   final BrokerConfigStatus? broker;
+  final Future<void> Function() onRefresh;
   final AccountSnapshot? snapshot;
   final DongpaState dongpaState;
   final DongpaDataHealth? health;
@@ -1138,6 +1245,19 @@ class _TodayApprovalQueueCardState
     final lines = widget.lines;
     final guardDecision = _guardDecision(watch: true);
     final colorMode = ref.watch(orderColorModeProvider);
+    final mode = strategyRunModeOf(
+      ref.watch(strategyRunStatesProvider).asData?.value,
+      dongpaSoxlStrategyId,
+    );
+    final paper = mode == 'paper_enabled';
+    final live = widget.broker?.isMock == false && !paper;
+    final kisMock =
+        !paper &&
+        widget.broker?.brokerId == BrokerId.kis &&
+        widget.broker?.isMock == true;
+    final hold = live && lines.isNotEmpty
+        ? ref.watch(todayLiveHoldProvider)
+        : null;
     final coordination = ref.watch(bigloopCoordinationProvider).asData?.value;
     final gates = [
       for (final line in lines)
@@ -1145,9 +1265,11 @@ class _TodayApprovalQueueCardState
           coordination: coordination,
           strategyId: 'dongpa_soxl',
           sourceRef: line.sourceDate,
+          isBuy: line.orderType.startsWith('BUY'),
+          requestedQty: line.qty,
         ),
     ];
-    final pendingCount = [
+    final pending = [
       for (var i = 0; i < lines.length; i++)
         if (const {
           null,
@@ -1155,14 +1277,58 @@ class _TodayApprovalQueueCardState
           _ApprovalStatus.pending,
         }.contains(_decisions[_approvalId(lines[i], i)]?.status))
           i,
-    ].length;
+    ];
+    final pendingCount = pending.length;
+    final preview = live && hold == null
+        ? ref.watch(dongpaOperatingPreviewProvider).asData?.value
+        : null;
+    final mismatches = {
+      if (live && hold == null)
+        for (final i in pending)
+          if (!gates[i].blocked &&
+              matchingOperatingLine(
+                    preview,
+                    lines[i],
+                    gates[i].adjustedQty ?? lines[i].qty,
+                  ) ==
+                  null)
+            i,
+    };
+    final blocked = [
+      for (var i = 0; i < lines.length; i++)
+        if (kisMock && lines[i].isMarketOnClose)
+          'KIS 모의 주문에서는 MOC를 보낼 수 없습니다.'
+        else if (guardDecision.isSkippedBuy(lines[i]))
+          '자전가드로 오늘 매수 제외'
+        else if (gates[i].blocked)
+          gates[i].blockReason ?? '제출 조건 확인 필요'
+        else if ((live
+                ? liveBuyCoordinationIssue(coordination, lines[i])
+                : null)
+            case final String reason)
+          reason
+        else if (live &&
+            _resolveOrderExchange(widget.broker!, line: lines[i]) !=
+                _soxlCanonicalOrderExchange)
+          '실전 보류 · 잔고에서 SOXL 거래소(AMEX)를 확인하세요.'
+        else if (mismatches.contains(i))
+          '실제 주문표와 일치하지 않는 후보입니다.'
+        else
+          null,
+    ];
+    final ready = hold == null
+        ? pending.where((i) => blocked[i] == null).length
+        : 0;
+    final cutoff = live
+        ? todayCloseLabel(ref.watch(orderClockProvider)())
+        : null;
     final latestClose = widget.dongpaState.boardSummary.latestPrice;
     final comparison = previewFarTargets(
       settings:
           ref.watch(kisSelfTradeGuardProvider).asData?.value ??
           KisSelfTradeGuardSettings.defaults,
       decision: guardDecision,
-      referenceClose: _canReviewPrice(widget.health) ? latestClose : null,
+      referenceClose: canReviewPrice(widget.health) ? latestClose : null,
     );
     final seedSplit = ref.watch(dongpaConfigProvider).valueOrNull?.seedSplit;
 
@@ -1181,7 +1347,9 @@ class _TodayApprovalQueueCardState
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      '승인 대기 $pendingCount개',
+                      ready == pendingCount
+                          ? '승인 대기 $pendingCount개'
+                          : '검토 가능 $ready개 · 보류 ${pendingCount - ready}개',
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                     const OrderPaletteButton(),
@@ -1194,25 +1362,44 @@ class _TodayApprovalQueueCardState
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
-                        color: broker.isMock
-                            ? AppColors.textSecondary
-                            : AppColors.focusAmber,
+                        color: live
+                            ? AppColors.focusAmber
+                            : AppColors.textSecondary,
                       ),
                       child: Wrap(
                         spacing: 10,
                         children: [
                           Text(
-                            '${broker.brokerId.displayName} · ${broker.isMock ? '모의투자' : '실전투자'}',
+                            paper
+                                ? '가상 지갑 · 증권사 전송 없음'
+                                : '${broker.brokerId.displayName} · ${broker.isMock ? '모의투자' : '실전투자'}',
                           ),
-                          const Text('승인 후 최종 확인'),
+                          if (cutoff != null)
+                            KoreanText(
+                              cutoff,
+                              key: const ValueKey('today-live-cutoff'),
+                            )
+                          else if (kisMock)
+                            const Text('모의 LOC는 일반 지정가로 제출됩니다.'),
                         ],
                       ),
                     ),
                   ),
+                if (hold != null)
+                  _ApprovalHoldNotice(hold: hold, onRefresh: widget.onRefresh)
+                else if (mismatches.isNotEmpty)
+                  _ApprovalHoldNotice(
+                    hold: (
+                      reason:
+                          '후보 ${mismatches.length}건이 실제 원장과 다릅니다. 회차·수량·가격·방식을 확인하세요.',
+                      action: ReviewAction.ledger,
+                    ),
+                    onRefresh: widget.onRefresh,
+                  ),
                 PlanReview(
                   state: widget.dongpaState,
                   regular: true,
-                  priceReady: _canReviewPrice(widget.health),
+                  priceReady: canReviewPrice(widget.health),
                   adjusted:
                       coordination == null ||
                       gates.any((g) => g.blocked || g.adjustedQty != null) ||
@@ -1240,18 +1427,30 @@ class _TodayApprovalQueueCardState
                   _TodayApprovalItemCard(
                     line: lines[i],
                     index: i,
-                    accountNo: widget.accountNo,
-                    exchange: _approvalExchangeForDisplay(lines[i]),
+                    accountNo: paper ? null : widget.accountNo,
+                    exchange: widget.broker == null
+                        ? '확인 필요'
+                        : _resolveOrderExchange(
+                                widget.broker!,
+                                line: lines[i],
+                              ) ??
+                              'KIS 잔고 확인 필요',
                     decision: _decisions[_approvalId(lines[i], i)],
                     guardSkipped: guardDecision.isSkippedBuy(lines[i]),
+                    held: hold != null || blocked[i] != null,
+                    blockReason: blocked[i],
                     colorMode: colorMode,
                     latestClose: latestClose,
-                    snapshot: widget.snapshot,
+                    snapshot: paper ? null : widget.snapshot,
                     gate: gates[i],
                     openLotCount:
                         widget.dongpaState.mobileView.pendingPositions.length,
                     seedSplit: seedSplit,
-                    onApprove: () => _approve(lines[i], i),
+                    onApprove: () => _approve(
+                      lines[i],
+                      i,
+                      gates[i].adjustedQty ?? lines[i].qty,
+                    ),
                     onReject: () => _reject(lines[i], i),
                     onCancel: () => _cancel(lines[i], i),
                   ),
@@ -1267,7 +1466,7 @@ class _TodayApprovalQueueCardState
     setState(() {
       _decisions[id] = const _ApprovalDecision(
         status: _ApprovalStatus.rejected,
-        message: '거절됨 — KIS 주문을 전송하지 않았습니다.',
+        message: '거절됨 · 주문을 전송하지 않았습니다.',
       );
     });
   }
@@ -1403,7 +1602,9 @@ class _TodayApprovalQueueCardState
         false;
   }
 
-  Future<void> _approve(DongpaOrderLine line, int index) async {
+  Future<void> _approve(DongpaOrderLine line, int index, int submitQty) async {
+    final plan = widget.dongpaState;
+    final snapshot = widget.snapshot;
     final id = _approvalId(line, index);
     final status = _decisions[id]?.status;
     if (status != null && status != _ApprovalStatus.failed) return;
@@ -1473,31 +1674,12 @@ class _TodayApprovalQueueCardState
         return;
       }
 
-      // 큰루프 OrderCoordinator 게이팅(REQ-076) — 추가 안전망일 뿐이다.
-      // 계산이 안 되거나(null) 예외/타임아웃이 나면 fail-open으로 기존 승인
-      // 로직을 그대로 진행한다. 명확히 억제 대상으로 식별된 경우만 확실히 막는다.
-      final coordinationGate = readCoordinationGate(
-        ref,
-        strategyId: 'dongpa_soxl',
-        sourceRef: line.sourceDate,
-      );
-      if (!mounted) return;
-      if (coordinationGate.blocked) {
-        setState(() {
-          _decisions[id] = _ApprovalDecision(
-            status: _ApprovalStatus.failed,
-            message: coordinationGate.blockReason ?? '큰루프 조정으로 이 주문은 차단되었습니다.',
-          );
-        });
-        return;
-      }
-      final submitQty = coordinationGate.adjustedQty ?? line.qty;
-
       final repo = await ref.read(
         orderSubmissionRepositoryProvider('dongpa_soxl').future,
       );
+      if (!mounted) return;
       if (repo == null) {
-        throw StateError(_configRequiredMessage(config.brokerId));
+        throw BusinessError(_configRequiredMessage(config.brokerId));
       }
       final currentConfig = await ref.read(
         activeBrokerConfigStatusProvider.future,
@@ -1512,16 +1694,114 @@ class _TodayApprovalQueueCardState
           !repo.isPaperWallet) {
         throw const BusinessError('KIS 모의투자는 지정가만 지원합니다. MOC는 가상 지갑에서 연습하세요.');
       }
+      if (repo.brokerId != config.brokerId ||
+          (!repo.isPaperWallet && repo.isMock != config.isMock)) {
+        throw const BusinessError('표시된 계좌와 실제 제출 환경이 다릅니다. 다시 조회하세요.');
+      }
+
+      final scope = repo.isMock
+          ? null
+          : await ref.read(orderAccountScopeProvider.future);
+      if (!mounted) return;
+
+      final preview = repo.isMock
+          ? null
+          : ref.read(dongpaOperatingPreviewProvider).asData?.value;
+      final operatingLineId = matchingOperatingLine(preview, line, submitQty);
+
+      String? reviewChange() {
+        if (!mounted) return '주문 화면 종료';
+        final route = ref.read(
+          orderSubmissionRepositoryProvider(dongpaSoxlStrategyId),
+        );
+        final account = ref.read(accountSnapshotProvider);
+        final current = ref.read(dongpaStateProvider);
+        if (route.isLoading ||
+            !identical(route.asData?.value, repo) ||
+            !identical(
+              ref.read(activeBrokerConfigStatusProvider).asData?.value,
+              config,
+            ) ||
+            current.isLoading ||
+            !identical(current.asData?.value, plan) ||
+            (!repo.isPaperWallet &&
+                (account.isLoading ||
+                    !identical(account.asData?.value, snapshot)))) {
+          return '계좌 또는 주문 계획 변경';
+        }
+        if (!repo.isMock) {
+          final selected = ref.read(orderAccountScopeProvider);
+          if (scope == null ||
+              scope.environment != 'live' ||
+              scope.broker != repo.brokerId ||
+              selected.isLoading ||
+              selected.asData?.value?.key != scope.key) {
+            return '실전 계좌 변경 또는 확인 실패';
+          }
+          final hold = ref.read(todayLiveHoldProvider);
+          if (hold != null) return hold.reason;
+          if (operatingLineId == null ||
+              !identical(
+                preview,
+                ref.read(dongpaOperatingPreviewProvider).asData?.value,
+              )) {
+            return '실제 원장 또는 주문표 변경';
+          }
+          final now = ref.read(orderClockProvider)();
+          if (snapshot == null ||
+              accountEvidenceRemaining(snapshot.fetchedAt, now) ==
+                  Duration.zero ||
+              !todayCloseOrderOpen(now) ||
+              exchange != _soxlCanonicalOrderExchange) {
+            return '계좌 조회 또는 마감 주문 조건 만료';
+          }
+        }
+        if (ref.read(dongpaDataHealthProvider).asData?.value.isPriceStale ==
+            true) {
+          return '종가를 다시 확인하세요';
+        }
+        final resolution = ref.read(bigloopCoordinationProvider);
+        final coordination = resolution.asData?.value;
+        if (!repo.isMock && side == 'buy') {
+          final issue = liveBuyCoordinationIssue(
+            resolution.isLoading ? null : coordination,
+            line,
+          );
+          if (issue != null) return issue;
+        }
+        final gate = evaluateCoordinationGate(
+          coordination: coordination,
+          strategyId: dongpaSoxlStrategyId,
+          sourceRef: line.sourceDate,
+          isBuy: side == 'buy',
+          requestedQty: line.qty,
+        );
+        if (gate.blocked ||
+            (gate.adjustedQty ?? line.qty) != submitQty ||
+            _guardDecision(watch: false).isSkippedBuy(line)) {
+          return '조정 수량 또는 매수 제외 조건 변경';
+        }
+        return _approvalConflictMessage(line, index);
+      }
+
+      void checkReview() {
+        final changed = reviewChange();
+        if (changed != null) throw BusinessError('$changed · 계획을 새로 확인하세요.');
+      }
+
+      checkReview();
       final confirmed = await _confirmApproval(
         context,
         line,
-        config,
         exchange,
         submitQty: submitQty,
         gateway: repo,
+        reviewChange: reviewChange,
       );
       if (!confirmed || !mounted) return;
-      final approvedAt = DateTime.now();
+      checkReview();
+      final approvedAt = ref.read(orderClockProvider)();
+      final verifySession = captureManualSession(ref);
       HapticFeedback.mediumImpact();
       final closedAfterConfirm = _closedRealOrderDecision(config);
       if (closedAfterConfirm != null) {
@@ -1534,37 +1814,37 @@ class _TodayApprovalQueueCardState
       setState(() {
         _decisions[id] = const _ApprovalDecision(
           status: _ApprovalStatus.submitting,
-          message: 'KIS 주문 전송 중...',
+          message: '제출 조건 확인 중…',
         );
       });
 
       try {
         if (side == 'buy') {
-          final orderable = await repo.getOrderableAmount(
-            symbol: 'SOXL',
-            exchange: exchange,
-            price: line.price.toStringAsFixed(2),
-          );
-          if (orderable.maxOrderableQty < submitQty) {
-            throw StateError(
-              '주문가능조회 실패 — 최대 ${orderable.maxOrderableQty}주까지 가능',
+          final OrderableAmount orderable;
+          try {
+            orderable = await repo.getOrderableAmount(
+              symbol: 'SOXL',
+              exchange: exchange,
+              price: line.brokerPrice,
+            );
+          } catch (_) {
+            throw const BusinessError(
+              '주문 가능 금액 조회에 실패해 전송하지 않았습니다. 계좌 연결을 확인하세요.',
             );
           }
+          if (!coversBuy(orderable, line.brokerPrice, submitQty)) {
+            throw const BusinessError('주문 가능한 USD 금액과 수량을 다시 확인하세요.');
+          }
         }
-        if (!mounted ||
-            !identical(
-              repo,
-              ref
-                  .read(orderSubmissionRepositoryProvider('dongpa_soxl'))
-                  .asData
-                  ?.value,
-            )) {
-          throw const BusinessError('주문 계좌 또는 운용 모드가 변경되었습니다.');
-        }
+        if (!mounted) return;
+        checkReview();
         final orderDate = dateCompact(ref.read(orderClockProvider)());
         final result = await submitManuallyApprovedOrder(
           repo,
           approvedAt: approvedAt,
+          operatingCheckpointId: preview?.checkpoint.id,
+          operatingLineId: operatingLineId,
+          verifySession: verifySession,
           symbol: 'SOXL',
           exchange: exchange,
           side: side,
@@ -1593,7 +1873,7 @@ class _TodayApprovalQueueCardState
               tradingDate: orderDate,
             ),
             message:
-                '승인 완료 — ${_brokerOrderLabel(config.brokerId)} ${_orderLabel(line.orderType)} 주문 전송됨 ($exchange, ${result.orderNo})$adjustedNote',
+                '${repo.isPaperWallet ? '가상 지갑' : _brokerOrderLabel(config.brokerId)} ${repo.displayedMethod(method)} ${_orderSide(line.orderType)} 접수 ($exchange, ${result.orderNo})$adjustedNote · 체결 여부는 별도 확인',
           );
         });
         // 자전가드(ADR-0008): 동파 매도 제출이 실제 성공한 시점에만 오늘의
@@ -1624,8 +1904,7 @@ class _TodayApprovalQueueCardState
                 ? _ApprovalStatus.resultUnknown
                 : _ApprovalStatus.failed,
             message: isResultUnknown
-                ? '결과 불명 — 브로커 앱에서 접수 여부를 먼저 확인하세요. 재제출 금지. '
-                      '(${formatOrderSubmitFailure(e)})'
+                ? '결과 불명 · 재제출하지 말고 증권사 앱에서 접수 여부를 먼저 확인하세요.'
                 : '주문 실패: ${formatOrderSubmitFailure(e)}',
           );
         });
@@ -1716,7 +1995,6 @@ class _TodayApprovalQueueCardState
 
   _ApprovalDecision? _closedRealOrderDecision(BrokerConfigStatus config) {
     if (config.isMock) return null;
-    ref.invalidate(dongpaNowProvider);
     ref.invalidate(usEquityOrderSessionProvider);
     ref.invalidate(usEquityMarketClosedDateProvider);
     if (ref.read(usEquityMarketClosedDateProvider)) {
@@ -1738,10 +2016,10 @@ class _TodayApprovalQueueCardState
   Future<bool> _confirmApproval(
     BuildContext context,
     DongpaOrderLine line,
-    BrokerConfigStatus config,
     String exchange, {
     required int submitQty,
     required BrokerAccountRepository gateway,
+    required String? Function() reviewChange,
   }) async {
     final label = _orderLabel(line.orderType);
     final isBuy = line.orderType.startsWith('BUY');
@@ -1751,22 +2029,64 @@ class _TodayApprovalQueueCardState
     // book has drifted from the real account — worth a heads-up before
     // sending an order. assetDiff is excluded: it has no meaningful
     // threshold and flags on every routine price move.
-    final hasQtyMismatch = reconciliation != null && reconciliation.hasMismatch;
+    final hasQtyMismatch =
+        !gateway.isMock && reconciliation != null && reconciliation.hasMismatch;
+    final requested = _orderMethod(line.orderType);
+    final displayed = gateway.displayedMethod(requested);
+    final mockLimit = displayed != requested;
+    final actualLabel = '$displayed ${_orderSide(line.orderType)}';
     return await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
             scrollable: true,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 24,
+            ),
+            titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
+            contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+            actionsPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
             backgroundColor: AppColors.surface,
-            title: Text(
-              '$label 승인',
-              style: TextStyle(color: color, fontWeight: FontWeight.bold),
+            title: KoreanText(
+              '$actualLabel 최종\u00a0확인',
+              style: TextStyle(
+                color: color,
+                fontSize: 19,
+                fontWeight: FontWeight.w800,
+              ),
             ),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    Text(
+                      gateway.orderEnvironmentLabel,
+                      style: TextStyle(
+                        color: gateway.isMock
+                            ? AppColors.textSecondary
+                            : AppColors.focusAmber,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(gateway.brokerId.shortName),
+                    Text(gateway.orderAccountLabel),
+                  ],
+                ),
+                const Divider(height: 16),
                 _ApprovalInfoRow.dialog('종목', 'SOXL'),
-                _ApprovalInfoRow.dialog('구분', label),
+                _ApprovalInfoRow.dialog('거래소', exchange),
+                _ApprovalInfoRow.dialog(
+                  mockLimit ? '전략 지시' : '방식',
+                  mockLimit
+                      ? label
+                      : line.isMarketOnClose
+                      ? '장 마감 시장가'
+                      : '장 마감 지정가',
+                ),
                 _ApprovalInfoRow.dialog('가격', formatDongpaUnit(line)),
                 _ApprovalInfoRow.dialog(
                   '수량',
@@ -1776,26 +2096,26 @@ class _TodayApprovalQueueCardState
                 ),
                 TicketAmounts(
                   line: line,
-                  snapshot: widget.snapshot,
+                  snapshot: gateway.isPaperWallet ? null : widget.snapshot,
                   referenceClose: widget.dongpaState.boardSummary.latestPrice,
                   quantity: submitQty,
                 ),
                 const Divider(),
-                _ApprovalInfoRow.dialog('계좌', gateway.orderAccountLabel),
-                _ApprovalInfoRow.dialog('환경', gateway.orderEnvironmentLabel),
-                _ApprovalInfoRow.dialog('거래소', exchange),
-                _ApprovalInfoRow.dialog('기준일', line.sourceDate),
-                _ApprovalInfoRow.dialog(
-                  '근거',
-                  _orderReason(
-                    orderType: line.orderType,
-                    reservationDate: line.reservationDate,
-                    stopLossDate: line.stopLossDate,
+
+                ..._approvalSourceRows(line, dialog: true),
+                if (!gateway.isMock) ...[
+                  const SizedBox(height: 10),
+                  const KoreanText(
+                    '앱을 벗어나거나 계좌 조회 후 2분이 지나면 다시 확인해야 합니다.',
+                    key: ValueKey('today-confirm-validity'),
+                    style: TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 13,
+                      height: 1.4,
+                    ),
                   ),
-                ),
-                if (config.brokerId == BrokerId.kis &&
-                    gateway.orderEnvironmentLabel == '모의' &&
-                    _orderMethod(line.orderType) == 'LOC') ...[
+                ],
+                if (mockLimit) ...[
                   const SizedBox(height: 8),
                   const Text(
                     '모의투자는 KIS 공식 제약상 LOC가 지정가(00)로 전송됩니다. 실전은 LOC(34)로 전송됩니다.',
@@ -1825,26 +2145,29 @@ class _TodayApprovalQueueCardState
                 onPressed: () => Navigator.pop(ctx, false),
                 child: const Text('취소'),
               ),
-              ElevatedButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: color,
-                  foregroundColor: Colors.black,
-                  minimumSize: const Size(48, 48),
-                ),
-                child: Text('$label 제출'),
+              Consumer(
+                builder: (_, dialogRef, _) {
+                  dialogRef.watch(accountSnapshotProvider);
+                  dialogRef.watch(dongpaStateProvider);
+                  dialogRef.watch(bigloopCoordinationProvider);
+                  dialogRef.watch(kisSelfTradeGuardProvider);
+                  if (!gateway.isMock) {
+                    dialogRef.watch(orderAccountScopeProvider);
+                    dialogRef.watch(todayLiveHoldProvider);
+                    dialogRef.watch(dongpaOperatingPreviewProvider);
+                  }
+                  return OrderReviewAction(
+                    label: '${gateway.orderEnvironmentLabel} $actualLabel 제출',
+                    gateway: gateway,
+                    color: color,
+                    blockReason: reviewChange(),
+                  );
+                },
               ),
             ],
           ),
         ) ??
         false;
-  }
-
-  String _approvalExchangeForDisplay(DongpaOrderLine line) {
-    final exchange = _resolveKnownSoxlExchange();
-    if (exchange != null) return exchange;
-    if (line.orderType.startsWith('BUY')) return _soxlCanonicalOrderExchange;
-    return 'KIS 잔고 확인 필요';
   }
 
   String? _resolveOrderExchange(
@@ -1911,6 +2234,8 @@ class _TodayApprovalItemCard extends StatelessWidget {
     required this.accountNo,
     required this.exchange,
     required this.decision,
+    required this.held,
+    required this.blockReason,
     this.guardSkipped = false,
     this.colorMode = OrderColorMode.korean,
     required this.latestClose,
@@ -1931,6 +2256,8 @@ class _TodayApprovalItemCard extends StatelessWidget {
 
   /// 자전가드 판정으로 당일 제외된 라인 — 배지 표시 + 승인 비활성.
   final bool guardSkipped;
+  final bool held;
+  final String? blockReason;
   final OrderColorMode colorMode;
   final double? latestClose;
   final AccountSnapshot? snapshot;
@@ -2020,9 +2347,9 @@ class _TodayApprovalItemCard extends StatelessWidget {
               '현금 한도 반영 · 계획 ${line.qty}주 → $quantity주',
               style: const TextStyle(color: AppColors.warning),
             ),
-          if (gate.blocked && !guardSkipped && !locked)
+          if (blockReason != null && !guardSkipped && !locked)
             Text(
-              gate.blockReason ?? '주문 조정으로 제출이 제한됩니다.',
+              blockReason!,
               style: const TextStyle(color: AppColors.warning),
             ),
           Container(
@@ -2047,24 +2374,7 @@ class _TodayApprovalItemCard extends StatelessWidget {
           const SizedBox(height: 4),
           _ApprovalInfoRow('거래소', exchange),
           const SizedBox(height: 4),
-          _ApprovalInfoRow('기준일', line.sourceDate),
-          const SizedBox(height: 4),
-          _ApprovalInfoRow(
-            '근거',
-            _orderReason(
-              orderType: line.orderType,
-              reservationDate: line.reservationDate,
-              stopLossDate: line.stopLossDate,
-            ),
-          ),
-          if (line.reservationDate != null) ...[
-            const SizedBox(height: 4),
-            _ApprovalInfoRow('예약일', line.reservationDate!),
-          ],
-          if (line.stopLossDate != null) ...[
-            const SizedBox(height: 4),
-            _ApprovalInfoRow('손절일', line.stopLossDate!),
-          ],
+          ..._approvalSourceRows(line, dialog: false),
           if (decision?.message != null) ...[
             const SizedBox(height: 10),
             _ApprovalStatusBanner(decision: decision!),
@@ -2096,58 +2406,98 @@ class _TodayApprovalItemCard extends StatelessWidget {
               ),
             )
           else if (!locked)
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    key: ValueKey('today-approval-reject-$id'),
-                    onPressed: locked ? null : onReject,
-                    icon: const Icon(Icons.close_rounded, size: 18),
-                    label: const Text('거절'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 10,
-                      ),
-                      foregroundColor: AppColors.textSecondary,
-                      side: const BorderSide(color: AppColors.border),
+            LayoutBuilder(
+              builder: (context, size) {
+                final reject = OutlinedButton.icon(
+                  key: ValueKey('today-approval-reject-$id'),
+                  onPressed: locked ? null : onReject,
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  label: const Text('거절'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 10,
                     ),
+                    foregroundColor: AppColors.textSecondary,
+                    side: const BorderSide(color: AppColors.border),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: ElevatedButton.icon(
-                    key: ValueKey('today-approval-approve-$id'),
-                    onPressed: locked || guardSkipped ? null : onApprove,
-                    icon: isSubmitting
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
-                          )
-                        : const Icon(Icons.check_rounded, size: 18),
-                    label: Text(isSubmitting ? '전송 중' : '승인'),
-                    style: ElevatedButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 10,
-                      ),
-                      backgroundColor: color,
-                      foregroundColor: Colors.black,
+                );
+                final review = ElevatedButton.icon(
+                  key: ValueKey('today-approval-approve-$id'),
+                  onPressed: held ? null : onApprove,
+                  icon: isSubmitting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : Icon(
+                          held
+                              ? Icons.lock_outline
+                              : Icons.arrow_forward_rounded,
+                          size: 18,
+                        ),
+                  label: Text(held ? '보류' : '주문 검토'),
+                  style: ElevatedButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 10,
                     ),
+                    backgroundColor: color,
+                    foregroundColor: Colors.black,
                   ),
-                ),
-              ],
+                );
+                if (size.maxWidth <
+                    100 + MediaQuery.textScalerOf(context).scale(14) * 7) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [reject, const SizedBox(height: 8), review],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(flex: 4, child: reject),
+                    const SizedBox(width: 8),
+                    Expanded(flex: 5, child: review),
+                  ],
+                );
+              },
             ),
         ],
       ),
     );
   }
+}
+
+/// Use the same lot and dates on the ticket and the last review screen.
+List<Widget> _approvalSourceRows(DongpaOrderLine line, {required bool dialog}) {
+  final row = dialog ? _ApprovalInfoRow.dialog : _ApprovalInfoRow.new;
+  final isBuy = line.orderType.startsWith('BUY');
+  return [
+    row(isBuy ? '기준일' : '매수일', line.sourceDate),
+    if (!dialog) const SizedBox(height: 4),
+    row(
+      '근거',
+      isBuy
+          ? '신규 매수 후보'
+          : line.isMarketOnClose
+          ? '보유 기한 도래'
+          : '보유분 목표가 매도',
+    ),
+    if (line.reservationDate case final date?) ...[
+      if (!dialog) const SizedBox(height: 4),
+      row('예약일', date),
+    ],
+    if (line.stopLossDate case final date?) ...[
+      if (!dialog) const SizedBox(height: 4),
+      row('손절 예정일', date),
+    ],
+  ];
 }
 
 class _ApprovalInfoRow extends StatelessWidget {
@@ -2223,8 +2573,9 @@ class _ApprovalStatusBanner extends StatelessWidget {
         decision.message ?? '',
         style: TextStyle(
           color: color,
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
+          fontSize: 14,
+          height: 1.45,
+          fontWeight: FontWeight.w600,
         ),
       ),
     );
@@ -2522,7 +2873,8 @@ class _RunbookStepRow extends StatelessWidget {
 /// 예수금/평가금액 분해 등 상세는 '참고' 그룹 안의 [_AssetDetailCard]로 이동.
 /// 계좌 미연결 시에는 탭하면 계좌 탭으로 이동한다.
 class _AssetSummaryCard extends StatelessWidget {
-  const _AssetSummaryCard({required this.snapshot});
+  const _AssetSummaryCard({required this.snapshot, required this.broker});
+  final BrokerId? broker;
 
   /// Real KIS account snapshot (same source as the Account tab). The Today
   /// "자산 현황" must reflect the actual brokerage balance, not the dongpa
@@ -2532,7 +2884,7 @@ class _AssetSummaryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final snap = snapshot;
-    if (snap == null || snap.errors.isNotEmpty) {
+    if (snap == null || !isCompleteAccountSnapshot(snap)) {
       return InkWell(
         key: const ValueKey('today-asset-summary-no-account'),
         onTap: () => StatefulNavigationShell.of(context).goBranch(5),
@@ -2584,53 +2936,54 @@ class _AssetSummaryCard extends StatelessWidget {
 
     return SectionCard(
       title: '자산 현황',
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        crossAxisAlignment: CrossAxisAlignment.end,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            '한투 계좌 총자산',
-            style: TextStyle(color: AppColors.textMuted, fontSize: 13),
-          ),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.end,
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              MoneyText(
-                balance.totalAssets,
-                key: const ValueKey('today-account-total-assets'),
+              Text(
+                '${broker?.shortName ?? '선택'} 계좌 총자산',
                 style: const TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
+                  color: AppColors.textSecondary,
+                  fontSize: 14,
                 ),
               ),
-              const SizedBox(width: 8),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 3),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    MoneyText(
-                      pnl,
-                      colorize: true,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    if (pnlPct != null) ...[
-                      const SizedBox(width: 4),
-                      MoneyText.pct(
-                        pnlPct,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
+              Text(
+                '${snap.environment == 'mock' ? '모의' : '실전'} · ${localMinuteStamp(snap.fetchedAt)} 조회',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          if ((balance.cashUsdVerified || balance.totalAssetsUsd != null) &&
+              balance.totalAssets.isFinite)
+            MoneyText(
+              balance.totalAssets,
+              key: const ValueKey('today-account-total-assets'),
+              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+            )
+          else
+            const Text(
+              'USD 예수금 확인 필요',
+              style: TextStyle(color: AppColors.focusAmber),
+            ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              const Text(
+                '계좌 평가손익',
+                style: TextStyle(color: AppColors.textSecondary),
+              ),
+              if (pnl.isFinite)
+                MoneyText(pnl, colorize: true)
+              else
+                const Text('미확인'),
+              if (pnlPct != null && pnlPct.isFinite) MoneyText.pct(pnlPct),
             ],
           ),
         ],
@@ -2649,7 +3002,9 @@ class _AssetDetailCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final snap = snapshot;
-    if (snap == null) return const SizedBox.shrink();
+    if (snap == null || !snap.hasPart(AccountQueryPart.balance)) {
+      return const SizedBox.shrink();
+    }
 
     final balance = snap.balance;
     Position? soxl;
@@ -2659,17 +3014,15 @@ class _AssetDetailCard extends StatelessWidget {
         break;
       }
     }
-    final f = snap.fetchedAt;
-    final stamp =
-        '${f.month}/${f.day} '
-        '${f.hour.toString().padLeft(2, '0')}:${f.minute.toString().padLeft(2, '0')}';
-
     return SectionCard(
       title: '자산 상세',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _MoneyRow('예수금', balance.cashUsd),
+          if (balance.cashUsdVerified && balance.cashUsd.isFinite)
+            _MoneyRow('예수금', balance.cashUsd)
+          else
+            const _InfoRow('예수금', 'USD 미확인'),
           const SizedBox(height: 6),
           _MoneyRow('주식 평가금액', balance.totalEvalUsd),
           const SizedBox(height: 6),
@@ -2680,7 +3033,7 @@ class _AssetDetailCard extends StatelessWidget {
           ],
           const SizedBox(height: 10),
           Text(
-            'KIS ${snap.environment} 계좌 · $stamp 기준',
+            '${snap.environment == 'mock' ? '모의' : '실전'} 계좌 · ${localMinuteStamp(snap.fetchedAt)} 조회',
             style: const TextStyle(color: AppColors.textMuted, fontSize: 11),
           ),
         ],
@@ -2697,8 +3050,10 @@ class _MoneyRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      spacing: 8,
+      runSpacing: 4,
       children: [
         Text(
           label,

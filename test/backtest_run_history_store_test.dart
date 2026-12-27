@@ -28,6 +28,7 @@ const _stats = BacktestStats(
   maxConsecutiveWins: 2,
   maxConsecutiveLosses: 1,
   tradeCount: 2,
+  cashBlockedBuys: 5,
   annualVolatility: 0.2,
   exposureTimeRate: 0.6,
   avgHoldingDays: 14,
@@ -68,7 +69,7 @@ BacktestRunHistoryEntry _entry({
   slippageBps: 5,
   configSnapshot: dongpaConfigSnapshot(
     seedSplit: 7,
-    initialCapital: 13000,
+    initialCapital: 10000,
     safeBuyRate: 0.03,
     safeSellRate: 0.02,
     safeHoldDays: 20,
@@ -103,6 +104,7 @@ void main() {
       expect(restored.configSnapshot, original.configSnapshot);
       expect(restored.stats.totalReturnRate, original.stats.totalReturnRate);
       expect(restored.stats.sharpe, original.stats.sharpe);
+      expect(restored.stats.cashBlockedBuys, 5);
       expect(restored.stats.meanProfitPValue, original.stats.meanProfitPValue);
       expect(
         restored.benchmark.totalReturnRate,
@@ -355,10 +357,10 @@ void main() {
     test('같은 입력은 항상 같은 해시(결정론)', () {
       String hash() => computeBacktestConfigHash(
         symbol: 'SOXL',
-        startDate: DateTime(2026, 3, 5),
+        startDate: DateTime(2026, 1, 2),
         endDate: DateTime(2026, 7, 1),
         slippageBps: 5,
-        configSnapshot: {'seedSplit': 7, 'initialCapital': 13000},
+        configSnapshot: {'seedSplit': 7, 'initialCapital': 10000},
         engineConfigSnapshot: {'b': 2, 'a': 1},
       );
       expect(hash(), hash());
@@ -368,13 +370,13 @@ void main() {
     test('맵 키 순서와 무관하게 동일 해시(canonical)', () {
       final h1 = computeBacktestConfigHash(
         symbol: 'SOXL',
-        startDate: DateTime(2026, 3, 5),
+        startDate: DateTime(2026, 1, 2),
         slippageBps: 5,
         configSnapshot: {'a': 1, 'b': 2},
       );
       final h2 = computeBacktestConfigHash(
         symbol: 'SOXL',
-        startDate: DateTime(2026, 3, 5),
+        startDate: DateTime(2026, 1, 2),
         slippageBps: 5,
         configSnapshot: {'b': 2, 'a': 1},
       );
@@ -384,13 +386,13 @@ void main() {
     test('입력이 다르면 해시가 다르다', () {
       final base = computeBacktestConfigHash(
         symbol: 'SOXL',
-        startDate: DateTime(2026, 3, 5),
+        startDate: DateTime(2026, 1, 2),
         slippageBps: 5,
         configSnapshot: {'seedSplit': 7},
       );
       final different = computeBacktestConfigHash(
         symbol: 'SOXL',
-        startDate: DateTime(2026, 3, 5),
+        startDate: DateTime(2026, 1, 2),
         slippageBps: 5,
         configSnapshot: {'seedSplit': 5},
       );
@@ -403,7 +405,7 @@ void main() {
         executedAt: DateTime(2026, 7, 24),
         strategy: BacktestStrategy.dongpa,
         symbol: 'SOXL',
-        startDate: DateTime(2026, 3, 5),
+        startDate: DateTime(2026, 1, 2),
         slippageBps: 5,
         configSnapshot: const {'seedSplit': 7},
         stats: _stats,

@@ -5,9 +5,23 @@ import 'package:trade_bot/core/time.dart';
 import 'package:trade_bot/domain/broker/broker_types.dart';
 import 'package:trade_bot/domain/orders/order_lifecycle.dart';
 import 'package:trade_bot/domain/orders/us_order_session.dart';
+import 'package:trade_bot/providers/today_approval_provider.dart';
 
 void main() {
   tzdata.initializeTimeZones();
+  test('실전 주문 마감은 한국의 다음 날짜와 서머타임·조기 폐장을 함께 반영한다', () {
+    for (final (month, day, et, korea) in [
+      (3, 6, '15:50', '3/7 05:50'),
+      (3, 9, '15:50', '3/10 04:50'),
+      (11, 27, '12:50', '11/28 02:50'),
+    ]) {
+      final session = tz.TZDateTime(etZone, 2026, month, day, 10);
+      expect(todayCloseLabel(session), '접수 마감 $et ET · 한국 $korea');
+    }
+    expect(todayCloseLabel(tz.TZDateTime(etZone, 2026, 11, 26)), isNull);
+    expect(todayCloseLabel(tz.TZDateTime(etZone, 2026, 11, 28)), isNull);
+  });
+
   test('Korean mornings select tonight, weekends and US holidays advance', () {
     for (final row in [
       (2026, 10, 13, DateTime(2026, 10, 13)),

@@ -19,6 +19,9 @@ import '../../providers/dongpa_automation_provider.dart';
 import '../../domain/dongpa/dongpa_holding_adjustment.dart';
 import 'statement_adjustment_dialog.dart';
 import '../widgets/section_card.dart';
+import '../widgets/order_review_action.dart';
+import '../widgets/money_text.dart';
+import '../../domain/broker/broker_types.dart';
 import 'usd_movement_dialog.dart';
 
 class DongpaOperatingCard extends ConsumerStatefulWidget {
@@ -403,29 +406,44 @@ class _DongpaOperatingCardState extends ConsumerState<DongpaOperatingCard> {
         throw const BusinessError('실제 원장의 주문은 실전 운용 계좌에서만 승인할 수 있습니다.');
       }
       if (!mounted) return;
-      final suffix = repo.accountNo.length > 4
-          ? repo.accountNo.substring(repo.accountNo.length - 4)
-          : repo.accountNo;
+      final side = line.side == 'buy' ? '매수' : '매도';
+      final amount = line.method == 'MOC'
+          ? '종가 시장가 · 체결 금액 미정'
+          : '${formatUsd(line.price)} × ${line.qty}주\n주문 금액 ${formatUsd(line.price * line.qty)} · 비용 제외';
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
+          scrollable: true,
           title: const Text('실제 원장 주문 승인'),
           content: Text(
-            '${repo.brokerId.name.toUpperCase()} · 계좌 끝 $suffix\n거래일 ${plan.tradingDate}\nSOXL ${line.side == 'buy' ? '매수' : '매도'} ${line.qty}주 · ${line.method}\n${line.method == 'MOC' ? '종가 시장가' : '\$${line.price.toStringAsFixed(2)}'}\n확인 후 계좌가 바뀌거나 같은 주문이 이미 제출되었다면 전송하지 않습니다.',
+            '실전 · ${repo.brokerId.shortName} ${repo.orderAccountLabel}\n'
+            '미국 거래일 ${plan.tradingDate} · AMEX\n'
+            'SOXL $side ${line.qty}주 · ${line.method}\n$amount\n\n'
+            '이 주문 한 건을 증권사에 전송합니다. 접수 후 체결 여부는 별도로 확인하세요.',
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
               child: const Text('돌아가기'),
             ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('이 주문 승인'),
-            ),
+            OrderReviewAction(label: '실전 $side 제출', gateway: repo),
           ],
         ),
       );
       if (confirmed != true || !mounted) return;
+      if (!identical(
+            repo,
+            ref
+                .read(orderSubmissionRepositoryProvider('dongpa_soxl'))
+                .asData
+                ?.value,
+          ) ||
+          !identical(
+            plan,
+            ref.read(dongpaOperatingPlanProvider).asData?.value,
+          )) {
+        throw const BusinessError('계좌 또는 원장 주문표가 변경되었습니다. 다시 확인하세요.');
+      }
       final result = await submitManuallyApprovedOrder(
         repo,
         symbol: 'SOXL',
@@ -436,7 +454,8 @@ class _DongpaOperatingCardState extends ConsumerState<DongpaOperatingCard> {
         method: line.method,
         operatingCheckpointId: plan.checkpoint.id,
         operatingLineId: line.id,
-        approvedAt: DateTime.now(),
+        approvedAt: ref.read(orderClockProvider)(),
+        verifySession: captureManualSession(ref),
       );
       if (mounted) {
         _message = '주문 접수 ${result.orderNo}. 체결 완료를 뜻하지 않습니다. 계좌 대사로 확인하세요.';

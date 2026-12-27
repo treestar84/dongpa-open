@@ -8,6 +8,8 @@ import 'dart:isolate';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/time.dart';
+import '../core/trading_date.dart';
 import '../data/backtest/backtest_price_cache.dart';
 import '../data/backtest/backtest_data_preflight.dart';
 import '../data/backtest/backtest_input_digest.dart';
@@ -131,11 +133,7 @@ List<(DateTime, DateTime, double)> _resolveDongpaV2WeeklyRsi(
   return computed;
 }
 
-DateTime _weekMonday(DateTime value) => DateTime(
-  value.year,
-  value.month,
-  value.day,
-).subtract(Duration(days: value.weekday - DateTime.monday));
+DateTime _weekMonday(DateTime value) => mondayOfWeek(value);
 
 DongpaV2Settings _backtestDongpaV2Settings(
   DongpaV2Settings base, {
@@ -234,13 +232,14 @@ class _DongpaScenarioArgs {
   final DateTime today;
 }
 
-List<SimRow> _simulateDongpaIsolate(_DongpaScenarioArgs args) => simulate(
-  args.config,
-  args.prices,
-  args.weekModes,
-  args.holidays,
-  args.today,
-);
+List<SimRow> _simulateDongpaIsolate(_DongpaScenarioArgs args) =>
+    simulateFundedHistory(
+      args.config,
+      args.prices,
+      args.weekModes,
+      args.holidays,
+      args.today,
+    );
 
 Future<List<SimRow>> _simulateDongpaInIsolate(
   DongpaConfig config,
@@ -328,6 +327,11 @@ Future<List<BreakoutSimRow>> _simulateBreakoutInIsolate(
   ),
 );
 
+const costStressBps = 10.0;
+
+bool validBacktestSymbol(String value) =>
+    RegExp(r'^[A-Z0-9]+([.-][A-Z0-9]+)*$').hasMatch(value);
+
 /// 시나리오 실행기. UI(모듈 E)는 이 provider가 노출한 러너를 호출한다 —
 /// 위젯 테스트는 [priceService]/[priceCache]에 fake를 주입해 네트워크 없이
 /// 검증할 수 있다(sweep_provider.dart의 SweepRunner 패턴).
@@ -353,8 +357,8 @@ class BacktestLabRunner {
     final isDongpa = scenario.strategy == BacktestStrategy.dongpa;
     final isDongpaV2 = scenario.strategy == BacktestStrategy.dongpaV2;
     final symbol = scenario.symbol.trim().toUpperCase();
-    if (symbol.isEmpty) {
-      throw ArgumentError.value(scenario.symbol, 'symbol', '심볼이 필요합니다');
+    if (!validBacktestSymbol(symbol)) {
+      throw const FormatException('미국 종목 기호를 확인하세요. 예) SOXL 또는 BRK-B');
     }
     if (isDongpaV2 && symbol != 'SOXL') {
       throw ArgumentError.value(
@@ -364,19 +368,41 @@ class BacktestLabRunner {
       );
     }
     final extra = scenario.extraCostPerSideBps;
-    if (!extra.isFinite || extra < 0) {
+    if (!extra.isFinite || extra < 0 || extra > 1000) {
       throw ArgumentError.value(
         extra,
         'extraCostPerSideBps',
-        '편도 체결비용은 0 이상의 유한값이어야 합니다',
+        '편도 추가 비용은 0~1,000bp 범위로 입력하세요.',
       );
     }
-    final resolved = await _resolveSymbolPrices(symbol, dongpaPriceData);
-    final allPrices = _toDatedPrices(resolved.prices);
+    final requestedAt = (clock ?? nowEt)();
+    final resolved = await _resolveSymbolPrices(
+      symbol,
+      dongpaPriceData,
+      latestSession: latestCompletedBacktestSession(
+        requestedAt,
+        through: scenario.endDate,
+      ),
+    );
+    final now = clock == null ? nowEt() : requestedAt;
+    final completed = latestCompletedBacktestSession(now);
+    final fetched = resolved.fetchedAtUtc;
+    final lastKnownClose = fetched == null || fetched.isAfter(now)
+        ? completed
+        : latestCompletedBacktestSession(toEt(fetched));
+    final raw = _toDatedPrices(resolved.prices);
+    // Never let a partial candle become final just because a cached file
+    // happens to be opened after the bell. Keep future rows for rejection.
+    final today = normalizeBacktestDate(now);
+    final allPrices = raw
+        .where(
+          (bar) => bar.$1.isAfter(today) || !bar.$1.isAfter(lastKnownClose),
+        )
+        .toList(growable: false);
     if (allPrices.isEmpty) {
       throw Exception("'${scenario.symbol}' 가격 데이터가 없습니다. 심볼·기간을 확인하세요.");
     }
-    // 경고 허용 최신 종료일은 요청일이 아니라 마지막 실제 봉에서 끝낸다.
+    // 휴장일·장중 요청의 계산 범위는 마감된 마지막 실제 봉까지다.
     // 그래야 UI가 표시한 effectiveEnd, 엔진 today, 데이터 해시가 항상 같다.
     final baseDongpa = scenario.dongpaOverride ?? dongpaBaseConfig;
     final baseDongpaV2 =
@@ -384,12 +410,20 @@ class BacktestLabRunner {
         dongpaV2BaseSettings ??
         DongpaV2Settings.standardDefault;
     final baseBreakout = scenario.breakoutOverride ?? breakoutBaseConfig;
+    final end = scenario.endDate;
+    final signalCutoff = allPrices
+        .lastWhere(
+          (row) => end == null || !row.$1.isAfter(end),
+          orElse: () => allPrices.first,
+        )
+        .$1;
     final fullWeekModes = isDongpa
         ? computeWeekModes(
-            dongpaPriceData.prices,
+            resolved.prices,
             dongpaPriceData.rsiPrices,
             scenario.startDate,
             weeklyRsiValues: dongpaPriceData.weeklyRsiValues,
+            through: signalCutoff,
           )
         : const <WeekMode>[];
     final requiredWarmup = isDongpa || isDongpaV2
@@ -399,9 +433,64 @@ class BacktestLabRunner {
                   : baseBreakout.atrPeriod) +
               1;
 
-    final v2Issues = <BacktestDataIssue>[];
+    final inputIssues = <BacktestDataIssue>[
+      if (raw.length != allPrices.length)
+        const BacktestDataIssue(
+          code: 'UNFINISHED_SESSION_EXCLUDED',
+          severity: BacktestIssueSeverity.warning,
+          message: '조회 시점에 마감되지 않은 일봉은 제외했습니다.',
+        ),
+      if (fetched != null && fetched.isAfter(now.toUtc()))
+        const BacktestDataIssue(
+          code: 'FUTURE_FETCH',
+          severity: BacktestIssueSeverity.blocking,
+          message: '시세 조회 시각이 미래입니다. 기기 시각을 확인하고 새로 조회하세요.',
+        ),
+    ];
+    if ((isDongpa || isDongpaV2) && dongpaPriceData.weeklyRsiValues.isEmpty) {
+      final signals = _toDatedPrices(
+        dongpaPriceData.rsiPrices,
+      ).where((row) => !row.$1.isAfter(signalCutoff)).toList();
+      final invalid =
+          signals.isEmpty ||
+          signals.last.$1 != signalCutoff ||
+          !preflightBacktestData(
+            prices: signals,
+            requestedStart: signals.first.$1,
+            requestedEnd: signalCutoff,
+            requiredWarmupBars: 0,
+            now: now,
+          ).canExecute;
+      if (invalid) {
+        inputIssues.add(
+          const BacktestDataIssue(
+            code: 'QQQ_SIGNAL_INCOMPLETE',
+            severity: BacktestIssueSeverity.blocking,
+            message: 'QQQ 신호용 종가가 누락되었거나 유효하지 않습니다. 시세를 다시 받으세요.',
+          ),
+        );
+      } else if (isDongpa &&
+          groupWeeklyCloses(
+                signals
+                    .where(
+                      (s) => s.$1.isBefore(mondayOfWeek(scenario.startDate)),
+                    )
+                    .toList(),
+                keepPartialWeek: true,
+              ).length <
+              16) {
+        inputIssues.add(
+          const BacktestDataIssue(
+            code: 'QQQ_RSI_WARMUP',
+            severity: BacktestIssueSeverity.warning,
+            message:
+                '시작 전 QQQ 이력이 16주 미만입니다. 초기 모드 계산에서 부족한 주간 RSI는 50으로 시작합니다.',
+          ),
+        );
+      }
+    }
     if (isDongpaV2 && scenario.startDate.isBefore(baseDongpaV2.startDate)) {
-      v2Issues.add(
+      inputIssues.add(
         BacktestDataIssue(
           code: 'V2_START_BEFORE_INCEPTION',
           severity: BacktestIssueSeverity.blocking,
@@ -427,17 +516,11 @@ class BacktestLabRunner {
       requestedStart: scenario.startDate,
       requestedEnd: scenario.endDate,
       requiredWarmupBars: requiredWarmup,
-      now: (clock ?? DateTime.now)(),
+      now: now,
       weekModes: fullWeekModes,
       requireWeekModes: isDongpa,
       fetchedAtUtc: resolved.fetchedAtUtc,
-      additionalIssues: v2Issues,
-      // 동파 V1/V2는 기존 검증·수치 결과를 보존한다. 돌파와
-      // 향후 추가될 전략은 미래 봉, 끊긴 지표 입력, 누락된 최신
-      // 세션을 차단하는 엄격 계약을 사용한다.
-      policy: isDongpa || isDongpaV2
-          ? BacktestDataValidationPolicy.legacyCompatible
-          : BacktestDataValidationPolicy.strict,
+      additionalIssues: inputIssues,
     );
     final simulationEnd = coverage.effectiveEnd;
     final prices = engineInputPrices
@@ -529,12 +612,15 @@ class BacktestLabRunner {
       ),
       engineVersion: backtestEngineVersion,
     );
+    final calibration = scenario.calibration;
     return PreparedBacktestRun(
       scenario: scenario,
-      prices: prices,
-      weekModes: weekModes,
-      dongpaV2WeeklyRsi: v2WeeklyRsi,
-      observedClosedWeekdays: buildObservedClosedWeekdays(prices),
+      prices: List.unmodifiable(prices),
+      weekModes: List.unmodifiable(weekModes),
+      dongpaV2WeeklyRsi: List.unmodifiable(v2WeeklyRsi),
+      observedClosedWeekdays: Set.unmodifiable(
+        buildObservedClosedWeekdays(prices),
+      ),
       simulationEnd: simulationEnd,
       initialCapital: initialCapital,
       coverage: coverage,
@@ -547,7 +633,16 @@ class BacktestLabRunner {
         extraCostPerSideBps: extra,
         effectiveCommissionRate: effectiveCommission,
         secFeeRate: secFeeRate,
-        valueSource: extra == 0 ? 'zeroDefault' : 'manual',
+        valueSource: calibration != null
+            ? 'fillsP75'
+            : (extra == 0 ? 'zeroDefault' : 'manual'),
+        calibrationSymbol: calibration == null ? null : symbol,
+        calibrationQuantile: calibration == null ? null : 0.75,
+        calibrationBuySamples: calibration?.buys,
+        calibrationSellSamples: calibration?.sells,
+        calibrationBuyP75Bps: calibration?.buyP75,
+        calibrationSellP75Bps: calibration?.sellP75,
+        calibratedAtUtc: calibration?.atUtc,
       ),
       dongpaConfig: dongpaConfig,
       dongpaV2Settings: dongpaV2Settings,
@@ -555,8 +650,23 @@ class BacktestLabRunner {
     );
   }
 
-  /// 준비된 입력을 실행한다. 호출 사이에 가격 fetch/cache를 다시 하지 않는다.
-  Future<BacktestRunResult> execute(PreparedBacktestRun prepared) async {
+  /// Re-execute the same verified bars, warm-up and settings. Additional cost
+  /// applies to both sides, so quantities and later trades can change.
+  Future<BacktestStats> stressCosts(PreparedBacktestRun prepared) async {
+    if (prepared.costModel.extraCostPerSideBps + costStressBps > 1000) {
+      throw StateError('추가 비용 합계가 편도 1,000bp를 넘습니다.');
+    }
+    final series = await _simulate(prepared, extraBps: costStressBps);
+    return computeStatsFromSeries(
+      timeWeightedSeries(series),
+      totalBars: prepared.coverage.resultBarCount,
+    );
+  }
+
+  Future<BacktestSeries> _simulate(
+    PreparedBacktestRun prepared, {
+    double extraBps = 0,
+  }) async {
     if (!prepared.canExecute) {
       final reasons = prepared.coverage.issues
           .where((issue) => issue.isBlocking)
@@ -567,13 +677,14 @@ class BacktestLabRunner {
         '${reasons.isEmpty ? '' : ' ($reasons)'}.',
       );
     }
-    final stopwatch = Stopwatch()..start();
-    final scenario = prepared.scenario;
     final BacktestSeries rawSeries;
-    switch (scenario.strategy) {
+    switch (prepared.scenario.strategy) {
       case BacktestStrategy.dongpa:
         final rows = await _simulateDongpaInIsolate(
-          prepared.dongpaConfig!,
+          prepared.dongpaConfig!.copyWith(
+            commissionRate:
+                prepared.dongpaConfig!.commissionRate + extraBps / 10000,
+          ),
           prepared.prices,
           prepared.weekModes,
           prepared.observedClosedWeekdays,
@@ -582,7 +693,13 @@ class BacktestLabRunner {
         rawSeries = seriesFromSimRows(rows);
       case BacktestStrategy.dongpaV2:
         final state = await _simulateDongpaV2InIsolate(
-          prepared.dongpaV2Settings!,
+          extraBps == 0
+              ? prepared.dongpaV2Settings!
+              : _backtestDongpaV2Settings(
+                  prepared.dongpaV2Settings!,
+                  startDate: prepared.dongpaV2Settings!.startDate,
+                  extraCostPerSideBps: extraBps,
+                ),
           prepared.prices,
           prepared.dongpaV2WeeklyRsi,
           prepared.simulationEnd,
@@ -590,19 +707,30 @@ class BacktestLabRunner {
         rawSeries = seriesFromDongpaV2State(state);
       case BacktestStrategy.breakout:
         final rows = await _simulateBreakoutInIsolate(
-          prepared.breakoutConfig!,
+          prepared.breakoutConfig!.copyWith(
+            commissionRate:
+                prepared.breakoutConfig!.commissionRate + extraBps / 10000,
+          ),
           prepared.prices,
           prepared.simulationEnd,
         );
         rawSeries = seriesFromBreakoutRows(rows);
     }
-    final series = prependInitialEquityPoint(
+    return prependInitialEquityPoint(
       rawSeries,
       date: prepared.coverage.baselineDate,
       initialCapital: prepared.initialCapital,
     );
+  }
+
+  /// 준비된 입력을 실행한다. 호출 사이에 가격 fetch/cache를 다시 하지 않는다.
+  Future<BacktestRunResult> execute(PreparedBacktestRun prepared) async {
+    final stopwatch = Stopwatch()..start();
+    final scenario = prepared.scenario;
+    final series = await _simulate(prepared);
+    final performance = timeWeightedSeries(series);
     final stats = computeStatsFromSeries(
-      series,
+      performance,
       totalBars: prepared.coverage.resultBarCount,
     );
     final totalWealthSeries = wealthAdjustedSeries(series);
@@ -653,11 +781,7 @@ class BacktestLabRunner {
         : null;
     // 통계 검증 3종 + 리스크 X-ray(전부 report-only). 일별 수익률은 equity
     // 곡선에서 파생 — 표본 부족 시 각 함수가 null을 반환한다.
-    final dailyReturns = <double>[];
-    for (var i = 1; i < series.equity.length; i++) {
-      final prev = series.equity[i - 1].equity;
-      if (prev > 0) dailyReturns.add(series.equity[i].equity / prev - 1);
-    }
+    final dailyReturns = performance.dailyReturns;
     final permutation = await runPermutationTestInIsolate(
       dailyReturns: dailyReturns,
     );
@@ -674,6 +798,7 @@ class BacktestLabRunner {
     return BacktestRunResult(
       scenario: scenario,
       series: series,
+      performanceSeries: performance,
       stats: stats,
       benchmark: benchmark,
       benchmarkEquity: benchmarkEquity,
@@ -720,8 +845,9 @@ class BacktestLabRunner {
 
   Future<_ResolvedSymbolPrices> _resolveSymbolPrices(
     String symbol,
-    DongpaPriceData dongpaPriceData,
-  ) async {
+    DongpaPriceData dongpaPriceData, {
+    required DateTime latestSession,
+  }) async {
     if (symbol == 'SOXL') {
       return _ResolvedSymbolPrices(
         prices: dongpaPriceData.prices,
@@ -734,28 +860,36 @@ class BacktestLabRunner {
     }
 
     final cached = await priceCache.load(symbol);
-    if (cached != null && _isFreshToday(cached.fetchedAt)) {
+    if (cached != null &&
+        _isFreshToday(cached.fetchedAt) &&
+        !cached.fetchedAt.isAfter(DateTime.now()) &&
+        cached.prices.isNotEmpty &&
+        cached.prices.last.$1.compareTo(_dateLabel(latestSession)) >= 0 &&
+        !latestCompletedBacktestSession(
+          toEt(cached.fetchedAt),
+        ).isBefore(latestSession)) {
       return _ResolvedSymbolPrices(
         prices: cached.prices,
         source: 'yahooBacktestCache',
-        sourceVersion: 'backtest-yahoo-v1',
+        sourceVersion: 'backtest-yahoo-us-v2',
         fetchedAtUtc: cached.fetchedAt.toUtc(),
       );
     }
 
     final start = DateTime.utc(2010, 1, 1);
     final end = DateTime.now().toUtc().add(const Duration(days: 2));
+    final fetchedAt = DateTime.now().toUtc();
     final fetched = await priceService.fetchDailyCloses(
       symbol: symbol,
       start: start,
       end: end,
+      requireVerifiedUsSeries: true,
     );
-    final fetchedAt = DateTime.now().toUtc();
     await priceCache.save(symbol, fetched, fetchedAtUtc: fetchedAt);
     return _ResolvedSymbolPrices(
       prices: fetched,
       source: 'yahooFresh',
-      sourceVersion: 'backtest-yahoo-v1',
+      sourceVersion: 'backtest-yahoo-us-v2',
       fetchedAtUtc: fetchedAt,
     );
   }

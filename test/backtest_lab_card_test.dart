@@ -18,6 +18,7 @@ import 'package:trade_bot/domain/backtest/backtest_series.dart';
 import 'package:trade_bot/domain/backtest/backtest_stats.dart';
 import 'package:trade_bot/domain/backtest/backtest_validation.dart';
 import 'package:trade_bot/domain/backtest/benchmark.dart';
+import 'package:trade_bot/domain/backtest/execution_cost_calibration.dart';
 import 'package:trade_bot/domain/backtest/monte_carlo.dart';
 import 'package:trade_bot/domain/backtest/risk_xray.dart';
 import 'package:trade_bot/domain/breakout/breakout_config.dart';
@@ -25,11 +26,13 @@ import 'package:trade_bot/domain/dongpa/dongpa_config.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
 import 'package:trade_bot/domain/dongpa_v2/dongpa_v2_config.dart';
 import 'package:trade_bot/presentation/verification/backtest_lab_card.dart';
+import 'package:trade_bot/presentation/widgets/korean_text.dart';
 import 'package:trade_bot/providers/backtest_lab_provider.dart';
 import 'package:trade_bot/providers/breakout_provider.dart';
 import 'package:trade_bot/providers/dongpa_provider.dart';
 import 'package:trade_bot/providers/dongpa_v2_provider.dart';
 import 'package:trade_bot/providers/regime_provider.dart';
+import 'package:trade_bot/providers/execution_cost_calibration_provider.dart';
 
 final _dongpaConfig = DongpaConfig(
   startDate: DateTime(2022, 1, 3),
@@ -114,6 +117,7 @@ BacktestStats _fakeStats() => const BacktestStats(
   maxConsecutiveWins: 2,
   maxConsecutiveLosses: 1,
   tradeCount: 2,
+  cashBlockedBuys: 3,
   annualVolatility: 0.2,
   exposureTimeRate: 0.6,
   avgHoldingDays: 14,
@@ -146,19 +150,24 @@ List<EquityPoint> _fakeBenchmarkEquity() => [
   EquityPoint(date: DateTime(2022, 2, 1), equity: 10800),
 ];
 
-BacktestRunResult _fakeResult({bool withMonteCarlo = true}) =>
-    BacktestRunResult(
-      scenario: BacktestScenario(
-        strategy: BacktestStrategy.dongpa,
-        startDate: DateTime(2022, 1, 3),
-      ),
-      series: _fakeSeries(),
-      stats: _fakeStats(),
-      benchmark: _benchmark,
-      benchmarkEquity: _fakeBenchmarkEquity(),
-      monteCarlo: withMonteCarlo ? _monteCarlo : null,
-      elapsed: const Duration(milliseconds: 42),
-    );
+BacktestRunResult _fakeResult({
+  bool withMonteCarlo = true,
+  bool aligned = true,
+}) => BacktestRunResult(
+  scenario: BacktestScenario(
+    strategy: BacktestStrategy.dongpa,
+    startDate: DateTime(2022, 1, 3),
+  ),
+  series: _fakeSeries(),
+  stats: _fakeStats(),
+  benchmark: _benchmark,
+  benchmarkEquity: aligned
+      ? _fakeBenchmarkEquity()
+      : (_fakeBenchmarkEquity()
+          ..[1] = EquityPoint(date: DateTime(2022, 1, 11), equity: 10200)),
+  monteCarlo: withMonteCarlo ? _monteCarlo : null,
+  elapsed: const Duration(milliseconds: 42),
+);
 
 /// 검증 3종 + 리스크 X-ray가 모두 채워진 결과 — 검증 패널 렌더 검증용.
 BacktestRunResult _fakeResultWithValidation() => BacktestRunResult(
@@ -210,7 +219,12 @@ BacktestRunHistoryEntry _historyEntry({
   double sharpe = 1.0,
   String? configHash,
   DateTime? executedAt,
+  PreparedBacktestRun? source,
 }) => BacktestRunHistoryEntry(
+  schemaVersion: source == null ? 1 : 3,
+  coverage: source?.coverage,
+  provenance: source?.provenance,
+  costModel: source?.costModel,
   id: id,
   executedAt: executedAt ?? DateTime(2026, 7, 15, 10, 30),
   strategy: BacktestStrategy.dongpa,
@@ -252,13 +266,14 @@ BacktestRunHistoryEntry _historyEntry({
 );
 
 class _FakeBacktestLabRunner extends BacktestLabRunner {
-  _FakeBacktestLabRunner(this.result)
+  _FakeBacktestLabRunner(this.result, {this.stale = false})
     : super(
         priceService: BacktestPriceService(),
         priceCache: BacktestPriceCache(),
       );
 
   final BacktestRunResult result;
+  final bool stale;
 
   /// 마지막 prepare() 호출에 전달된 시나리오(테스트 검증용).
   BacktestScenario? capturedScenario;
@@ -274,7 +289,7 @@ class _FakeBacktestLabRunner extends BacktestLabRunner {
     DateTime Function()? clock,
   }) async {
     capturedScenario = scenario;
-    return _preparedFor(scenario);
+    return _preparedFor(scenario, stale: stale && scenario.endDate == null);
   }
 
   @override
@@ -284,9 +299,16 @@ class _FakeBacktestLabRunner extends BacktestLabRunner {
   }
 }
 
-PreparedBacktestRun _preparedFor(BacktestScenario scenario) {
-  final start = DateTime(2022, 1, 3);
-  final end = DateTime(2022, 1, 4);
+PreparedBacktestRun _preparedFor(
+  BacktestScenario scenario, {
+  bool stale = false,
+  int day = 4,
+  String digest = 'test',
+}) {
+  final start = stale ? scenario.startDate : DateTime(2022, 1, 3);
+  final end = stale
+      ? start.add(const Duration(days: 10))
+      : scenario.endDate ?? DateTime(2022, 1, day);
   final coverage = BacktestDataCoverage(
     requestedStart: start,
     requestedEnd: null,
@@ -299,6 +321,14 @@ PreparedBacktestRun _preparedFor(BacktestScenario scenario) {
     warmupBarCount: 1,
     resultBarCount: 2,
     largestGapCalendarDays: 2,
+    issues: [
+      if (stale)
+        const BacktestDataIssue(
+          code: 'LATEST_SESSION_NOT_COVERED',
+          severity: BacktestIssueSeverity.blocking,
+          message: '최신 거래일 없음',
+        ),
+    ],
   );
   return PreparedBacktestRun(
     scenario: scenario,
@@ -308,11 +338,11 @@ PreparedBacktestRun _preparedFor(BacktestScenario scenario) {
     simulationEnd: end,
     initialCapital: 10000000,
     coverage: coverage,
-    provenance: const BacktestDataProvenance(
+    provenance: BacktestDataProvenance(
       source: 'test',
       sourceVersion: 'test-v1',
       fetchedAtUtc: null,
-      marketDataSha256: 'test',
+      marketDataSha256: digest,
       engineVersion: 'test-v1',
     ),
     costModel: const BacktestCostModelSnapshot(
@@ -337,7 +367,8 @@ PreparedBacktestRun _preparedFor(BacktestScenario scenario) {
 
 /// 실행 기록 인메모리 fake — 파일 IO 없이 load/append/delete를 흉내낸다.
 class _InMemoryHistoryStore extends BacktestRunHistoryStore {
-  _InMemoryHistoryStore();
+  _InMemoryHistoryStore({this.failWrite = false});
+  final bool failWrite;
 
   final List<BacktestRunHistoryEntry> entries = [];
 
@@ -353,6 +384,7 @@ class _InMemoryHistoryStore extends BacktestRunHistoryStore {
     BacktestRunHistoryEntry entry, {
     int limit = BacktestRunHistoryStore.maxEntries,
   }) async {
+    if (failWrite) throw StateError('sensitive-path');
     entries.insert(0, entry);
     if (entries.length > limit) {
       entries.removeRange(limit, entries.length);
@@ -386,8 +418,15 @@ List<Override> _providerOverrides({
 Future<void> _pumpCard(
   WidgetTester tester, {
   List<Override> overrides = const [],
+  bool largeText = false,
 }) async {
-  await tester.binding.setSurfaceSize(const Size(700, 2600));
+  await tester.binding.setSurfaceSize(
+    largeText ? const Size(320, 690) : const Size(700, 2600),
+  );
+  if (largeText) {
+    tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+  }
   addTearDown(() => tester.binding.setSurfaceSize(null));
 
   await tester.pumpWidget(
@@ -432,25 +471,232 @@ void main() {
     expect(find.text('최신'), findsOneWidget);
   });
 
-  testWidgets('심볼 입력은 대문자 영문·숫자만 허용한다', (tester) async {
-    await _pumpCard(tester);
-
+  testWidgets('미국 종목 기호의 하이픈을 보존하고 잘못된 문자를 조용히 바꾸지 않는다', (tester) async {
+    final runner = _FakeBacktestLabRunner(_fakeResult());
+    await _pumpCard(
+      tester,
+      overrides: [backtestLabRunnerProvider.overrideWithValue(runner)],
+    );
     final field = find.byKey(const ValueKey('backtest-lab-symbol-field'));
+    final button = find.byKey(const ValueKey('backtest-lab-run-button'));
     await tester.enterText(field, 'aapl-1!');
+    await tester.pump();
+    await tester.tap(button);
     await tester.pumpAndSettle();
-
-    expect(find.text('AAPL1'), findsOneWidget);
+    expect(find.textContaining('종목 기호를 확인'), findsOneWidget);
+    expect(runner.capturedScenario, isNull);
+    await tester.enterText(field, 'brk-b');
+    await tester.pump();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(runner.capturedScenario?.symbol, 'BRK-B');
   });
 
-  testWidgets('슬리피지 입력은 숫자만 허용한다(음수 부호 차단)', (tester) async {
-    await _pumpCard(tester);
-
+  testWidgets('음수·범위 초과·잘못된 소수는 수정 없이 차단한다', (tester) async {
+    final runner = _FakeBacktestLabRunner(_fakeResult());
+    await _pumpCard(
+      tester,
+      overrides: [backtestLabRunnerProvider.overrideWithValue(runner)],
+    );
     final field = find.byKey(const ValueKey('backtest-lab-slippage-field'));
-    await tester.enterText(field, '-12a.5b');
-    await tester.pumpAndSettle();
-
-    expect(find.text('12.5'), findsOneWidget);
+    for (final bad in ['-12.5', '1..5', '1000.1', '', '1a5', 'NaN']) {
+      await tester.enterText(field, bad);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('0~1,000bp'), findsOneWidget);
+      expect(runner.capturedScenario, isNull);
+    }
   });
+
+  testWidgets('최신 종가가 없으면 임의 실행하지 않고 사용자가 종료일을 바꾼 뒤 재점검한다', (tester) async {
+    final runner = _FakeBacktestLabRunner(_fakeResult(), stale: true);
+    await _pumpCard(
+      tester,
+      overrides: [backtestLabRunnerProvider.overrideWithValue(runner)],
+    );
+    final run = find.byKey(const ValueKey('backtest-lab-run-button'));
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    final start = runner.capturedScenario!.startDate;
+    expect(find.text('시세 다시 점검'), findsOneWidget);
+    expect(runner.callCount, 0);
+    await tester.tap(
+      find.byKey(const ValueKey('backtest-lab-use-available-end')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('backtest-lab-preflight')), findsNothing);
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    expect(
+      runner.capturedScenario!.endDate,
+      start.add(const Duration(days: 10)),
+    );
+    expect(find.text('백테스트 실행'), findsOneWidget);
+    expect(runner.callCount, 0);
+  });
+
+  testWidgets('중간 거래일이 어긋나면 단순 보유 차이와 범례를 함께 제외한다', (tester) async {
+    final runner = _FakeBacktestLabRunner(_fakeResult(aligned: false));
+    await _pumpCard(
+      tester,
+      overrides: [backtestLabRunnerProvider.overrideWithValue(runner)],
+    );
+    final run = find.byKey(const ValueKey('backtest-lab-run-button'));
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('backtest-lab-benchmark-unavailable')),
+      findsOneWidget,
+    );
+    expect(find.text('┄ 단순 보유'), findsNothing);
+    expect(find.textContaining('보유 대비 +'), findsNothing);
+    expect(find.text('12.00%'), findsWidgets);
+  });
+
+  testWidgets('실체결 비용을 직접 수정하면 관측 표본 출처를 제거한다', (tester) async {
+    final runner = _FakeBacktestLabRunner(_fakeResult());
+    await _pumpCard(
+      tester,
+      overrides: [
+        backtestLabRunnerProvider.overrideWithValue(runner),
+        executionCostRecommendationProvider('SOXL').overrideWith(
+          (_) async => ExecutionCostRecommendation(
+            brokerScope: 'test-only',
+            symbol: 'SOXL',
+            buySamples: 11,
+            sellSamples: 14,
+            buyP75Bps: 3,
+            sellP75Bps: 4.25,
+            recommendedPerSideBps: 4.3,
+            calculatedAtUtc: DateTime.utc(2026, 1, 3),
+          ),
+        ),
+      ],
+    );
+    final run = find.byKey(const ValueKey('backtest-lab-run-button'));
+    await tester.tap(
+      find.byKey(const ValueKey('backtest-lab-calibrate-cost-button')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    expect(runner.capturedScenario!.extraCostPerSideBps, 4.3);
+    expect(runner.capturedScenario!.calibration?.sellP75, 4.25);
+    expect(find.textContaining('매수 11건 · 매도 14건'), findsOneWidget);
+    expect(find.textContaining('test-only'), findsNothing);
+    await tester.enterText(
+      find.byKey(const ValueKey('backtest-lab-slippage-field')),
+      '5.5',
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('매수 11건 · 매도 14건'), findsNothing);
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    expect(runner.capturedScenario!.extraCostPerSideBps, 5.5);
+    expect(runner.capturedScenario!.calibration, isNull);
+  });
+
+  testWidgets('실행 기록 저장 실패 시 결과는 남기고 오류에 기기 경로를 노출하지 않는다', (tester) async {
+    final runner = _FakeBacktestLabRunner(_fakeResult());
+    await _pumpCard(
+      tester,
+      overrides: _providerOverrides(
+        runner: runner,
+        historyStore: _InMemoryHistoryStore(failWrite: true),
+      ),
+    );
+    final run = find.byKey(const ValueKey('backtest-lab-run-button'));
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('실행 기록을 저장하지 못했습니다'), findsOneWidget);
+    expect(
+      tester
+          .widget<KoreanText>(
+            find.byKey(const ValueKey('backtest-lab-cash-blocked')),
+          )
+          .text,
+      contains('한도 부족으로 매수 3건 제외'),
+    );
+    expect(find.textContaining('sensitive-path'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('backtest-lab-result-basis')),
+      findsOneWidget,
+    );
+  });
+
+  for (final reason in ['일치', '기간', '시세']) {
+    testWidgets('320dp·1.8배 글꼴에서 실행 기록 비교 조건 확인 · $reason', (tester) async {
+      final scenario = _fakeResult().scenario;
+      final store = _InMemoryHistoryStore();
+      await store.append(
+        _historyEntry(
+          id: 'first',
+          configHash: 'abc',
+          source: _preparedFor(scenario),
+          executedAt: DateTime(2026, 1, 1),
+        ),
+      );
+      await store.append(
+        _historyEntry(
+          id: 'second',
+          seedSplit: 7,
+          totalReturnRate: .30,
+          source: _preparedFor(
+            scenario,
+            day: reason == '기간' ? 5 : 4,
+            digest: reason == '시세' ? 'other' : 'test',
+          ),
+        ),
+      );
+      await _pumpCard(
+        tester,
+        overrides: _providerOverrides(historyStore: store),
+        largeText: true,
+      );
+      Future<void> select(Finder target) async {
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await select(find.text('실행 기록'));
+      await select(find.byType(Checkbox).first);
+      await select(find.byType(Checkbox).last);
+      await select(
+        find.byKey(const ValueKey('backtest-lab-history-compare-button')),
+      );
+      expect(
+        find.byKey(const ValueKey('backtest-lab-compare-dialog')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('backtest-lab-comparison-warning')),
+        reason == '일치' ? findsNothing : findsOneWidget,
+      );
+      expect(find.text('연복리 수익률'), findsNothing);
+      expect(find.text('산출 제외'), findsWidgets);
+      final compared = find.descendant(
+        of: find.byKey(const ValueKey('backtest-lab-compare-stats-table')),
+        matching: find.text('30.00%'),
+      );
+      final baseline = find.descendant(
+        of: find.byKey(const ValueKey('backtest-lab-compare-stats-table')),
+        matching: find.text('12.00%'),
+      );
+      expect(
+        tester.widget<Text>(compared).style!.color ==
+            tester.widget<Text>(baseline).style!.color,
+        reason != '일치',
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('실행 버튼 → fake runner 호출 → 결과 렌더', (tester) async {
     final runner = _FakeBacktestLabRunner(_fakeResult());
@@ -504,6 +750,10 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('동파 V1 · SOXL'), findsOneWidget);
+    expect(find.text('보유 대비 +4.00%p'), findsOneWidget);
+    expect(find.text('보유 대비 2.00%p 큼'), findsOneWidget);
+    expect(find.text('고점 2022-01-10'), findsOneWidget);
+    expect(find.text('저점 2022-01-20'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('backtest-lab-monte-carlo-limit')),
       findsOneWidget,
@@ -653,6 +903,10 @@ void main() {
     // 총수익률이 서로 다르므로 두 값 모두 통계 표에 렌더된다.
     expect(find.text('12.00%'), findsWidgets);
     expect(find.text('30.00%'), findsWidgets);
+    expect(
+      find.byKey(const ValueKey('backtest-lab-comparison-warning')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('트레이드 표: 미청산 트레이드는 보유중으로 표시', (tester) async {

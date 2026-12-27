@@ -9,6 +9,7 @@ void main() {
     bool cashVerified = true,
     List<String> errors = const [],
     double cash = 20,
+    Set<AccountQueryPart>? parts,
   }) => AccountSnapshot(
     environment: 'live',
     fetchedAt: now.subtract(age),
@@ -22,13 +23,32 @@ void main() {
     pendingOrders: const [],
     filledOrders: const [],
     errors: errors,
+    verifiedParts: parts,
   );
   test('only complete fresh observed capital may be used for planning', () {
     expect(verifiedAccountCapital(snapshot(), now), 100);
     expect(
-      verifiedAccountCapital(snapshot(age: accountPlanningMaxAge), now),
+      verifiedAccountCapital(
+        snapshot(age: const Duration(milliseconds: 119999)),
+        now,
+      ),
       100,
     );
+    expect(
+      verifiedAccountCapital(snapshot(age: accountPlanningMaxAge), now),
+      isNull,
+    );
+    for (final part in AccountQueryPart.values) {
+      final incomplete = snapshot(
+        parts: AccountQueryPart.values.toSet()..remove(part),
+      );
+      expect(
+        verifiedAccountCapital(incomplete, now),
+        isNull,
+        reason: part.name,
+      );
+    }
+    expect(accountEvidenceRemaining(now.toLocal(), now), accountPlanningMaxAge);
     expect(
       verifiedAccountCapital(snapshot(age: const Duration(seconds: 121)), now),
       isNull,

@@ -1,6 +1,6 @@
 # v1.0.0 검증 기록
 
-2026년 12월 24일 한국 시각 기준입니다. 공개 소스에 들어가는 파일만 별도 폴더에 풀어 검증했습니다. 증권사 인증 정보와 실제 주문은 사용하지 않았습니다.
+아래 표는 2026년 12월 24일 한국 시각 기준 **태그 `v1.0.0`의 기록**입니다. 이후 변경된 주문 검토와 백테스트는 [설계 및 검증 시나리오](operating-review.md)와 아래의 재현 절차를 참고하세요. 공개 소스에 들어가는 파일만 별도 폴더에 풀어 검증했습니다. 증권사 인증 정보와 실제 주문은 사용하지 않았습니다.
 
 | 검증 | 결과 |
 |---|---|
@@ -24,13 +24,18 @@ git diff --exit-code -- pubspec.lock
 dart tool/generate_market_fixtures.dart --check
 dart analyze
 flutter analyze --no-pub
-TZ=Asia/Seoul RUN_FRED_LIVE_QA=false flutter test --no-pub --reporter expanded --concurrency 5
+for zone in Asia/Seoul America/New_York; do
+  TZ="$zone" RUN_FRED_LIVE_QA=false flutter test --no-pub --reporter expanded --concurrency 5 || exit 1
+done
 flutter build apk --debug --target-platform android-arm64 --no-pub
 ```
 
 [시세 생성기](../tool/generate_market_fixtures.dart)는 날짜, 가격, 분배금을 네트워크 없이 만듭니다. `--check`는 저장된 자료와 비교만 합니다. 합성 회귀 테스트와 별개로 [연구용 자산](../assets/research/portfolio-review-2026-11.json)에는 과거 가격에 가상 원금과 수수료를 적용한 모의 결과의 집계가 있습니다. 실제 계좌 성과로 해석하지 마세요.
 
-[Gradle 래퍼 설정](../android/gradle/wrapper/gradle-wrapper.properties)에 배포 ZIP의 SHA-256을 지정했습니다. 래퍼 JAR의 SHA-256은 `7d3a4ac4de1c32b59bc6a4eb8ecb8e612ccd0cf1ae1e99f66902da64df296172`입니다. [공식 Gradle 8.14 체크섬](https://gradle.org/release-checksums/)과 비교할 수 있습니다.
+빌드에 쓰는 두 파일의 공개 SHA-256 체크섬을 [Gradle 8.14 공식 목록](https://gradle.org/release-checksums/)과 대조했습니다. 이 값은 파일 내용이 일치하는지 확인하는 용도입니다. 계좌나 API에 접근할 수 있는 권한은 없습니다.
+
+- [래퍼 설정](../android/gradle/wrapper/gradle-wrapper.properties)의 `distributionSha256Sum`은 다운로드할 `gradle-8.14-all.zip`에 적용됩니다.
+- 저장소에 포함된 `android/gradle/wrapper/gradle-wrapper.jar`의 SHA-256은 `7d3a4ac4de1c32b59bc6a4eb8ecb8e612ccd0cf1ae1e99f66902da64df296172`입니다. ZIP과 JAR은 서로 다른 파일이므로 각각에 해당하는 값을 비교하세요.
 
 ## 증권사와 시세 점검
 
@@ -59,11 +64,12 @@ python3 integration_test/verify_offline_recovery.py --device "$device" --ui
 python3 integration_test/capture_operating_ux.py --device "$device" --output build/frames
 python3 integration_test/capture_operating_ux.py --device "$device" --output build/frames --market
 python3 integration_test/capture_operating_ux.py --device "$device" --output build/frames --ticket
+python3 integration_test/capture_operating_ux.py --device "$device" --output build/frames --backtest
 python3 integration_test/capture_operating_ux.py --device "$device" --output build/frames --guide
 python3 integration_test/capture_operating_ux.py --device "$device" --output build/frames --holding-adjustment
 ```
 
-기본 흐름과 `--market`, `--ticket`은 에뮬레이터의 글자 크기를 1.5배 이상으로 설정한 뒤 `--large-text`를 추가해 반복할 수 있습니다. [시장 화면 테스트](../test/market_reading_ux_test.dart)와 [전략 설정 테스트](../test/operations_tab_test.dart)는 너비 320 논리 픽셀에서 2배 글자도 검사합니다.
+기본 흐름과 `--market`, `--ticket`, `--backtest`는 에뮬레이터의 글자 크기를 1.5배 이상으로 설정한 뒤 `--large-text`를 추가해 반복할 수 있습니다. [시장 화면 테스트](../test/market_reading_ux_test.dart)와 [전략 설정 테스트](../test/operations_tab_test.dart)는 너비 320 논리 픽셀에서 2배 글자도 검사합니다.
 
 [복구 앱](../integration_test/offline_recovery_app.dart)은 HTTP 클라이언트를 만들려는 시도를 세고 차단합니다. 결과는 `build/offline-recovery-report.json`에 기록됩니다. 이번 시험에서 `intent_committed`, `transaction_open`, `passed` 모두 `httpClientAttempts=0`이었으며 자동 실행 횟수도 0이었습니다. 이 수치는 해당 앱의 Dart HTTP 클라이언트 생성 시도만 측정합니다.
 
@@ -73,4 +79,4 @@ python3 integration_test/capture_operating_ux.py --device "$device" --output bui
 - 코드와 커밋에 대해 Gitleaks 검사와 문자열·파일 형식 검사를 병행하고 README의 계좌 화면은 눈으로 확인했습니다. 자동 검사는 모든 정보 유출 가능성의 부재를 보증하지 않습니다.
 - 문제가 재현되면 가상 입력과 최소 재현 절차를 사용해 주세요. 실제 주문표, 앱 키, 토큰, 계좌번호, 원장과 백업 파일의 공개 게시를 피하세요.
 
-[화면 설계](market-ux.md) · [처음으로](../README.md)
+[화면 설계](market-ux.md) · [주문·백테스트 설계](operating-review.md) · [처음으로](../README.md)

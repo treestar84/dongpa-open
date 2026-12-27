@@ -1,19 +1,13 @@
-/// 작은루프 주문을 조정하는 OrderCoordinator 연결.
-///
-/// 동파·돌파·bond_sgov 세 작은루프가 오늘 낼 주문 라인을 [coordinateOrderLines]
-/// 에 모아 병합·충돌 해소·예수금 경합 조정 결과를 계산한다. **순수 조회다** —
-/// 어떤 저장소도 쓰지 않고, 계산 자체는 report-only([bigloopAdvisoryProvider]와
-/// 동일 원칙)다. 실제 승인/제출 시점에 각 UI가 이 결과를 "참고"만 한다.
-///
-/// 세 loop provider 중 하나가 throw해도 그 loop만 빈 목록으로 처리해 나머지
-/// 계산을 막지 않는다. 계좌 스냅샷이 없거나 손상이면 availableCashUsd로 null을
-/// 전달해 [coordinateOrderLines]가 예수금 경합 판정을 보류하게 한다(REQ-021).
+/// 오늘의 전략별 주문을 모아 충돌과 현금 부족을 계산한다. 저장하거나
+/// 전송하지 않는다. 계산하지 못한 전략은 미리보기에 표시하고, 실전 매수는
+/// 원래 후보가 이 목록에 있는지 확인한 뒤 별도의 전송 검사를 거친다.
 library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/logger.dart';
 import '../core/error.dart';
+import '../domain/account/account_evidence.dart';
 import '../domain/bigloop/order_coordinator.dart';
 import '../domain/bondief/bond_ief_types.dart';
 import '../domain/bondsgov/bond_sgov_types.dart';
@@ -26,7 +20,8 @@ import 'breakout_provider.dart';
 import 'dongpa_provider.dart';
 import 'dongpa_tqqq_provider.dart';
 import 'gold_gld_provider.dart';
-import 'kis_provider.dart' show accountSnapshotProvider;
+import 'kis_provider.dart'
+    show accountSnapshotProvider, accountEvidenceFreshProvider;
 
 const String dongpaSoxlStrategyId = 'dongpa_soxl';
 const String dongpaTqqqStrategyId = 'dongpa_tqqq';
@@ -149,86 +144,73 @@ List<CoordinatorLine> goldGldLinesToCoordinator(
     ),
 ];
 
-/// 오늘 세 루프의 주문 라인을 모아 조정한 [CoordinationResult]. 큰루프
-/// on/off와 무관하게 항상 계산 가능하다(REQ-072 정신 — 여러 전략이 동시에
-/// operating이면 큰루프 없이도 자전거래 문제가 생길 수 있다).
 final bigloopCoordinationProvider =
     FutureProvider.autoDispose<CoordinationResult?>((ref) async {
-      var lines = <CoordinatorLine>[];
+      final lines = <CoordinatorLine>[];
+      final unavailable = <String>{};
+      void failed(String id, Object error) {
+        unavailable.add(id);
+        appLogger.w('coordinator: $id 주문 조회 실패 (${error.runtimeType})');
+      }
 
       try {
         final dongpaState = await ref.watch(dongpaStateProvider.future);
-        lines = [...lines, ...dongpaLinesToCoordinator(dongpaState.orderLines)];
+        lines.addAll(dongpaLinesToCoordinator(dongpaState.orderLines));
       } catch (e) {
-        // 이 loop만 빈 목록 처리 — 다른 loop 계산을 막지 않는다. 단, 실패
-        // 사실은 반드시 로그로 남겨 자전거래 억제 판정 불완전을 추적 가능하게 한다.
-        appLogger.w('coordinator: dongpa 라인 조회 실패', error: e);
+        failed(dongpaSoxlStrategyId, e);
       }
 
       try {
         final dongpaTqqqState = await ref.watch(dongpaTqqqStateProvider.future);
-        lines = [
-          ...lines,
-          ...dongpaTqqqLinesToCoordinator(dongpaTqqqState.orderLines),
-        ];
+        lines.addAll(dongpaTqqqLinesToCoordinator(dongpaTqqqState.orderLines));
       } catch (e) {
-        appLogger.w('coordinator: dongpa_tqqq 라인 조회 실패', error: e);
+        failed(dongpaTqqqStrategyId, e);
       }
 
       try {
         final breakoutState = await ref.watch(breakoutStateProvider.future);
-        lines = [
-          ...lines,
-          ...breakoutLinesToCoordinator(breakoutState.orderLines),
-        ];
+        lines.addAll(breakoutLinesToCoordinator(breakoutState.orderLines));
       } catch (e) {
-        // 이 loop만 빈 목록 처리.
-        appLogger.w('coordinator: breakout 라인 조회 실패', error: e);
+        failed(breakoutSoxlStrategyId, e);
       }
 
       try {
         final bondSgovState = await ref.watch(bondSgovStateProvider.future);
         final bondSgovConfig = await ref.watch(bondSgovConfigProvider.future);
-        lines = [
-          ...lines,
-          ...bondSgovLinesToCoordinator(
+        lines.addAll(
+          bondSgovLinesToCoordinator(
             bondSgovState.orderLines,
             symbol: bondSgovConfig.symbol,
           ),
-        ];
+        );
       } catch (e) {
-        // 이 loop만 빈 목록 처리.
-        appLogger.w('coordinator: bond_sgov 라인 조회 실패', error: e);
+        failed(bondSgovStrategyId, e);
       }
 
       try {
         final bondIefState = await ref.watch(bondIefStateProvider.future);
         final bondIefConfig = await ref.watch(bondIefConfigProvider.future);
-        lines = [
-          ...lines,
-          ...bondIefLinesToCoordinator(
+        lines.addAll(
+          bondIefLinesToCoordinator(
             bondIefState.orderLines,
             symbol: bondIefConfig.symbol,
           ),
-        ];
+        );
       } catch (e) {
-        // 이 loop만 빈 목록 처리.
-        appLogger.w('coordinator: bond_ief 라인 조회 실패', error: e);
+        failed(bondIefStrategyId, e);
       }
 
       try {
         final goldGldState = await ref.watch(goldGldStateProvider.future);
         final goldGldConfig = await ref.watch(goldGldConfigProvider.future);
-        lines = [
-          ...lines,
-          ...goldGldLinesToCoordinator(
+        lines.addAll(
+          goldGldLinesToCoordinator(
             goldGldState.orderLines,
             symbol: goldGldConfig.symbol,
           ),
-        ];
+        );
       } catch (e) {
-        // 이 loop만 빈 목록 처리.
-        appLogger.w('coordinator: gold_gld 라인 조회 실패', error: e);
+        failed(goldGldStrategyId, e);
       }
 
       double? availableCashUsd;
@@ -237,10 +219,14 @@ final bigloopCoordinationProvider =
         final snapshot = await ref.watch(accountSnapshotProvider.future);
         if (snapshot == null) {
           cashDeferralReason = CashDeferralReason.accountUnavailable;
-        } else if (snapshot.errors.isNotEmpty) {
+        } else if (!isCompleteAccountSnapshot(snapshot)) {
           // 잔고 외 미체결/체결 실패도 기존대로 보류한다. 손상이나 환율 문제로
           // 단정하지 않고 실제 실패 항목은 계좌 탭에서 확인하게 한다.
           cashDeferralReason = CashDeferralReason.snapshotIncomplete;
+        } else if (!ref.watch(
+          accountEvidenceFreshProvider(snapshot.fetchedAt),
+        )) {
+          cashDeferralReason = CashDeferralReason.snapshotExpired;
         } else if (!snapshot.balance.cashUsdVerified) {
           cashDeferralReason = CashDeferralReason.usdCashUnverified;
         } else {
@@ -261,8 +247,37 @@ final bigloopCoordinationProvider =
         lines: lines,
         availableCashUsd: availableCashUsd,
         cashDeferralReason: cashDeferralReason,
+        unavailableStrategies: unavailable,
       );
     });
+
+/// An unrelated strategy's successful response cannot authorize this buy.
+String? liveBuyCoordinationIssue(
+  CoordinationResult? result,
+  DongpaOrderLine candidate,
+) {
+  if (!candidate.orderType.startsWith('BUY')) return null;
+  if (result == null || result.cashJudgmentDeferred) {
+    return '매수 보류 · 전략별 수량과 USD 예수금 확인 필요';
+  }
+  final input = result.inputs
+      .where(
+        (line) =>
+            line.strategyId == dongpaSoxlStrategyId &&
+            line.side == CoordinatorSide.buy &&
+            line.sourceRef == candidate.sourceDate,
+      )
+      .singleOrNull;
+  if (result.unavailableStrategies.contains(dongpaSoxlStrategyId) ||
+      input == null ||
+      input.symbol != _soxlSymbol ||
+      input.price != candidate.price ||
+      input.qty != candidate.qty ||
+      input.method != _dongpaMethod(candidate.orderType)) {
+    return '매수 보류 · 동파법 SOXL 조정 전 주문이 다르거나 없습니다. 시세·계좌를 새로고침하세요.';
+  }
+  return null;
+}
 
 /// 특정 loop 라인 하나([strategyId] + [sourceRef])가 [coordination]에서
 /// 어떻게 판정됐는지 조회한 결과. 승인 게이팅에서만 쓰는 "추가 안전망"이다 —
@@ -287,43 +302,46 @@ class CoordinationGate {
   static const CoordinationGate allow = CoordinationGate(blocked: false);
 }
 
-/// [strategyId]/[sourceRef]로 [coordination]의 suppressedLines·cashAdjustments를
-/// 조회해 게이팅 판정을 내린다. 정확한 매칭 키를 못 찾으면(이미 승인된 뒤
-/// 재계산으로 사라진 경우 등) fail-open — 억제 대상으로 명확히 식별된 경우만
-/// 확실히 막는다.
+/// Suppression and funding adjustments only target buys. A sell may share
+/// the buy's strategy and source date. Never apply a stale quantity to a
+/// different line or choose arbitrarily between two matching adjustments.
 CoordinationGate evaluateCoordinationGate({
   required CoordinationResult? coordination,
   required String strategyId,
   required String sourceRef,
+  required bool isBuy,
+  required int requestedQty,
 }) {
-  if (coordination == null) return CoordinationGate.allow;
-
+  if (!isBuy || coordination == null) return CoordinationGate.allow;
   for (final suppressed in coordination.suppressedLines) {
-    if (suppressed.line.strategyIds.contains(strategyId) &&
-        suppressed.line.sourceRefs.contains(sourceRef)) {
+    if (suppressed.line.side == CoordinatorSide.buy &&
+        suppressed.line.includes(strategyId, sourceRef)) {
       return CoordinationGate(blocked: true, blockReason: suppressed.reason);
     }
   }
 
-  for (final adjustment in coordination.cashAdjustments) {
-    if (adjustment.strategyId == strategyId &&
-        adjustment.sourceRef == sourceRef) {
-      if (adjustment.adjustedQty <= 0) {
-        return const CoordinationGate(
-          blocked: true,
-          blockReason:
-              '예수금 부족 — 코디네이터 판정으로 이 주문은 이번 회차에 제출되지 않습니다. '
-              '다음 운영일에 재계산됩니다.',
-        );
-      }
-      return CoordinationGate(
-        blocked: false,
-        adjustedQty: adjustment.adjustedQty,
-      );
-    }
+  final matches = coordination.cashAdjustments.where(
+    (a) => a.strategyId == strategyId && a.sourceRef == sourceRef,
+  );
+  if (matches.isEmpty) return CoordinationGate.allow;
+  if (matches.length != 1 ||
+      matches.single.originalQty != requestedQty ||
+      matches.single.adjustedQty > requestedQty) {
+    return const CoordinationGate(
+      blocked: true,
+      blockReason: '주문 수량과 조정 내역이 일치하지 않습니다. 계획을 새로고침하세요.',
+    );
   }
-
-  return CoordinationGate.allow;
+  if (matches.single.adjustedQty <= 0) {
+    return const CoordinationGate(
+      blocked: true,
+      blockReason: '예수금 부족으로 조정 수량이 0주입니다. 계좌 잔액을 확인하세요.',
+    );
+  }
+  return CoordinationGate(
+    blocked: false,
+    adjustedQty: matches.single.adjustedQty,
+  );
 }
 
 /// [evaluateCoordinationGate]를 [bigloopCoordinationProvider]의 **현재 캐시된
@@ -337,11 +355,15 @@ CoordinationGate readCoordinationGate(
   WidgetRef ref, {
   required String strategyId,
   required String sourceRef,
+  required bool isBuy,
+  required int requestedQty,
 }) {
-  final coordination = ref.read(bigloopCoordinationProvider).valueOrNull;
+  final coordination = ref.read(bigloopCoordinationProvider).asData?.value;
   return evaluateCoordinationGate(
     coordination: coordination,
     strategyId: strategyId,
     sourceRef: sourceRef,
+    isBuy: isBuy,
+    requestedQty: requestedQty,
   );
 }

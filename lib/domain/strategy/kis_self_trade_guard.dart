@@ -231,8 +231,8 @@ KisSelfTradeGuardDecision evaluateSelfTradeGuard({
   bool suppressedByCoordinator(DongpaOrderLine line) =>
       coordination.suppressedLines.any(
         (s) =>
-            s.line.strategyIds.contains(strategyId) &&
-            s.line.sourceRefs.contains(line.sourceDate),
+            s.line.side == CoordinatorSide.buy &&
+            s.line.includes(strategyId, line.sourceDate),
       );
 
   final skipped = lines

@@ -31,6 +31,7 @@ class SimRow {
     required this.seedAmount,
     required this.buyOrderPrice,
     required this.closePrice,
+    this.cashBlocked = false,
     this.buyFillPrice,
     this.buyQty,
     this.buyAmount,
@@ -66,6 +67,7 @@ class SimRow {
   final double? seedAmount;
   final double? buyOrderPrice;
   final double closePrice;
+  final bool cashBlocked;
   final double? buyFillPrice;
   final int? buyQty;
   final double? buyAmount;

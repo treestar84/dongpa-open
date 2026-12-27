@@ -9,6 +9,61 @@ import 'package:trade_bot/domain/orders/order_lifecycle.dart';
 
 void main() {
   group('백테스트 데이터 계약', () {
+    test('미 동부 정규·조기 마감 시각, 추수감사절과 주말을 구분한다', () {
+      expect(
+        latestCompletedBacktestSession(DateTime(2026, 11, 27, 12, 59)),
+        DateTime(2026, 11, 25),
+      );
+      expect(
+        latestCompletedBacktestSession(DateTime(2026, 11, 27, 13)),
+        DateTime(2026, 11, 27),
+      );
+      expect(
+        latestCompletedBacktestSession(DateTime(2026, 11, 29, 18)),
+        DateTime(2026, 11, 27),
+      );
+      expect(
+        latestCompletedBacktestSession(DateTime(2026, 11, 30, 15, 59)),
+        DateTime(2026, 11, 27),
+      );
+      expect(
+        latestCompletedBacktestSession(DateTime(2026, 11, 30, 16)),
+        DateTime(2026, 11, 30),
+      );
+    });
+
+    test('종료일 하루 누락도 차단하되 주말·휴장·조기 마감 전에는 직전 종가를 쓴다', () {
+      final close = DateTime(2026, 11, 25);
+      BacktestDataCoverage range(DateTime end, DateTime now) =>
+          preflightBacktestData(
+            prices: [(DateTime(2026, 11, 24), 10.0), (close, 11.0)],
+            requestedStart: DateTime(2026, 11, 24),
+            requestedEnd: end,
+            requiredWarmupBars: 0,
+            now: now,
+          );
+      final end = DateTime(2026, 11, 27);
+      expect(
+        range(DateTime(2026, 11, 26), DateTime(2026, 12, 1)).canExecute,
+        isTrue,
+      );
+      expect(range(end, DateTime(2026, 11, 27, 12, 59)).canExecute, isTrue);
+      final missing = range(end, DateTime(2026, 11, 27, 13));
+      expect(missing.canExecute, isFalse);
+      expect(missing.issues.map((i) => i.code), contains('END_NOT_COVERED'));
+      expect(
+        range(DateTime(2026, 11, 29), DateTime(2026, 12, 1)).canExecute,
+        isFalse,
+      );
+      expect(
+        latestCompletedBacktestSession(
+          DateTime(2026, 12, 1),
+          through: DateTime(2026, 11, 29),
+        ),
+        end,
+      );
+    });
+
     test('공식 휴장일만 휴장일로 취급한다', () {
       final closed = buildObservedClosedWeekdays([
         (DateTime(2025, 7, 3), 100.0),

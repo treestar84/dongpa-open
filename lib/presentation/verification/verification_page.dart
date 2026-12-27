@@ -6,10 +6,7 @@ import '../operations/sweep_card.dart';
 import '../theme/colors.dart';
 import 'backtest_lab_card.dart';
 
-/// 검증·시뮬레이션 전용 페이지. 성과 통계·구성 스윕·페이퍼 세션 카드 3개를 한
-/// 곳에 모아 호스팅한다(전략 탭 각 섹션에서 이동). 계산·운용에는 무영향이며
-/// 순수 UI 재배치다 — 각 카드는 이미 독립 PageStorage 버킷과 자체 접힘 조건
-/// (성과 통계: 트레이드 0건, 페이퍼: paper_enabled)을 갖고 있어 그대로 나열한다.
+/// 백테스트 랩·현행 설정 모의 성과·구성 스윕·페이퍼 세션을 함께 본다.
 class VerificationPage extends StatelessWidget {
   const VerificationPage({super.key});
 
@@ -29,7 +26,10 @@ class VerificationPage extends StatelessWidget {
         key: const PageStorageKey('verification-page-list'),
         padding: const EdgeInsets.fromLTRB(0, 8, 0, 40),
         children: const [
-          BacktestLabCard(),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: BacktestLabCard(),
+          ),
           BacktestStatsCard(),
           SweepCard(),
           PaperSessionCard(),

@@ -1,6 +1,12 @@
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:trade_bot/domain/broker/broker_types.dart';
+import 'package:trade_bot/domain/orders/order_account_scope.dart';
+import 'package:trade_bot/providers/broker_provider.dart';
+import 'package:trade_bot/providers/kis_provider.dart';
+import 'package:trade_bot/providers/execution_cost_calibration_provider.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:trade_bot/data/backtest/execution_cost_observation_store.dart';
 import 'package:trade_bot/domain/backtest/execution_cost_calibration.dart';
@@ -8,6 +14,30 @@ import 'support/fake_path_provider.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('모의 지정가 체결은 실전 종가 비용으로 조회하거나 저장하지 않는다', () async {
+    var queried = false;
+    final container = ProviderContainer(
+      overrides: [
+        orderAccountScopeProvider.overrideWith(
+          (_) async => const OrderAccountScope(
+            broker: BrokerId.kis,
+            accountId: 'test',
+            environment: 'mock',
+          ),
+        ),
+        accountSnapshotProvider.overrideWith((_) async {
+          queried = true;
+          return null;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    expect(
+      await container.read(executionCostRecommendationProvider('SOXL').future),
+      isNull,
+    );
+    expect(queried, isFalse);
+  });
   test(
     'restored legacy, mock and other-account fills cannot complete live samples; a correction replaces the same fill',
     () async {

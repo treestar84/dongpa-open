@@ -18,6 +18,8 @@ def main():
     parser.add_argument('--large-text', action='store_true',
                         help='Capture the flow on an emulator already set to large text')
     flow = parser.add_mutually_exclusive_group()
+    flow.add_argument('--backtest', action='store_true',
+                      help='Run the real simulator and cost comparison on synthetic prices')
     flow.add_argument('--ticket', action='store_true',
                       help='Compare an offline daytime plan during a simulated regular session')
     flow.add_argument('--market', action='store_true',
@@ -38,9 +40,12 @@ def main():
         parser.error('Large-text captures require system font_scale of at least 1.5.')
     args.output.mkdir(exist_ok=True, parents=True)
     env = dict(os.environ, ORG_GRADLE_PROJECT_offlineQa='true')
-    if args.ticket:
+    if args.backtest:
+        target = 'integration_test/backtest_lab_test.dart'
+        expected = {'24-input', '25-result', '26-drawdown'}
+    elif args.ticket:
         target = 'integration_test/ticket_review_test.dart'
-        expected = {'22-review', '23-ticket'}
+        expected = {'22-review', '23-ticket', '27-actions', '28-confirm', '29-notice'}
     elif args.market:
         target = 'integration_test/market_reading_test.dart'
         expected = {'18-reading', '19-comparison', '20-pulse', '21-heatmap'}
@@ -48,7 +53,7 @@ def main():
         target = 'integration_test/operating_guide_test.dart'
         expected = {'10-guide-start', '11-guide-contents', '12-guide-limits',
                     '13-guide-adjust', '14-guide-routine', '15-easy-today',
-                    '16-easy-orders', '17-easy-balance'}
+                    '16-easy-orders', '17-easy-balance', '30-balance'}
     elif args.holding_adjustment:
         target = 'integration_test/holding_adjustment_test.dart'
         expected = {'07-lot-review', '08-cash-review', '09-adjusted-plan'}

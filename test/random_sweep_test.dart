@@ -4,6 +4,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:trade_bot/core/trading_date.dart';
 import 'package:trade_bot/data/backtest/sweep_driver.dart';
 import 'package:trade_bot/domain/backtest/sweep_models.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_config.dart';
@@ -16,7 +17,7 @@ List<DateTime> _tradingDates(DateTime start, int count) {
     if (d.weekday != DateTime.saturday && d.weekday != DateTime.sunday) {
       dates.add(d);
     }
-    d = d.add(const Duration(days: 1));
+    d = shiftCivilDate(d, 1);
   }
   return dates;
 }
@@ -41,7 +42,9 @@ DongpaConfig _baseConfig(DateTime startDate) => DongpaConfig(
 
 void main() {
   final dates = _tradingDates(DateTime(2022, 1, 3), 260);
-  final prices = [for (var i = 0; i < dates.length; i++) (dates[i], _closeFor(i))];
+  final prices = [
+    for (var i = 0; i < dates.length; i++) (dates[i], _closeFor(i)),
+  ];
   final weekModes = <WeekMode>[];
   final holidays = <DateTime>{};
   final baseConfig = _baseConfig(dates[0]);

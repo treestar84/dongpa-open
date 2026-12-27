@@ -70,10 +70,16 @@ void main() {
     });
 
     test('밴드 안(\$0.005 차이)은 병합, 밴드 밖(\$0.02 차이)은 별개 라인', () {
-      // IEEE754 double에서 24.00-24.01 같은 십진 리터럴의 차는 정확히 0.01이
-      // 아닐 수 있어(예: 0.010000000000000675) 경계값 자체를 테스트하면
-      // 부동소수점 잡음을 검증하게 된다(drawdown_gate 테스트와 동일 이유로
-      // 브래킷 방식을 쓴다 — 밴드 안/밖을 명확히 벌려서 검증).
+      for (final delta in [-0.01, 0.01]) {
+        final edge = coordinateOrderLines(
+          lines: [
+            _line('a', 'SOXL', CoordinatorSide.sell, 24.00, 2, 'a'),
+            _line('b', 'SOXL', CoordinatorSide.sell, 24.00 + delta, 3, 'b'),
+          ],
+          availableCashUsd: 0,
+        );
+        expect(edge.submitLines.single.qty, 5);
+      }
       final within = coordinateOrderLines(
         lines: [
           _line('dongpa_soxl', 'SOXL', CoordinatorSide.sell, 24.000, 2, 'a'),
@@ -173,6 +179,66 @@ void main() {
   });
 
   group('S5 예수금 부족(REQ-074)', () {
+    test('병합 첫 단가로 1센트 부족을 숨기지 않으며 입력 순서에 독립적이다', () {
+      final buys = [
+        _line('a', 'SOXL', CoordinatorSide.buy, 10.00, 1, 'a1'),
+        _line('b', 'SOXL', CoordinatorSide.buy, 10.01, 1, 'b1'),
+      ];
+      for (final lines in [buys, buys.reversed.toList()]) {
+        final short = coordinateOrderLines(
+          lines: lines,
+          availableCashUsd: 20.009,
+        );
+        expect(short.submitLines, isEmpty);
+        expect(short.cashAdjustments.map((a) => a.adjustedQty), [0, 0]);
+        final exact = coordinateOrderLines(
+          lines: lines,
+          availableCashUsd: 20.01,
+        );
+        expect(exact.submitLines.single.qty, 2);
+        expect(exact.cashAdjustments, isEmpty);
+      }
+    });
+
+    test('매도 우선으로 빠진 매수와 미체결 매도 대금은 가용 예수금에 영향이 없다', () {
+      final result = coordinateOrderLines(
+        lines: [
+          _line('a', 'SOXL', CoordinatorSide.buy, 100, 100, 'a1'),
+          _line('b', 'SOXL', CoordinatorSide.sell, 90, 50, 'b1'),
+          _line('c', 'SGOV', CoordinatorSide.buy, 0.1, 3, 'c1'),
+        ],
+        availableCashUsd: 0.30,
+      );
+      expect(result.cashAdjustments, isEmpty);
+      expect(result.submitLines.map((line) => line.qty), [50, 3]);
+    });
+
+    test('센트 미만 가격을 수량 조정한 뒤 각 주문을 올림해도 예수금을 넘지 않는다', () {
+      final result = coordinateOrderLines(
+        lines: [
+          _line('a', 'SOXL', CoordinatorSide.buy, 0.004, 4, 'a'),
+          _line('b', 'SOXL', CoordinatorSide.buy, 0.004, 4, 'b'),
+        ],
+        availableCashUsd: 0.03,
+      );
+      // 원 주문은 각각 1.6센트로 2센트씩 필요하다. 수량만 75%로 줄이면
+      // 각 1.2센트가 여전히 2센트씩 예약돼 총 4센트가 된다.
+      expect(result.cashAdjustments.map((a) => a.adjustedQty), [2, 2]);
+      expect(result.submitLines.single.qty, 4);
+      expect(result.submitLines.single.originalQtys, [4, 4]);
+    });
+
+    test('가격 미확인은 무료 주문으로 계산하지 않는다', () {
+      for (final price in [double.nan, double.infinity, -1.0, 0.0, 1e12]) {
+        final result = coordinateOrderLines(
+          lines: [_line('a', 'SOXL', CoordinatorSide.buy, price, 100, 'a1')],
+          availableCashUsd: 100,
+        );
+        expect(result.cashJudgmentDeferred, isTrue);
+        expect(result.cashDeferralReason, CashDeferralReason.missingBuyPrice);
+      }
+    });
+
     test('매수 총액이 가용 예수금을 초과하면 비율 축소된다', () {
       final result = coordinateOrderLines(
         lines: [
@@ -219,7 +285,7 @@ void main() {
     });
 
     test('USD 예수금 미확인(null·NaN·음수) → 판정 보류, 후보 수량은 유지', () {
-      for (final bad in [null, double.nan, -100.0]) {
+      for (final bad in [null, double.nan, -100.0, 1e14]) {
         final result = coordinateOrderLines(
           lines: [
             _line('dongpa_soxl', 'SOXL', CoordinatorSide.buy, 24.0, 1000, 'd'),

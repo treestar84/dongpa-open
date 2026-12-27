@@ -48,15 +48,17 @@ final portfolioSnapshotProvider = Provider<PortfolioSnapshot>((ref) {
   // 반환) — 그 0을 진짜 손익으로 표시하면 손상값을 감추는 것과 같으므로,
   // errors가 있으면 계좌 손익을 신뢰하지 않고 전략합산 폴백으로 넘긴다.
   final accountPnlTrusted =
+      account != null &&
+      ref.watch(accountEvidenceFreshProvider(account.fetchedAt)) &&
       verifiedAccountCapital(account, ref.watch(orderClockProvider)()) != null;
 
   return buildPortfolioSnapshot(
     totalCapital: totalCapital,
     accountUnrealizedPnlUsd: accountPnlTrusted
-        ? account!.balance.unrealizedPnlUsd
+        ? account.balance.unrealizedPnlUsd
         : null,
     accountUnrealizedPnlPct: accountPnlTrusted
-        ? account!.balance.unrealizedPnlPct
+        ? account.balance.unrealizedPnlPct
         : null,
     dongpaEvalPnl: dongpaState?.boardSummary.totalEvalPnl,
     breakoutRealizedPnl: breakoutState?.totalRealizedPnl,

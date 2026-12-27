@@ -260,6 +260,8 @@ class _GoldGldOrderCardState extends ConsumerState<GoldGldOrderCard> {
           ref,
           strategyId: goldGldStrategyId,
           sourceRef: line.sourceDate,
+          isBuy: side == 'buy',
+          requestedQty: line.qty,
         );
         if (gate.blocked) {
           blockedMessages.add(gate.blockReason ?? '큰루프 조정으로 이 주문은 차단되었습니다.');

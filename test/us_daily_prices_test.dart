@@ -49,6 +49,22 @@ void main() {
       );
   }
 
+  test('미 동부 장중 일봉과 미래 가격은 종가 캐시에 넣지 않는다', () async {
+    int epoch(int day) =>
+        DateTime.utc(2026, 11, day, 15).millisecondsSinceEpoch ~/ 1000;
+    final dio = fixture([epoch(25), epoch(27)], [42, 43]);
+    Future<List<(String, double)>> at(DateTime now) =>
+        fetchUsDailyPrices(dio, 'SOXL', 0, epoch(28), asOfUtc: now);
+    expect(await at(DateTime.utc(2026, 11, 27, 17, 59)), [
+      ('2026-11-25', 42.0),
+    ]);
+    expect(await at(DateTime.utc(2026, 11, 27, 18)), [
+      ('2026-11-25', 42.0),
+      ('2026-11-27', 43.0),
+    ]);
+    await expectLater(at(DateTime.utc(2026, 11, 26)), throwsFormatException);
+  });
+
   test(
     'SOXL and TQQQ share sorted ET dates and drop only identical duplicates',
     () async {

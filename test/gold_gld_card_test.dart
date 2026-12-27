@@ -250,6 +250,7 @@ Future<void> _pumpGoldGldOperations(
       overrides: [
         ...extraOverrides,
         dongpaNowProvider.overrideWithValue(_fixedNow),
+        orderClockProvider.overrideWithValue(() => _fixedNow),
         goldGldStoreProvider.overrideWithValue(store ?? _FakeGoldGldStore()),
         goldGldConfigProvider.overrideWith(
           (ref) async => GoldGldConfig.defaultConfig,

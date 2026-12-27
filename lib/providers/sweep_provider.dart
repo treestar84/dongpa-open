@@ -32,13 +32,14 @@ typedef SweepInputs = ({
 SweepInputs buildSweepInputs(DongpaConfig config, DongpaPriceData priceData) {
   final prices = priceData.prices.map((e) => (_parseDate(e.$1), e.$2)).toList()
     ..sort((a, b) => a.$1.compareTo(b.$1));
+  final today = prices.isEmpty ? config.startDate : prices.last.$1;
   final weekModes = computeWeekModes(
     priceData.prices,
     priceData.rsiPrices,
     config.startDate,
     weeklyRsiValues: priceData.weeklyRsiValues,
+    through: today,
   );
-  final today = prices.isEmpty ? config.startDate : prices.last.$1;
   return (
     prices: prices,
     weekModes: weekModes,

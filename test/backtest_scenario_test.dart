@@ -7,8 +7,10 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:timezone/data/latest.dart' as tz;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:trade_bot/core/trading_date.dart';
 import 'package:trade_bot/data/backtest/backtest_price_cache.dart';
 import 'package:trade_bot/data/backtest/backtest_price_service.dart';
 import 'package:trade_bot/data/backtest/us_equity_calendar.dart';
@@ -29,7 +31,7 @@ List<DateTime> _tradingDates(DateTime start, int count) {
     if (UsEquityBacktestCalendar.isTradingDay(d)) {
       dates.add(d);
     }
-    d = d.add(const Duration(days: 1));
+    d = shiftCivilDate(d, 1);
   }
   return dates;
 }
@@ -110,11 +112,211 @@ BacktestLabRunner _runnerWithFailingService() => BacktestLabRunner(
 );
 
 void main() {
+  setUpAll(tz.initializeTimeZones);
   const totalDays = 300;
   final dates = _tradingDates(DateTime(2022, 1, 3), totalDays);
   final priceData = _buildDongpaPriceData(dates);
   final dongpaConfig = _dongpaConfig(dates.first);
   final breakoutConfig = _breakoutConfig(dates.first);
+
+  test('V1은 종가를 미리 보지 않고 지정가와 비용 전액을 낼 수 있는 매수만 계산한다', () async {
+    final input = dates.take(6).toList();
+    final bars = [
+      for (final date in input)
+        (_dateStr(date), date == input.last ? 85.0 : 100.0),
+    ];
+    final runner = _runnerWithFailingService();
+    Future<PreparedBacktestRun> prepare(double fee) => runner.prepare(
+      scenario: BacktestScenario(
+        strategy: BacktestStrategy.dongpa,
+        startDate: input[1],
+        endDate: input.last,
+      ),
+      dongpaBaseConfig: dongpaConfig.copyWith(
+        initialCapital: 1000,
+        seedSplit: 1,
+        safeBuyRate: 0,
+        aggressiveBuyRate: 0,
+        commissionRate: fee,
+      ),
+      breakoutBaseConfig: breakoutConfig,
+      dongpaPriceData: DongpaPriceData(
+        prices: bars,
+        rsiPrices: bars,
+        symbolPrices: {'SOXL': bars},
+      ),
+    );
+    final base = await prepare(0);
+    final funded = await runner.execute(base);
+    expect(funded.series.trades.single.qty, 10);
+    final withCost = await runner.execute(await prepare(.001));
+    expect(withCost.series.trades, isEmpty);
+    expect(withCost.series.equity.map((p) => p.equity), everyElement(1000));
+    expect(withCost.stats.totalReturnRate, 0);
+    expect(withCost.stats.cashBlockedBuys, 5);
+    expect(funded.stats.cashBlockedBuys, 0);
+    final stressed = await runner.stressCosts(base);
+    expect(stressed.totalReturnRate, 0);
+    expect(stressed.cashBlockedBuys, 5);
+  });
+
+  test('완료된 마지막 날의 기한 매도만 청산하며 하루를 더 넣어도 과거 평가액이 같다', () async {
+    final flat = [for (final date in dates) (_dateStr(date), 100.0)];
+    final data = DongpaPriceData(
+      prices: flat,
+      rsiPrices: priceData.rsiPrices,
+      symbolPrices: {'SOXL': flat},
+    );
+    final runner = _runnerWithFailingService();
+    final base = dongpaConfig.copyWith(safeHoldDays: 2, aggressiveHoldDays: 2);
+    Future<BacktestRunResult> through(int index) => runner.run(
+      scenario: BacktestScenario(
+        strategy: BacktestStrategy.dongpa,
+        startDate: dates[120],
+        endDate: dates[index],
+      ),
+      dongpaBaseConfig: base,
+      breakoutBaseConfig: breakoutConfig,
+      dongpaPriceData: data,
+    );
+    final short = await through(122);
+    final longer = await through(123);
+    final first = short.series.trades.first;
+    expect(first.scheduledExitDate, dates[122]);
+    expect(first.exitDate, first.scheduledExitDate);
+    expect(first.pnl, lessThan(0), reason: '변동이 없는 가격에도 양방향 수수료는 발생한다');
+    expect(short.stats.tradeCount, 1);
+    expect(short.series.trades.last.exitDate, isNull);
+    expect(
+      short.series.equity.last.equity,
+      longer.series.equity.firstWhere((e) => e.date == dates[122]).equity,
+    );
+  });
+
+  test('V1 화요일에 검증을 끝내면 미래 종가를 제거해도 모드와 데이터 해시가 같다', () async {
+    final runner = _runnerWithFailingService();
+    final cutoff = dates
+        .skip(180)
+        .firstWhere((d) => d.weekday == DateTime.tuesday);
+    final scenario = BacktestScenario(
+      strategy: BacktestStrategy.dongpa,
+      startDate: dates[120],
+      endDate: cutoff,
+    );
+    Future<PreparedBacktestRun> prepare(DongpaPriceData data) => runner.prepare(
+      scenario: scenario,
+      dongpaBaseConfig: dongpaConfig,
+      breakoutBaseConfig: breakoutConfig,
+      dongpaPriceData: data,
+    );
+    final full = await prepare(priceData);
+    final truncated = await prepare(
+      _buildDongpaPriceData(
+        dates.takeWhile((d) => !d.isAfter(cutoff)).toList(),
+      ),
+    );
+    expect(full.canExecute, isTrue);
+    expect(truncated.canExecute, isTrue);
+    expect(full.weekModes.last.end, cutoff);
+    expect(full.prices.last.$1, cutoff);
+    expect(
+      full.provenance.marketDataSha256,
+      truncated.provenance.marketDataSha256,
+    );
+    final changed = await prepare(
+      DongpaPriceData(
+        prices: priceData.prices,
+        symbolPrices: priceData.symbolPrices,
+        rsiPrices: [
+          for (final (date, close) in priceData.rsiPrices)
+            (date, DateTime.parse(date).isAfter(cutoff) ? close * 999 : close),
+        ],
+      ),
+    );
+    expect(
+      full.provenance.marketDataSha256,
+      changed.provenance.marketDataSha256,
+    );
+  });
+
+  for (final strategy in BacktestStrategy.values) {
+    test('${strategy.name} 같은 입력의 편도 +10bp가 독립 재실행과 같다', () async {
+      final runner = _runnerWithFailingService();
+      Future<PreparedBacktestRun> at(double bps) => runner.prepare(
+        scenario: BacktestScenario(
+          strategy: strategy,
+          startDate: dates[120],
+          endDate: dates.last,
+          extraCostPerSideBps: bps,
+        ),
+        dongpaBaseConfig: dongpaConfig,
+        dongpaV2BaseSettings: _dongpaV2Settings(dates[100]),
+        breakoutBaseConfig: breakoutConfig,
+        dongpaPriceData: priceData,
+      );
+      final input = await at(7);
+      expect(() => input.prices.clear(), throwsUnsupportedError);
+      final stressed = await runner.stressCosts(input);
+      final rerun = await runner.execute(await at(17));
+      expect(rerun.hasAlignedBenchmark, isTrue);
+      expect(
+        stressed.totalReturnRate,
+        closeTo(rerun.stats.totalReturnRate, 1e-10),
+      );
+      expect(
+        stressed.maxDrawdownRate,
+        closeTo(rerun.stats.maxDrawdownRate, 1e-10),
+      );
+      expect(stressed.tradeCount, rerun.stats.tradeCount);
+      expect(input.costModel.extraCostPerSideBps, 7);
+      await expectLater(runner.stressCosts(await at(991)), throwsStateError);
+    });
+
+    test('${strategy.name} 과거 종료일을 골라도 미래 일봉은 차단한다', () async {
+      final prepared = await _runnerWithFailingService().prepare(
+        scenario: BacktestScenario(
+          strategy: strategy,
+          startDate: dates[120],
+          endDate: dates[180],
+        ),
+        dongpaBaseConfig: dongpaConfig,
+        dongpaV2BaseSettings: _dongpaV2Settings(dates[100]),
+        breakoutBaseConfig: breakoutConfig,
+        dongpaPriceData: priceData,
+        clock: () => dates[200],
+      );
+      expect(prepared.canExecute, isFalse);
+      expect(
+        prepared.coverage.issues.map((i) => i.code),
+        contains('FUTURE_PRICE_BARS'),
+      );
+    });
+
+    test('${strategy.name} 미완료 일봉은 사용하지 않고 마감일 누락은 차단한다', () async {
+      final runner = _runnerWithFailingService();
+      Future<PreparedBacktestRun> prepare(DateTime time) => runner.prepare(
+        scenario: BacktestScenario(strategy: strategy, startDate: dates[120]),
+        dongpaBaseConfig: dongpaConfig,
+        dongpaV2BaseSettings: _dongpaV2Settings(dates[100]),
+        breakoutBaseConfig: breakoutConfig,
+        dongpaPriceData: priceData,
+        clock: () => time,
+      );
+      final partial = await prepare(dates.last.add(const Duration(hours: 11)));
+      expect(partial.canExecute, isTrue);
+      expect(partial.prices.last.$1, dates[dates.length - 2]);
+      expect(
+        partial.coverage.issues.map((i) => i.code),
+        contains('UNFINISHED_SESSION_EXCLUDED'),
+      );
+      final stale = await prepare(shiftCivilDate(dates.last, 7));
+      expect(stale.canExecute, isFalse);
+      expect(
+        stale.coverage.issues.map((i) => i.code),
+        contains('LATEST_SESSION_NOT_COVERED'),
+      );
+    });
+  }
 
   group('BacktestLabRunner — 동파', () {
     test('SOXL 시나리오가 시리즈·통계·벤치마크를 산출한다', () async {
@@ -122,6 +324,7 @@ void main() {
       final scenario = BacktestScenario(
         strategy: BacktestStrategy.dongpa,
         startDate: dates[1],
+        endDate: dates.last,
       );
 
       final result = await runner.run(
@@ -171,14 +374,16 @@ void main() {
       );
     });
 
-    test('최신 봉보다 조금 늦은 종료일 경고는 실제 마지막 봉으로 입력을 고정한다', () async {
+    test('장중에 오늘을 종료일로 선택하면 직전 마감 종가까지로 고정한다', () async {
       final runner = _runnerWithFailingService();
       final prepared = await runner.prepare(
         scenario: BacktestScenario(
           strategy: BacktestStrategy.dongpa,
           startDate: dates[1],
-          endDate: dates.last.add(const Duration(days: 1)),
+          endDate: shiftCivilDate(dates.last, 1),
         ),
+        clock: () =>
+            shiftCivilDate(dates.last, 1).add(const Duration(hours: 11)),
         dongpaBaseConfig: dongpaConfig,
         breakoutBaseConfig: breakoutConfig,
         dongpaPriceData: priceData,
@@ -195,10 +400,12 @@ void main() {
       final noSlippage = BacktestScenario(
         strategy: BacktestStrategy.dongpa,
         startDate: dates[1],
+        endDate: dates.last,
       );
       final withSlippage = BacktestScenario(
         strategy: BacktestStrategy.dongpa,
         startDate: dates[1],
+        endDate: dates.last,
         slippageBps: 500, // 5% — 아주 크게 잡아 효과가 반드시 드러나게 한다.
       );
 
@@ -241,37 +448,54 @@ void main() {
           .where((t) => t.pnl != null)
           .length;
       expect(closedTrades, lessThan(2));
+      expect(
+        result.coverage!.issues.map((i) => i.code),
+        contains('QQQ_RSI_WARMUP'),
+      );
       expect(result.monteCarlo, isNull);
     });
 
-    test('종료일 강제청산 대기 포지션을 완료 거래로 오인하지 않는다', () async {
+    test('기한일 장중에는 MOC를 확정하지 않고, 종가가 확정된 뒤에만 반영한다', () async {
       final runner = _runnerWithFailingService();
-      final result = await runner.run(
-        scenario: BacktestScenario(
-          strategy: BacktestStrategy.dongpa,
-          startDate: dates[1],
-          endDate: dates[2],
-        ),
-        dongpaBaseConfig: dongpaConfig.copyWith(
-          seedSplit: 1,
-          safeBuyRate: 0.5,
-          aggressiveBuyRate: 0.5,
-          safeSellRate: 10,
-          aggressiveSellRate: 10,
-          safeHoldDays: 1,
-          aggressiveHoldDays: 1,
-        ),
-        breakoutBaseConfig: breakoutConfig,
-        dongpaPriceData: priceData,
-      );
+      final input = _buildDongpaPriceData(dates.take(4).toList());
+      Future<BacktestRunResult> at(int hour) async {
+        final prepared = await runner.prepare(
+          scenario: BacktestScenario(
+            strategy: BacktestStrategy.dongpa,
+            startDate: dates[1],
+            endDate: dates[3],
+          ),
+          dongpaBaseConfig: dongpaConfig.copyWith(
+            seedSplit: 1,
+            commissionRate: 0, // 만기 시각과 별개인 자금 부족은 위에서 검사한다.
+            safeBuyRate: 0.5,
+            aggressiveBuyRate: 0.5,
+            safeSellRate: 10,
+            aggressiveSellRate: 10,
+            safeHoldDays: 2,
+            aggressiveHoldDays: 2,
+          ),
+          breakoutBaseConfig: breakoutConfig,
+          dongpaPriceData: input,
+          clock: () => dates[3].add(Duration(hours: hour)),
+        );
+        return runner.execute(prepared);
+      }
 
-      expect(result.pendingForcedExitCount, 1);
-      expect(result.stats.tradeCount, 0);
+      final pending = await at(15);
+      expect(pending.series.equity.last.date, dates[2]);
+      expect(pending.series.trades.single.scheduledExitDate, dates[3]);
+      expect(pending.series.trades.single.exitDate, isNull);
+      expect(pending.stats.tradeCount, 0);
+      final closed = await at(16);
+      expect(closed.series.trades.single.exitDate, dates[3]);
+      expect(closed.stats.tradeCount, 1);
+      expect(closed.pendingForcedExitCount, 0);
     });
   });
 
   group('BacktestLabRunner — 데이터 부족', () {
-    test('엄격 지표 입력 검증은 돌파에만 적용되고 동파 V1은 호환 결과를 유지한다', () async {
+    test('동파 V1과 돌파 모두 빠진 워밍업 일봉을 차단한다', () async {
       final runner = _runnerWithFailingService();
       final prices = <(String, double)>[
         for (var i = 0; i < priceData.prices.length; i++)
@@ -291,7 +515,7 @@ void main() {
         dongpaBaseConfig: dongpaConfig,
         breakoutBaseConfig: breakoutConfig,
         dongpaPriceData: missingWarmupData,
-        clock: () => dates.last.add(const Duration(days: 1)),
+        clock: () => shiftCivilDate(dates.last, 1),
       );
       final breakoutPrepared = await runner.prepare(
         scenario: BacktestScenario(
@@ -302,16 +526,47 @@ void main() {
         dongpaBaseConfig: dongpaConfig,
         breakoutBaseConfig: breakoutConfig,
         dongpaPriceData: missingWarmupData,
-        clock: () => dates.last.add(const Duration(days: 1)),
+        clock: () => shiftCivilDate(dates.last, 1),
       );
 
-      expect(dongpaPrepared.canExecute, isTrue);
+      expect(dongpaPrepared.canExecute, isFalse);
+      expect(
+        dongpaPrepared.coverage.issues.map((i) => i.code),
+        contains('MISSING_ENGINE_INPUT_DAYS'),
+      );
       expect(breakoutPrepared.canExecute, isFalse);
       expect(
         breakoutPrepared.coverage.issues.map((issue) => issue.code),
         contains('MISSING_ENGINE_INPUT_DAYS'),
       );
     });
+
+    for (final strategy in [
+      BacktestStrategy.dongpa,
+      BacktestStrategy.dongpaV2,
+    ]) {
+      test('${strategy.name}의 가격은 완전해도 QQQ가 누락되면 차단한다', () async {
+        final broken = priceData.copyWith(
+          rsiPrices: [...priceData.rsiPrices]..removeAt(160),
+        );
+        final prepared = await _runnerWithFailingService().prepare(
+          scenario: BacktestScenario(
+            strategy: strategy,
+            startDate: dates[120],
+            endDate: dates[180],
+          ),
+          dongpaBaseConfig: dongpaConfig,
+          breakoutBaseConfig: breakoutConfig,
+          dongpaV2BaseSettings: _dongpaV2Settings(dates[100]),
+          dongpaPriceData: broken,
+        );
+        expect(prepared.canExecute, isFalse);
+        expect(
+          prepared.coverage.issues.map((i) => i.code),
+          contains('QQQ_SIGNAL_INCOMPLETE'),
+        );
+      });
+    }
 
     test('V2 비지원 심볼은 네트워크 조회 전에 명확히 거부한다', () async {
       final runner = _runnerWithFailingService();
@@ -322,6 +577,7 @@ void main() {
             strategy: BacktestStrategy.dongpaV2,
             symbol: 'QQQ',
             startDate: dates[120],
+            endDate: dates.last,
           ),
           dongpaBaseConfig: dongpaConfig,
           dongpaV2BaseSettings: _dongpaV2Settings(dates[100]),
@@ -345,6 +601,7 @@ void main() {
           scenario: BacktestScenario(
             strategy: BacktestStrategy.dongpa,
             startDate: dates[1],
+            endDate: dates.last,
             extraCostPerSideBps: -1,
           ),
           dongpaBaseConfig: dongpaConfig,
@@ -391,6 +648,12 @@ void main() {
               'chart': {
                 'result': [
                   {
+                    'meta': {
+                      'symbol': 'NODATA',
+                      'currency': 'USD',
+                      'exchangeTimezoneName': 'America/New_York',
+                      'dataGranularity': '1d',
+                    },
                     'timestamp': <int>[],
                     'indicators': {
                       'quote': [
@@ -415,6 +678,7 @@ void main() {
         strategy: BacktestStrategy.dongpa,
         symbol: 'NODATA',
         startDate: dates[1],
+        endDate: dates.last,
       );
 
       expect(
@@ -479,6 +743,7 @@ void main() {
         scenario: BacktestScenario(
           strategy: BacktestStrategy.dongpaV2,
           startDate: start,
+          endDate: dates.last,
         ),
         dongpaBaseConfig: dongpaConfig,
         dongpaV2BaseSettings: settings,
@@ -490,9 +755,17 @@ void main() {
       expect(result.series.equity.last.date, dates.last);
       expect(result.cumulativeWithdrawals, greaterThanOrEqualTo(100));
       expect(result.totalWealthStats, isNotNull);
+      final raw = result.series.equity;
+      final rawReturn = raw.last.equity / raw.first.equity - 1;
+      expect(result.totalWealthStats!.totalReturnRate, greaterThan(rawReturn));
+      expect(result.stats.totalReturnRate, greaterThan(rawReturn));
       expect(
-        result.totalWealthStats!.totalReturnRate,
-        greaterThan(result.stats.totalReturnRate),
+        result.performanceSeries.equity.last.equity / raw.first.equity - 1,
+        closeTo(result.stats.totalReturnRate, 1e-10),
+      );
+      expect(
+        result.permutation!.observedSharpe,
+        closeTo(result.stats.sharpe, 1e-8),
       );
       expect(result.scenario.strategy, BacktestStrategy.dongpaV2);
     });
@@ -504,6 +777,7 @@ void main() {
         scenario: BacktestScenario(
           strategy: BacktestStrategy.dongpaV2,
           startDate: dates[120],
+          endDate: dates.last,
           extraCostPerSideBps: 7,
         ),
         dongpaBaseConfig: dongpaConfig,
@@ -531,6 +805,7 @@ void main() {
         scenario: BacktestScenario(
           strategy: BacktestStrategy.dongpaV2,
           startDate: dates[50],
+          endDate: dates.last,
         ),
         dongpaBaseConfig: dongpaConfig,
         dongpaV2BaseSettings: _dongpaV2Settings(inception),
@@ -600,6 +875,7 @@ void main() {
       final scenario = BacktestScenario(
         strategy: BacktestStrategy.dongpa,
         startDate: dates[1],
+        endDate: dates.last,
       );
 
       final result = await runner.run(
@@ -733,6 +1009,7 @@ void main() {
         strategy: BacktestStrategy.dongpa,
         symbol: 'AAPL',
         startDate: dates[1],
+        endDate: dates.last,
       );
 
       final result = await runner.run(
@@ -767,6 +1044,12 @@ void main() {
               'chart': {
                 'result': [
                   {
+                    'meta': {
+                      'symbol': 'MSFT',
+                      'currency': 'USD',
+                      'exchangeTimezoneName': 'America/New_York',
+                      'dataGranularity': '1d',
+                    },
                     'timestamp': timestamps,
                     'indicators': {
                       'quote': [
@@ -791,6 +1074,7 @@ void main() {
         strategy: BacktestStrategy.dongpa,
         symbol: 'MSFT',
         startDate: dates[1],
+        endDate: dates.last,
       );
 
       final result = await runner.run(

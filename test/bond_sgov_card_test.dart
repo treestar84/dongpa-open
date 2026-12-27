@@ -275,6 +275,7 @@ Future<void> _pumpBondSgovOperations(
       overrides: [
         ...extraOverrides,
         dongpaNowProvider.overrideWithValue(_fixedNow),
+        orderClockProvider.overrideWithValue(() => _fixedNow),
         bondSgovStoreProvider.overrideWithValue(store ?? _FakeBondSgovStore()),
         bondSgovConfigProvider.overrideWith(
           (ref) async => BondSgovConfig.defaultConfig,

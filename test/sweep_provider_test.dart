@@ -4,6 +4,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:trade_bot/core/trading_date.dart';
 import 'package:trade_bot/data/backtest/backtest_data_preflight.dart';
 import 'package:trade_bot/data/backtest/us_equity_calendar.dart';
 import 'package:trade_bot/domain/backtest/sweep_models.dart';
@@ -21,7 +22,7 @@ List<DateTime> _tradingDates(DateTime start, int count) {
     if (UsEquityBacktestCalendar.isTradingDay(d)) {
       dates.add(d);
     }
-    d = d.add(const Duration(days: 1));
+    d = shiftCivilDate(d, 1);
   }
   return dates;
 }

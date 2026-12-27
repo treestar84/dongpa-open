@@ -7,6 +7,11 @@ import 'package:timezone/timezone.dart' as tz;
 import 'package:trade_bot/core/date_format.dart';
 import 'package:trade_bot/core/time.dart';
 import 'package:trade_bot/data/dongpa/dongpa_state_builder.dart';
+import 'package:trade_bot/data/account/account_reconciliation.dart';
+import 'package:trade_bot/data/dongpa/dongpa_operating_store.dart';
+import 'package:trade_bot/domain/dongpa/dongpa_operating_state.dart';
+import 'package:trade_bot/providers/dongpa_operating_provider.dart';
+import 'package:trade_bot/domain/strategy/strategy_allocation.dart';
 import 'package:trade_bot/domain/account/account_models.dart';
 import 'package:trade_bot/domain/bigloop/order_coordinator.dart';
 import 'package:trade_bot/domain/broker/broker_types.dart';
@@ -14,6 +19,7 @@ import 'package:trade_bot/domain/dongpa/dongpa_config.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
 import 'package:trade_bot/domain/nyse/nyse_calendar_store.dart';
 import 'package:trade_bot/domain/orders/order_account_scope.dart';
+import 'package:trade_bot/domain/orders/order_lifecycle.dart';
 import 'package:trade_bot/providers/account_reconciliation_provider.dart';
 import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:trade_bot/providers/dongpa_provider.dart';
@@ -31,6 +37,7 @@ final sampleTimeProvider = StateProvider<DateTime>(
 );
 final sampleAccountProvider = StateProvider<String>((_) => 'offline-example');
 final sampleBudgetProvider = StateProvider<double>((_) => 10000);
+final sampleMissingPlanProvider = StateProvider<bool>((_) => false);
 
 final sampleConfig = DongpaConfig.defaultConfig.copyWith(
   startDate: DateTime(2026, 11, 13),
@@ -51,7 +58,28 @@ final samplePlan = buildDongpaState(
   realToday: DateTime(2026, 11, 13),
 );
 
-List<Override> sampleTicketOverrides() => [
+DongpaOperatingPlanView sampleOperatingPreview({
+  int qty = 48,
+  String checkpointId = 'synthetic',
+}) => DongpaOperatingPlanView(
+  DongpaOperatingCheckpoint(id: checkpointId, payload: const {}),
+  '20261113',
+  [
+    DongpaOperatingLine(
+      id: 'buy:20261113',
+      side: 'buy',
+      method: 'LOC',
+      price: 41.20,
+      qty: qty,
+    ),
+  ],
+  40,
+);
+
+List<Override> sampleTicketOverrides({
+  bool halted = false,
+  List<TrackedOrder> orders = const [],
+}) => [
   kisConfigProvider.overrideWith((_) async => null),
   kiwoomConfigProvider.overrideWith((_) async => null),
   confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
@@ -101,18 +129,43 @@ List<Override> sampleTicketOverrides() => [
   dongpaEffectiveConfigProvider.overrideWith((_) async => sampleConfig),
   dongpaStateProvider.overrideWith((_) async => samplePlan),
   dongpaPriceDataProvider.overrideWith((_) async => _prices),
-  dongpaAccountReconciliationProvider.overrideWith((_) async => null),
+  dongpaAccountReconciliationProvider.overrideWith(
+    (_) async => const DongpaAccountReconciliation(
+      localHoldingQty: 0,
+      accountHoldingQty: 0,
+      holdingQtyDiff: 0,
+      localOrderCount: 0,
+      accountPendingOrderCount: 0,
+      matchedOrderCount: 0,
+      pendingOrderDiff: 0,
+      assetDiff: 0,
+      assetsCompared: false,
+      basisAsOf: '20261112',
+    ),
+  ),
+  dongpaOperatingPreviewProvider.overrideWith(
+    (_) async => sampleOperatingPreview(),
+  ),
   bigloopCoordinationProvider.overrideWith(
     (ref) async => coordinateOrderLines(
-      lines: dongpaLinesToCoordinator(samplePlan.orderLines),
+      lines: ref.watch(sampleMissingPlanProvider)
+          ? const []
+          : dongpaLinesToCoordinator(samplePlan.orderLines),
+      unavailableStrategies: ref.watch(sampleMissingPlanProvider)
+          ? const {dongpaSoxlStrategyId}
+          : const {},
       availableCashUsd: ref.watch(sampleBudgetProvider),
     ),
   ),
   sessionPerformanceAutoRecordProvider.overrideWith((_) async {}),
-  trackedOrdersProvider.overrideWith((_) async => []),
+  trackedOrdersProvider.overrideWith((_) async => orders),
   unknownOrderResolutionProvider.overrideWith((_) async {}),
-  strategyRunStatesProvider.overrideWith((_) async => []),
-  haltTrippedProvider.overrideWith((_) async => false),
+  strategyRunStatesProvider.overrideWith(
+    (_) async => const [
+      StrategyRunState(strategyId: 'dongpa_soxl', mode: 'operating', notes: []),
+    ],
+  ),
+  haltTrippedProvider.overrideWith((_) async => halted),
   brokerObservationProvider.overrideWith((_) async => null),
   orderCashReservationsProvider.overrideWith((_) async => {}),
   recentCancellationsProvider.overrideWith((_) async => []),

@@ -2,6 +2,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/dongpa/dongpa_mode.dart';
 import '../data/dongpa/dongpa_simulator.dart';
+import '../domain/backtest/backtest_series.dart';
+import '../domain/dongpa/dongpa_sell_logic.dart';
 import '../domain/nyse/nyse_calendar_store.dart';
 import '../domain/backtest/backtest_stats.dart';
 import '../domain/dongpa/dongpa_types.dart';
@@ -21,11 +23,9 @@ DateTime? _parseDate(String value) {
   return DateTime(y, m, d);
 }
 
-/// 현행 동파 리플레이의 `List<SimRow>`. `buildDongpaState`가 내부적으로 계산한
-/// 뒤 일별 내역으로 변환하며 버리는 시뮬 시계열을, 동일 입력(effective config +
-/// 라이브 가격 + 주간 모드)으로 순수 함수 `simulate()`를 다시 호출해 그대로
-/// 얻는다. 계산 로직(lib/data/dongpa/, lib/domain/)은 호출만 하고 수정하지
-/// 않으며, 투영(pending) 구간은 제외된 실제 리플레이 구간만 담는다.
+/// 현행 V1 설정과 마감 시세로 과거 성과를 재계산한다. 실전 주문표에
+/// 남아 있는 미체결 주문을 추정하지 않고, 검증한 마지막 종가의 만기 매도는
+/// 백테스트 랩과 동일하게 가상 청산한다. 투영 구간은 제외한다.
 final dongpaSimRowsProvider = FutureProvider.autoDispose<List<SimRow>>((
   ref,
 ) async {
@@ -42,20 +42,20 @@ final dongpaSimRowsProvider = FutureProvider.autoDispose<List<SimRow>>((
         ..sort((a, b) => a.$1.compareTo(b.$1));
   if (prices.isEmpty) return const [];
 
-  final weekModes = computeWeekModes(
-    priceData.prices,
-    priceData.rsiPrices,
-    config.startDate,
-    weeklyRsiValues: priceData.weeklyRsiValues,
-  );
-
   final lastPriceDate = prices.last.$1;
   final simCutoff = priceData.simCutoff == null
       ? null
       : _parseDate(priceData.simCutoff!);
   final simToday = simCutoff ?? lastPriceDate;
+  final weekModes = computeWeekModes(
+    priceData.prices,
+    priceData.rsiPrices,
+    config.startDate,
+    weeklyRsiValues: priceData.weeklyRsiValues,
+    through: simToday,
+  );
 
-  return simulate(
+  return simulateFundedHistory(
     config,
     prices,
     weekModes,
@@ -64,13 +64,20 @@ final dongpaSimRowsProvider = FutureProvider.autoDispose<List<SimRow>>((
   );
 });
 
-/// 리플레이 SimRow 시계열에 `computeBacktestStats`를 적용한 요약 통계. 거래가
-/// 0건이면 [BacktestStats.tradeCount]가 0이므로 카드가 스스로 접힌다.
+/// 청산 거래가 없어도 자금 부족으로 제외한 매수는 요약에 남긴다.
 final dongpaBacktestStatsProvider = FutureProvider.autoDispose<BacktestStats>((
   ref,
 ) async {
   final rows = await ref.watch(dongpaSimRowsProvider.future);
-  return computeBacktestStats(rows);
+  if (rows.isEmpty) return computeBacktestStats(rows);
+  // Include first-day fees and P&L, just like the lab. This replay runs
+  // without capital adjustments, so the first row carries the starting seed.
+  final series = prependInitialEquityPoint(
+    seriesFromSimRows(rows),
+    date: prevTradingDay(rows.first.date, NyseCalendarStore.holidays),
+    initialCapital: rows.first.capital,
+  );
+  return computeStatsFromSeries(series, totalBars: rows.length);
 });
 
 /// 일별 성과 스냅샷 전체(날짜 오름차순). 성과 통계 모달의 최근 추이에 쓴다.

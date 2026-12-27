@@ -2,6 +2,7 @@
 // provider가 throw해도 나머지는 계산되는지, 계좌 스냅샷 없음/손상 시 null
 // cash가 전달되는지, 게이팅 헬퍼가 fail-open으로 동작하는지를 검증한다.
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:trade_bot/core/error.dart';
 import 'package:trade_bot/providers/dongpa_tqqq_provider.dart';
 import 'package:trade_bot/providers/bondief_provider.dart';
@@ -101,9 +102,12 @@ AccountSnapshot _snapshot(
   double cashUsd, {
   List<String> errors = const [],
   bool cashVerified = true,
+  Duration age = Duration.zero,
+  Set<AccountQueryPart>? parts,
 }) => AccountSnapshot(
   environment: 'mock',
-  fetchedAt: DateTime(2026, 7, 24),
+  fetchedAt: DateTime(2026, 7, 24).subtract(age),
+  verifiedParts: parts,
   balance: AccountBalance(
     cashUsd: cashUsd,
     cashUsdVerified: cashVerified,
@@ -117,10 +121,46 @@ AccountSnapshot _snapshot(
 );
 
 void main() {
+  test('실전 매수는 조정 전 원본이 한 건이고 조건이 같을 때만 검토한다', () {
+    DongpaOrderLine buy({
+      double price = 20,
+      int qty = 5,
+      String type = 'BUY_LOC',
+    }) => DongpaOrderLine(
+      orderType: type,
+      price: price,
+      qty: qty,
+      sourceDate: '2026-07-20',
+    );
+    final input = dongpaLinesToCoordinator([buy()]).single;
+    final result = coordinateOrderLines(lines: [input], availableCashUsd: 70);
+    expect(result.cashAdjustments.single.adjustedQty, 3);
+    expect(liveBuyCoordinationIssue(result, buy()), isNull);
+    for (final changed in [
+      buy(price: 20.01),
+      buy(qty: 3),
+      buy(type: 'BUY_MOC'),
+    ]) {
+      expect(liveBuyCoordinationIssue(result, changed), isNotNull);
+    }
+    for (final inputs in [
+      <CoordinatorLine>[],
+      [input, input],
+    ]) {
+      final missing = coordinateOrderLines(
+        lines: inputs,
+        availableCashUsd: 300,
+      );
+      expect(liveBuyCoordinationIssue(missing, buy()), isNotNull);
+      expect(liveBuyCoordinationIssue(missing, buy(type: 'SELL_LOC')), isNull);
+    }
+  });
+
   group('bigloopCoordinationProvider — 어댑터', () {
     test('세 loop의 주문 라인을 CoordinatorLine으로 변환해 합산한다', () async {
       final container = ProviderContainer(
         overrides: [
+          orderClockProvider.overrideWithValue(() => DateTime(2026, 7, 24)),
           dongpaStateProvider.overrideWith(
             (ref) async => _dongpaStateWithOrders(const [
               DongpaOrderLine(
@@ -181,6 +221,7 @@ void main() {
     test('한 loop provider가 throw해도 나머지 loop는 계산된다', () async {
       final container = ProviderContainer(
         overrides: [
+          orderClockProvider.overrideWithValue(() => DateTime(2026, 7, 24)),
           dongpaStateProvider.overrideWith(
             (ref) async => throw StateError('dongpa 계산 실패'),
           ),
@@ -211,11 +252,18 @@ void main() {
       expect(result, isNotNull);
       expect(result!.submitLines, hasLength(1));
       expect(result.submitLines.first.strategyIds, [breakoutSoxlStrategyId]);
+      expect(result.unavailableStrategies, contains(dongpaSoxlStrategyId));
+      expect(
+        result.unavailableStrategies,
+        isNot(contains(breakoutSoxlStrategyId)),
+      );
+      expect(result.inputs.single.strategyId, breakoutSoxlStrategyId);
     });
 
     test('계좌 스냅샷이 null이면 예수금 경합 판정을 보류한다(null cash)', () async {
       final container = ProviderContainer(
         overrides: [
+          orderClockProvider.overrideWithValue(() => DateTime(2026, 7, 24)),
           dongpaStateProvider.overrideWith(
             (ref) async => _dongpaStateWithOrders(const [
               DongpaOrderLine(
@@ -252,6 +300,7 @@ void main() {
     test('계좌 스냅샷에 errors가 있으면(손상) null cash로 처리한다', () async {
       final container = ProviderContainer(
         overrides: [
+          orderClockProvider.overrideWithValue(() => DateTime(2026, 7, 24)),
           dongpaStateProvider.overrideWith(
             (ref) async => _dongpaStateWithOrders(const [
               DongpaOrderLine(
@@ -290,6 +339,7 @@ void main() {
     ) async {
       final container = ProviderContainer(
         overrides: [
+          orderClockProvider.overrideWithValue(() => DateTime(2026, 7, 24)),
           dongpaStateProvider.overrideWith(
             (ref) async => _dongpaStateWithOrders(const [
               DongpaOrderLine(
@@ -354,6 +404,21 @@ void main() {
         ); // candidates only, no change to financial rules
       }
     });
+    test('만료·미래 시각과 일부만 조회한 결과에는 축소 수량을 제시하지 않는다', () async {
+      for (final age in [
+        const Duration(minutes: 2),
+        const Duration(seconds: -1),
+      ]) {
+        final result = await check(() async => _snapshot(10, age: age));
+        expect(result.cashDeferralReason, CashDeferralReason.snapshotExpired);
+        expect(result.cashAdjustments, isEmpty);
+      }
+      final partial = await check(
+        () async => _snapshot(10, parts: {AccountQueryPart.balance}),
+      );
+      expect(partial.cashDeferralReason, CashDeferralReason.snapshotIncomplete);
+    });
+
     test('정상 0달러는 손상/미확인이 아니라 예수금 부족으로 판정한다', () async {
       final result = await check(() async => _snapshot(0));
       expect(result.cashJudgmentDeferred, isFalse);
@@ -385,12 +450,82 @@ void main() {
   group('evaluateCoordinationGate — 게이팅 fail-open', () {
     test('coordination이 null이면 항상 허용한다(fail-open)', () {
       final gate = evaluateCoordinationGate(
+        isBuy: true,
+        requestedQty: 10,
         coordination: null,
         strategyId: dongpaSoxlStrategyId,
         sourceRef: '2026-07-20',
       );
       expect(gate.blocked, isFalse);
       expect(gate.adjustedQty, isNull);
+    });
+
+    test('같은 날 매도 수량을 건드리지 않고 병합된 전략과 날짜를 쌍으로 대조한다', () {
+      final result = coordinateOrderLines(
+        lines: [
+          for (final id in ['A', 'B'])
+            CoordinatorLine(
+              strategyId: id,
+              symbol: 'SOXL',
+              side: CoordinatorSide.buy,
+              price: 20,
+              qty: 10,
+              method: 'LOC',
+              sourceRef: 'day-$id',
+            ),
+          const CoordinatorLine(
+            strategyId: 'A',
+            symbol: 'SOXL',
+            side: CoordinatorSide.sell,
+            price: 22,
+            qty: 10,
+            method: 'LOC',
+            sourceRef: 'day-A',
+          ),
+        ],
+        availableCashUsd: 20,
+      );
+      CoordinationGate gate(String day, {bool isBuy = true}) =>
+          evaluateCoordinationGate(
+            coordination: result,
+            strategyId: 'A',
+            sourceRef: day,
+            isBuy: isBuy,
+            requestedQty: 10,
+          );
+      expect(gate('day-A').blocked, isTrue);
+      expect(gate('day-A', isBuy: false).blocked, isFalse);
+      expect(gate('day-B').blocked, isFalse);
+    });
+
+    test('조정 수량은 정확히 일치하는 매수만 축소한다', () {
+      const line = CoordinatorLine(
+        strategyId: 'A',
+        symbol: 'SOXL',
+        side: CoordinatorSide.buy,
+        price: 20,
+        qty: 10,
+        method: 'LOC',
+        sourceRef: 'day-A',
+      );
+      CoordinationGate gate({
+        bool isBuy = true,
+        int qty = 10,
+        bool duplicate = false,
+      }) => evaluateCoordinationGate(
+        coordination: coordinateOrderLines(
+          lines: [line, if (duplicate) line],
+          availableCashUsd: 80,
+        ),
+        strategyId: 'A',
+        sourceRef: 'day-A',
+        isBuy: isBuy,
+        requestedQty: qty,
+      );
+      expect(gate().adjustedQty, 4);
+      expect(gate(isBuy: false).adjustedQty, isNull);
+      expect(gate(qty: 2).blocked, isTrue);
+      expect(gate(duplicate: true).blocked, isTrue);
     });
 
     test('억제 대상으로 식별되면 차단하고 사유를 반환한다', () {
@@ -416,6 +551,8 @@ void main() {
       );
 
       final gate = evaluateCoordinationGate(
+        isBuy: true,
+        requestedQty: 10,
         coordination: result,
         strategyId: dongpaSoxlStrategyId,
         sourceRef: '2026-07-20',
@@ -441,6 +578,8 @@ void main() {
       );
 
       final gate = evaluateCoordinationGate(
+        isBuy: true,
+        requestedQty: 10,
         coordination: result,
         strategyId: dongpaSoxlStrategyId,
         sourceRef: '2026-07-20',
@@ -466,6 +605,8 @@ void main() {
       );
 
       final gate = evaluateCoordinationGate(
+        isBuy: true,
+        requestedQty: 10,
         coordination: result,
         strategyId: dongpaSoxlStrategyId,
         sourceRef: '2026-07-20',
@@ -496,6 +637,8 @@ void main() {
       );
 
       final gate = evaluateCoordinationGate(
+        isBuy: true,
+        requestedQty: 10,
         coordination: result,
         strategyId: dongpaSoxlStrategyId,
         sourceRef: '2026-07-20',

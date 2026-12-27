@@ -215,6 +215,7 @@ Future<void> _pumpDongpaTqqqOperations(
     ProviderScope(
       overrides: [
         dongpaNowProvider.overrideWithValue(_fixedNow),
+        orderClockProvider.overrideWithValue(() => _fixedNow),
         dongpaTqqqConfigProvider.overrideWith(
           (ref) async => DongpaConfig.defaultConfig,
         ),

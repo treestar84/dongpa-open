@@ -2,6 +2,7 @@
 // 어댑터로 변환해 `backtest_stats.dart`의 `computeStatsFromSeries`가 전략에
 // 무관하게 소비할 수 있게 한다 — 시뮬레이터(lib/data/dongpa/,
 // lib/data/breakout/)는 호출만 하고 절대 수정하지 않는다.
+import '../../core/trading_date.dart';
 import '../breakout/breakout_types.dart';
 import '../dongpa/dongpa_config.dart' show DongpaMode;
 import '../dongpa/dongpa_types.dart';
@@ -74,6 +75,7 @@ class BacktestSeries {
     required this.trades,
     required this.barsInPosition,
     this.cashFlows = const [],
+    this.cashBlockedBuys = 0,
   });
 
   /// 날짜 오름차순.
@@ -85,8 +87,62 @@ class BacktestSeries {
   /// 보유수량>0 이었던 bar 수(노출시간 계산용).
   final int barsInPosition;
 
+  /// Candidates skipped for insufficient cash or per-entry budget.
+  final int cashBlockedBuys;
+
   /// 외부 입금과 출금. 투자 성과와 계좌 잔액을 분리해 계산하는 데 사용한다.
   final List<BacktestCashFlow> cashFlows;
+
+  /// Skip an undefined return on zero capital consistently in all diagnostics.
+  List<double> get dailyReturns => [
+    for (var i = 1; i < equity.length; i++)
+      if (equity[i - 1].equity > 0)
+        (equity[i].equity - equity[i - 1].equity) / equity[i - 1].equity,
+  ];
+}
+
+/// The deepest loss need not be the longest stretch below a high.
+typedef DrawdownSummary = ({
+  double depth,
+  int longestUnderwater,
+  int stillUnderwater,
+  DateTime? peak,
+  DateTime? trough,
+  DateTime? recovered,
+});
+
+DrawdownSummary summarizeDrawdown(List<EquityPoint> points) {
+  var depth = 0.0;
+  var longest = 0;
+  var current = 0;
+  EquityPoint? high;
+  DateTime? peak, trough, recovered;
+  for (final point in points) {
+    if (high == null || point.equity >= high.equity) {
+      if (trough != null) recovered ??= point.date;
+      high = point;
+      current = 0;
+      continue;
+    }
+    current++;
+    if (current > longest) longest = current;
+    if (high.equity <= 0) continue;
+    final loss = (high.equity - point.equity) / high.equity;
+    if (loss > depth) {
+      depth = loss;
+      peak = high.date;
+      trough = point.date;
+      recovered = null;
+    }
+  }
+  return (
+    depth: depth,
+    longestUnderwater: longest,
+    stillUnderwater: current,
+    peak: peak,
+    trough: trough,
+    recovered: recovered,
+  );
 }
 
 /// 첫 실제 전략 봉 직전의 초기자본 기준점을 추가한다.
@@ -110,7 +166,63 @@ BacktestSeries prependInitialEquityPoint(
     ],
     trades: series.trades,
     barsInPosition: series.barsInPosition,
+    cashBlockedBuys: series.cashBlockedBuys,
     cashFlows: series.cashFlows,
+  );
+}
+
+/// Chain daily returns on the initial-capital scale, leaving the raw account
+/// intact. V2 adds capital before orders and deducts withdrawals after trading.
+/// The first point must be the pre-session baseline added by the runner.
+BacktestSeries timeWeightedSeries(BacktestSeries source) {
+  if (source.cashFlows.isEmpty) return source;
+  final points = source.equity;
+  if (points.isEmpty ||
+      !points.first.equity.isFinite ||
+      points.first.equity <= 0) {
+    throw StateError('시간가중수익률에 양수인 초기자본이 필요합니다.');
+  }
+  final flows = <DateTime, ({double deposit, double withdrawal})>{};
+  for (final flow in source.cashFlows) {
+    if (!flow.contribution.isFinite ||
+        !flow.withdrawal.isFinite ||
+        flow.contribution < 0 ||
+        flow.withdrawal < 0) {
+      throw StateError('입출금 기록의 금액을 확인하세요.');
+    }
+    final prior = flows[flow.date];
+    flows[flow.date] = (
+      deposit: (prior?.deposit ?? 0) + flow.contribution,
+      withdrawal: (prior?.withdrawal ?? 0) + flow.withdrawal,
+    );
+  }
+  final indexed = [points.first];
+  for (var i = 1; i < points.length; i++) {
+    final point = points[i];
+    final previous = points[i - 1];
+    final flow = flows.remove(point.date);
+    final start = previous.equity + (flow?.deposit ?? 0);
+    final end = point.equity + (flow?.withdrawal ?? 0);
+    if (!point.date.isAfter(previous.date) ||
+        !start.isFinite ||
+        start < 0 ||
+        !end.isFinite ||
+        point.equity < 0 ||
+        (start == 0 && end != 0)) {
+      throw StateError('입출금과 거래일별 계좌 잔액을 대조할 수 없습니다.');
+    }
+    // An empty account with no movement after a full withdrawal is flat.
+    final factor = start == 0 ? 1.0 : end / start;
+    final value = indexed.last.equity * factor;
+    if (!value.isFinite) throw StateError('시간가중수익률 계산 범위를 벗어났습니다.');
+    indexed.add(EquityPoint(date: point.date, equity: value));
+  }
+  if (flows.isNotEmpty) throw StateError('거래일에 대응하지 않는 입출금 기록이 있습니다.');
+  return BacktestSeries(
+    equity: indexed,
+    trades: source.trades,
+    barsInPosition: source.barsInPosition,
+    cashBlockedBuys: source.cashBlockedBuys,
   );
 }
 
@@ -141,6 +253,7 @@ BacktestSeries wealthAdjustedSeries(BacktestSeries series) {
     equity: equity,
     trades: series.trades,
     barsInPosition: series.barsInPosition,
+    cashBlockedBuys: series.cashBlockedBuys,
     cashFlows: series.cashFlows,
   );
 }
@@ -163,7 +276,9 @@ BacktestSeries seriesFromSimRows(List<SimRow> rows) {
     if (buyFillPrice == null && r.realizedPnl == null) continue;
     final entryDate = r.date;
     final exitDate = r.sellDate;
-    final holdingDays = exitDate?.difference(entryDate).inDays;
+    final holdingDays = exitDate == null
+        ? null
+        : calendarDayDifference(exitDate, entryDate);
     trades.add(
       TradeRecord(
         entryDate: entryDate,
@@ -185,6 +300,7 @@ BacktestSeries seriesFromSimRows(List<SimRow> rows) {
     equity: equity,
     trades: trades,
     barsInPosition: barsInPosition,
+    cashBlockedBuys: rows.where((r) => r.cashBlocked).length,
   );
 }
 
@@ -203,7 +319,9 @@ BacktestSeries seriesFromDongpaV2State(DongpaV2State state) {
         exitDate: position.sellDate,
         exitPrice: position.sellFillPrice?.toDouble(),
         pnl: position.realizedPnl?.toDouble(),
-        holdingDays: position.sellDate?.difference(position.buyDate).inDays,
+        holdingDays: position.sellDate == null
+            ? null
+            : calendarDayDifference(position.sellDate!, position.buyDate),
         scheduledExitDate: position.stopLossDate,
         tag: position.mode == DongpaV2Mode.safe ? 'SF' : 'AG',
       ),
@@ -222,6 +340,9 @@ BacktestSeries seriesFromDongpaV2State(DongpaV2State state) {
     equity: equity,
     trades: trades,
     barsInPosition: state.rows.where((row) => row.holdingQty > 0).length,
+    cashBlockedBuys: state.rows
+        .where((r) => r.buyStatus == DongpaV2BuyStatus.insufficientCash)
+        .length,
     cashFlows: cashFlows,
   );
 }
@@ -266,7 +387,7 @@ BacktestSeries seriesFromBreakoutRows(List<BreakoutSimRow> rows) {
           exitDate: r.date,
           exitPrice: fillPrice,
           pnl: r.realizedPnl,
-          holdingDays: r.date.difference(entryDate).inDays,
+          holdingDays: calendarDayDifference(r.date, entryDate),
           tag: 'breakout',
         ),
       );

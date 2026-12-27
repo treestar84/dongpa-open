@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/colors.dart';
+import '../widgets/korean_text.dart';
 import 'operating_guide_steps.dart';
 
 class EasyStartGuide extends StatelessWidget {
@@ -47,7 +48,10 @@ class EasyStartGuide extends StatelessWidget {
           Semantics(
             header: true,
             liveRegion: true,
-            child: Text(page.title, style: theme.textTheme.headlineMedium),
+            child: KoreanText(
+              page.title,
+              style: theme.textTheme.headlineMedium,
+            ),
           ),
           const SizedBox(height: 12),
           Text(
@@ -69,7 +73,10 @@ class EasyStartGuide extends StatelessWidget {
                         ? Icons.today_outlined
                         : Icons.account_balance_wallet_outlined,
                   ),
-                  title: Text(path, semanticsLabel: '$path 열기'),
+                  title: Text(
+                    preventKoreanOrphanWrap(path),
+                    semanticsLabel: '$path 열기',
+                  ),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: onOpen,
                 ),

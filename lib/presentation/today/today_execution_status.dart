@@ -80,7 +80,7 @@ class _TodayExecutionStatusState extends ConsumerState<TodayExecutionStatus> {
     final snap = snapshot.asData?.value;
     final complete =
         snap != null &&
-        snap.errors.isEmpty &&
+        isCompleteAccountSnapshot(snap) &&
         !snapshot.isLoading &&
         !snapshot.hasError;
     final observation = !complete && account?.environment == 'real'
@@ -91,11 +91,8 @@ class _TodayExecutionStatusState extends ConsumerState<TodayExecutionStatus> {
         : null;
     final at = complete ? snap.fetchedAt : lastObservation?.observedAt;
     final now = ref.watch(orderClockProvider)();
-    bool isStale(DateTime? stamp) {
-      if (stamp == null) return false;
-      final age = now.difference(stamp);
-      return age.isNegative || age >= accountPlanningMaxAge;
-    }
+    bool isStale(DateTime? stamp) =>
+        stamp != null && !ref.watch(accountEvidenceFreshProvider(stamp));
 
     final stale = isStale(at);
     final accountState = snapshot.isLoading
@@ -122,7 +119,7 @@ class _TodayExecutionStatusState extends ConsumerState<TodayExecutionStatus> {
         ? 'HALT · 신규 주문 차단'
         : session.running
         ? '동파 자동 주문 가동 중'
-        : '동파 자동 주문 정지';
+        : '동파 자동 주문 꺼짐';
     final pendingKnown =
         !snapshot.isLoading &&
         !snapshot.hasError &&

@@ -3,6 +3,10 @@
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:timezone/data/latest.dart' as tzdata;
+import 'package:timezone/timezone.dart' as tz;
+import 'package:trade_bot/domain/backtest/backtest_series.dart';
+import 'package:trade_bot/domain/backtest/backtest_stat_reliability.dart';
 import 'package:trade_bot/domain/backtest/backtest_stats.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_config.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
@@ -36,11 +40,78 @@ List<SimRow> _equitySeries(List<double> equity, {DateTime? start}) {
   final base = start ?? DateTime(2024, 1, 1);
   return [
     for (var i = 0; i < equity.length; i++)
-      _row(date: base.add(Duration(days: i)), totalAssets: equity[i]),
+      _row(
+        date: base.add(Duration(days: i)),
+        totalAssets: equity[i],
+      ),
   ];
 }
 
 void main() {
+  test('본전을 손실로 세지 않고 거래당 기대값과 변동 없는 표본을 처리한다', () {
+    BacktestStats stats(List<double> pnl) => computeBacktestStats([
+      for (final (i, amount) in pnl.indexed)
+        _row(
+          date: DateTime(2026, 4, 1 + i),
+          totalAssets: 200,
+          realizedPnl: amount,
+        ),
+    ]);
+    final mixed = stats([10, -4, 0]);
+    expect(mixed.expectancy, 2);
+    expect(mixed.winRate, closeTo(1 / 3, 1e-12));
+    expect(mixed.kellyFraction, closeTo(.3, 1e-12));
+    final constant = stats(List.filled(30, 5));
+    expect(constant.meanProfitPValue, isNull);
+    expect(backtestStatReliability(constant).sqnRankingEligible, isFalse);
+  });
+
+  test('동일 고점은 최근 날짜로 잡고 최장 미회복 구간과 최대 낙폭의 회복일을 구분한다', () {
+    DateTime day(int d) => DateTime(2026, 3, d);
+    DrawdownSummary result(List<double> values) => summarizeDrawdown([
+      for (final (i, v) in values.indexed)
+        EquityPoint(date: day(i + 1), equity: v),
+    ]);
+    final d = result([100, 100, 70, 100, 99, 98, 99]);
+    expect(d.depth, closeTo(.30, 1e-10));
+    expect(d.peak, day(2));
+    expect(d.trough, day(3));
+    expect(d.recovered, day(4));
+    expect(d.longestUnderwater, 3);
+    expect(d.stillUnderwater, 3);
+    final deeper = result([100, 70, 100, 130, 65]);
+    expect(deeper.peak, day(4));
+    expect(deeper.trough, day(5));
+    expect(deeper.recovered, isNull);
+    expect(result([10, 11, 12]).trough, isNull);
+  });
+
+  test('서머타임 주말도 금~월은 3일이며 연승은 실현일 순으로 센다', () {
+    tzdata.initializeTimeZones();
+    final ny = tz.getLocation('America/New_York');
+    DateTime day(int d) => tz.TZDateTime(ny, 2026, 3, d);
+    TradeRecord trade(int open, int close, double pnl) => TradeRecord(
+      entryDate: day(open),
+      entryPrice: 20,
+      qty: 1,
+      exitDate: day(close),
+      pnl: pnl,
+      tag: 'test',
+    );
+    final stats = computeStatsFromSeries(
+      BacktestSeries(
+        equity: [
+          EquityPoint(date: day(6), equity: 100),
+          EquityPoint(date: day(9), equity: 103),
+        ],
+        trades: [trade(6, 9, 1), trade(6, 6, -1), trade(9, 9, 3)],
+        barsInPosition: 1,
+      ),
+    );
+    expect(stats.spanDays, 3);
+    expect(stats.maxConsecutiveWins, 2);
+  });
+
   group('computeBacktestStats', () {
     test('트레이드/행 0건은 안전한 기본값을 반환한다(NaN/예외 없음)', () {
       final stats = computeBacktestStats(const []);
@@ -60,9 +131,7 @@ void main() {
     });
 
     test('단조상승 equity는 드로다운 0, 양의 Sharpe를 낸다', () {
-      final rows = _equitySeries([
-        for (var i = 0; i < 30; i++) 100.0 + i * 2,
-      ]);
+      final rows = _equitySeries([for (var i = 0; i < 30; i++) 100.0 + i * 2]);
       final stats = computeBacktestStats(rows);
       expect(stats.maxDrawdownRate, 0);
       expect(stats.maxDrawdownDays, 0);
@@ -163,8 +232,7 @@ void main() {
         if (r < 0) sumSq += r * r;
       }
       final downsideDeviation = math.sqrt(sumSq / returns.length);
-      final expectedSortino =
-          (mean / downsideDeviation) * math.sqrt(252);
+      final expectedSortino = (mean / downsideDeviation) * math.sqrt(252);
 
       expect(stats.sortino, closeTo(expectedSortino, 1e-9));
     });

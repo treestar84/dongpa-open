@@ -31,7 +31,9 @@ final executionCostRecommendationProvider = FutureProvider.autoDispose
       // 가격 이력이 추가될 때까지 관측 수집을 명시적으로 보류한다.
       if (normalizedSymbol != 'SOXL') return null;
       final account = await ref.watch(orderAccountScopeProvider.future);
-      if (account == null) return null;
+      // Mock LOC orders can be sent as ordinary limits. They cannot serve
+      // as an observation of a live closing auction.
+      if (account == null || account.environment != 'live') return null;
       final snapshot = await ref.watch(accountSnapshotProvider.future);
       if (snapshot == null ||
           !snapshot.hasPart(AccountQueryPart.fills) ||

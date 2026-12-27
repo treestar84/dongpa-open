@@ -11,6 +11,7 @@ import '../domain/broker/broker_types.dart';
 import '../domain/dongpa/dongpa_capital_adjustment.dart';
 import '../domain/dongpa/dongpa_config.dart';
 import '../domain/dongpa/dongpa_types.dart';
+import '../domain/dongpa/dongpa_sell_logic.dart' show prevTradingDay;
 import 'bigloop_provider.dart';
 import 'broker_provider.dart';
 import 'dongpa_provider.dart' show dongpaNowProvider, dongpaOperatingDate;
@@ -59,7 +60,13 @@ bool _shouldRefreshPriceData(
   final lastPriceDate = cached.prices.isEmpty
       ? null
       : _parseDate(cached.prices.last.$1);
-  if (lastPriceDate == null) return true;
+  final expected = prevTradingDay(operatingToday, NyseCalendarStore.holidays);
+  if (lastPriceDate == null ||
+      lastPriceDate.isBefore(expected) ||
+      cached.rsiPrices.isEmpty ||
+      (_parseDate(cached.rsiPrices.last.$1)?.isBefore(expected) ?? true)) {
+    return true;
+  }
   if (!lastPriceDate.isBefore(operatingToday)) return false;
 
   if (cached.fetchedAt == null) return true;

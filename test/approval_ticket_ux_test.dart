@@ -99,14 +99,14 @@ void main() {
       await t.pumpWidget(card(buy, account(), () => now));
       expect(find.text(r'$168.00'), findsOneWidget);
       expect(find.textContaining('₩235,200'), findsOneWidget);
-      expect(find.textContaining(r'$832.00 잔여'), findsOneWidget);
+      expect(find.textContaining(r'이 주문 후 잔여 약 $832.00'), findsOneWidget);
       expect(find.textContaining('+5.0%'), findsOneWidget);
       now = now.add(const Duration(minutes: 2));
       await t.pump(const Duration(minutes: 2));
       await t.pump();
       expect(find.text('최근 예수금 확인 필요'), findsOneWidget);
       expect(find.text('원화 환산 불가'), findsOneWidget);
-      expect(find.textContaining(r'$832.00 잔여'), findsNothing);
+      expect(find.textContaining(r'이 주문 후 잔여 약 $832.00'), findsNothing);
     },
   );
   testWidgets(

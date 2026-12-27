@@ -17,6 +17,14 @@ extension OrderAccountDisplay on BrokerAccountRepository {
       : isMock
       ? '모의'
       : '실전';
+
+  /// The KIS mock API accepts ordinary limits (00) for LOC candidates.
+  /// Paper fills and the live exchange keep the requested method.
+  String displayedMethod(String requested) =>
+      brokerId == BrokerId.kis && isMock && !isPaperWallet && requested == 'LOC'
+      ? '지정가'
+      : requested;
+
   String get orderAccountLabel =>
       isPaperWallet ? '가상 지갑' : maskedBrokerAccount(accountNo);
 }

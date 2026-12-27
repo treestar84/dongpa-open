@@ -7,6 +7,7 @@ import 'package:timezone/timezone.dart' as tz;
 import 'package:trade_bot/core/date_format.dart';
 import 'package:trade_bot/core/error.dart';
 import 'package:trade_bot/core/time.dart';
+import 'package:trade_bot/core/trading_date.dart';
 import 'package:trade_bot/data/dongpa/dongpa_market_data.dart';
 import 'package:trade_bot/data/dongpa/dongpa_operating_store.dart';
 import 'package:trade_bot/data/orders/broker_cost_reader.dart';
@@ -195,7 +196,7 @@ void main() {
       for (
         var d = DateTime(2026, 1, 1);
         !d.isAfter(DateTime(2026, 10, 7));
-        d = d.add(const Duration(days: 1))
+        d = shiftCivilDate(d, 1)
       )
         if (d.weekday <= 5) dateDash(d),
     ];

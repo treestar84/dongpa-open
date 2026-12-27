@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trade_bot/core/error.dart';
+import 'package:trade_bot/data/broker/broker_http_error.dart';
 import 'package:trade_bot/data/kis/kis_client.dart';
 import 'package:trade_bot/data/kis/kis_error_mapper.dart';
 
@@ -207,15 +208,16 @@ void main() {
     );
 
     group('formatOrderSubmitFailure', () {
-      test('KisApiError는 클래스명 없이 메시지만 노출한다', () {
+      test('증권사 거절은 응답 원문 대신 계좌·주문 조건 확인 경로를 표시한다', () {
         final text = formatOrderSubmitFailure(
           const KisApiError('기타 처리 오류', code: 'APBK9999', rtCd: '1'),
         );
-        expect(text, '기타 처리 오류');
+        expect(text, contains('KIS에서 요청을 거절'));
+        expect(text, isNot(contains('기타 처리 오류')));
         expect(text, isNot(contains('KisApiError')));
       });
 
-      test('예수금/주문가능금액 부족 거부에는 환전 안내를 덧붙인다', () {
+      test('예수금/주문가능금액 부족 거부에는 증권사 확인 항목을 제시한다', () {
         final text = formatOrderSubmitFailure(
           const KisApiError('모의투자 주문가능금액이 부족합니다', code: 'APBK0656', rtCd: '1'),
         );
@@ -232,17 +234,40 @@ void main() {
         expect(text, contains('미체결 주문을 확인'));
       });
 
-      test('StateError는 Bad state 접두어 없이 메시지만 노출한다', () {
-        final text = formatOrderSubmitFailure(
-          StateError('주문가능조회 실패 — 최대 2주까지 가능'),
+      test('주문 오류에 담긴 증권사 응답과 예외 원문은 표시하지 않는다', () {
+        const marker = 'private-broker-detail';
+        for (final error in [
+          StateError(marker),
+          Exception(marker),
+          const KisApiError('주문가능금액이 부족합니다 $marker'),
+          const KiwoomApiError('자전 $marker'),
+          const KisOrderResultUnknownError(marker),
+          const KiwoomOrderResultUnknownError(marker),
+          const NetworkError(marker),
+          const ParseError(marker),
+          const KisAuthError(marker),
+          const KiwoomAuthError(marker),
+          const StorageError(marker),
+        ]) {
+          final text = formatOrderSubmitFailure(error);
+          expect(text, isNot(contains(marker)));
+          expect(text, contains('세요'));
+        }
+        expect(
+          formatOrderSubmitFailure(const UnconfirmedOrderError()),
+          contains('다시 보내지'),
         );
-        expect(text, '주문가능조회 실패 — 최대 2주까지 가능');
-        expect(text, isNot(contains('Bad state')));
       });
-
-      test('안내 대상이 아닌 예외는 원문 그대로 유지한다', () {
-        final text = formatOrderSubmitFailure(Exception('unknown'));
-        expect(text, 'Exception: unknown');
+      test('앱의 조치 안내와 HTTP 거절 사유는 유지한다', () {
+        const message = '실제 주문표와 계좌 설정을 확인하세요.';
+        expect(formatOrderSubmitFailure(const BusinessError(message)), message);
+        for (final status in [403, 409, 429]) {
+          final reason = brokerRejectionMessage('KIS', status);
+          final text = formatOrderSubmitFailure(
+            KisApiError('$reason private-broker-detail'),
+          );
+          expect(text, reason);
+        }
       });
     });
 

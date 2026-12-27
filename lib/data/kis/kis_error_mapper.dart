@@ -58,36 +58,41 @@ String formatKisConnectionError(Object error) {
   return error.toString();
 }
 
-/// 주문 제출 실패를 사용자에게 보여줄 문구로 정리한다. AppError는 Dart
-/// 클래스명(`KisApiError:`) 없이 메시지만 노출하고, 브로커 거부 사유 중
-/// 운영자가 직접 조치할 수 있는 유형에는 조치 안내를 덧붙인다. 원문
-/// 메시지는 항상 보존한다 — 안내는 추가만 하고 대체하지 않는다.
+/// This text can appear in the order history or in a shared screenshot.
+/// Keep actionable local checks, never echo a broker body, URL or exception.
 String formatOrderSubmitFailure(Object error) {
-  final message = switch (error) {
-    AppError(:final message) => message,
-    StateError(:final message) => message,
-    _ => error.toString(),
+  if (isOrderResultUnknown(error)) {
+    return '접수 미확인 · 다시 보내지 말고 증권사 주문·체결 기록과 대조하세요.';
+  }
+  return switch (error) {
+    BusinessError(:final message) || LiveGateError(:final message) => message,
+    KisAuthError() || KiwoomAuthError() => '증권사 인증 상태와 선택한 실전·모의 계좌를 확인하세요.',
+    KisApiError(:final message) => _orderSubmitGuidance('KIS', message),
+    KiwoomApiError(:final message) => _orderSubmitGuidance('키움', message),
+    NetworkError() => '연결을 확인하고 추가 전송 전에 증권사 주문·체결 기록과 대조하세요.',
+    StorageError() => '기기 저장 상태와 주문 기록을 확인하세요. 접수 여부를 확인하기 전에는 다시 보내지 마세요.',
+    ParseError() => '증권사 응답을 읽지 못했습니다. 추가 전송 전에 주문·체결 기록과 대조하세요.',
+    SecuritySettingsRecoveryError(:final message) => message,
+    _ => '주문 처리 상태를 확인하세요. 추가 전송 전에 증권사 주문·체결 기록과 대조하세요.',
   };
-  final guidance = _orderSubmitGuidance(message);
-  return guidance == null ? message : '$message\n$guidance';
 }
 
-String? _orderSubmitGuidance(String raw) {
+String _orderSubmitGuidance(String broker, String raw) {
+  final match = RegExp(r'요청 거절 \(HTTP (4\d{2})\)').firstMatch(raw);
+  if (match != null) {
+    return brokerRejectionMessage(broker, int.parse(match[1]!));
+  }
   bool has(List<String> keywords) => keywords.any(raw.contains);
-
   if (has(const ['예수금', '주문가능금액', '증거금', '자금이 부족', '금액이 부족', '잔고가 부족'])) {
-    return '달러 예수금 부족 가능성이 큽니다. 원화만 보유 중이면 증권사 앱에서 '
-        '환전(또는 자동환전 신청) 후 다시 승인하세요.';
+    return 'USD 예수금이나 주문가능금액이 부족할 수 있습니다. 증권사에서 주문 가능 수량, 미체결 주문과 환전 내역을 확인하세요.';
   }
   if (has(const ['자전', '동일종목', '동일 종목'])) {
-    return '같은 종목의 반대 방향 미체결 주문이 있으면 접수가 거부될 수 '
-        '있습니다. 계좌 탭에서 미체결 주문을 확인하세요.';
+    return '동일종목의 반대 주문이 있는지 계좌 탭에서 미체결 주문을 확인하세요.';
   }
   if (has(const ['주문시간', '장운영', '접수시간', '주문 가능 시간'])) {
-    return '현재 세션에서 접수 가능한 주문 유형인지 확인하고, 프리마켓/정규장/'
-        '애프터마켓 시간에 다시 승인하세요.';
+    return '증권사의 해당 주문 유형 접수 시간과 미국 거래일을 확인하세요.';
   }
-  return null;
+  return '$broker에서 요청을 거절했습니다. 증권사 앱에서 계좌 상태와 주문 조건을 확인하세요.';
 }
 
 String _networkMessage(DioException e) {

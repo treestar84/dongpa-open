@@ -5,6 +5,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:trade_bot/core/trading_date.dart';
 import 'package:trade_bot/data/dongpa/dongpa_simulator.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_config.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_execution_exception.dart';
@@ -17,7 +18,7 @@ List<DateTime> _tradingDates(DateTime start, int count) {
     if (d.weekday != DateTime.saturday && d.weekday != DateTime.sunday) {
       dates.add(d);
     }
-    d = d.add(const Duration(days: 1));
+    d = shiftCivilDate(d, 1);
   }
   return dates;
 }
@@ -244,13 +245,19 @@ void main() {
       // 현금 불변 → 매수대금+수수료가 나가지 않는다(센트 반올림 허용).
       expect(
         row.cashBalance,
-        closeTo(base.cashBalance + base.buyAmount! + base.buyCommission!, 0.011),
+        closeTo(
+          base.cashBalance + base.buyAmount! + base.buyCommission!,
+          0.011,
+        ),
       );
       // 이후 행도 원장 정합(총자산 = 평가 + 현금)이 유지된다.
       for (var i = k; i < adjusted.length; i++) {
         expect(
           adjusted[i].totalAssets,
-          closeTo(adjusted[i].evaluationAmount + adjusted[i].cashBalance, 0.011),
+          closeTo(
+            adjusted[i].evaluationAmount + adjusted[i].cashBalance,
+            0.011,
+          ),
           reason: 'row $i',
         );
       }
@@ -264,15 +271,21 @@ void main() {
     });
 
     test('전 일자 스킵이면 포지션이 전혀 생기지 않는다(시즌/보유수 정합)', () {
-      final adjusted = run(
-        exceptions: [for (final d in dates) _buySkipped(d)],
-      );
+      final adjusted = run(exceptions: [for (final d in dates) _buySkipped(d)]);
       for (var i = 0; i < adjusted.length; i++) {
         expect(adjusted[i].buyFillPrice, isNull, reason: 'row $i');
         expect(adjusted[i].holdingQty, 0, reason: 'row $i');
         expect(adjusted[i].season, 1, reason: 'row $i');
-        expect(adjusted[i].cashBalance, config.initialCapital, reason: 'row $i');
-        expect(adjusted[i].totalAssets, config.initialCapital, reason: 'row $i');
+        expect(
+          adjusted[i].cashBalance,
+          config.initialCapital,
+          reason: 'row $i',
+        );
+        expect(
+          adjusted[i].totalAssets,
+          config.initialCapital,
+          reason: 'row $i',
+        );
       }
     });
   });

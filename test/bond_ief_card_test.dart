@@ -271,6 +271,7 @@ Future<void> _pumpBondIefOperations(
       overrides: [
         ...extraOverrides,
         dongpaNowProvider.overrideWithValue(_fixedNow),
+        orderClockProvider.overrideWithValue(() => _fixedNow),
         bondIefStoreProvider.overrideWithValue(store ?? _FakeBondIefStore()),
         bondIefConfigProvider.overrideWith(
           (ref) async => BondIefConfig.defaultConfig,

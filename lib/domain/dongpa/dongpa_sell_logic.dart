@@ -57,8 +57,9 @@ DateTime? findSellDate(
   DateTime stopLossDate,
   double sellTargetPrice,
   List<(DateTime, double)> closes,
-  DateTime today,
-) {
+  DateTime today, {
+  bool lastCloseConfirmed = false,
+}) {
   for (final (date, close) in closes) {
     if (date.isAfter(today)) break;
     if (date.isAfter(buyDate) &&
@@ -69,7 +70,7 @@ DateTime? findSellDate(
   }
   for (final (date, _) in closes) {
     if (date.isAfter(today)) break;
-    if (date == stopLossDate && date != today) {
+    if (date == stopLossDate && (lastCloseConfirmed || date != today)) {
       return stopLossDate;
     }
   }

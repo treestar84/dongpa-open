@@ -6,7 +6,10 @@ import '../core/trading_date.dart';
 import '../core/time.dart';
 import '../data/dongpa/dongpa_market_data.dart';
 import '../data/dongpa/dongpa_mode.dart';
+import '../data/dongpa/dongpa_operating_plan.dart';
 import '../data/dongpa/dongpa_operating_store.dart';
+import '../domain/dongpa/dongpa_config.dart';
+import '../domain/dongpa/dongpa_types.dart';
 import '../domain/dongpa/dongpa_operating_state.dart';
 import '../domain/dongpa/dongpa_sell_logic.dart';
 import '../domain/nyse/nyse_calendar_store.dart';
@@ -29,11 +32,43 @@ final dongpaPendingArchivedPlanProvider = FutureProvider.autoDispose((
 });
 
 class DongpaOperatingPlanView {
-  const DongpaOperatingPlanView(this.checkpoint, this.tradingDate, this.lines);
+  const DongpaOperatingPlanView(
+    this.checkpoint,
+    this.tradingDate,
+    this.lines,
+    this.previousClose,
+  );
+  final double previousClose;
   final DongpaOperatingCheckpoint checkpoint;
   final String tradingDate;
   final List<DongpaOperatingLine> lines;
 }
+
+/// Read-only. Reuse the execution inputs and lot calculations without
+/// saving, renewing or archiving an order sheet merely by opening Today.
+final dongpaOperatingPreviewProvider =
+    FutureProvider.autoDispose<DongpaOperatingPlanView?>((ref) async {
+      final store = ref.watch(dongpaOperatingStoreProvider);
+      final (point, config, data) = await (
+        ref.watch(dongpaOperatingCheckpointProvider.future),
+        ref.watch(dongpaEffectiveConfigProvider.future),
+        ref.watch(dongpaPriceDataProvider.future),
+      ).wait;
+      if (point == null ||
+          point.payload['configHash'] != operatingDigest(config.toJson())) {
+        return null;
+      }
+      final input = _planInputs(point, config, data, store.clock());
+      final lines = buildDongpaOperatingPlan(
+        state: point.state,
+        config: config,
+        tradingDate: input.date,
+        previousClose: input.close,
+        mode: input.mode,
+        holidays: NyseCalendarStore.holidays,
+      );
+      return DongpaOperatingPlanView(point, input.date, lines, input.close);
+    });
 
 final dongpaOperatingPlanProvider =
     FutureProvider.autoDispose<DongpaOperatingPlanView?>((ref) async {
@@ -54,6 +89,23 @@ Future<DongpaOperatingPlanView> prepareDongpaOperatingPlan(
   if (checkpoint == null) throw const BusinessError('실제 회차·잔액을 먼저 확인하세요.');
   final config = await ref.read(dongpaEffectiveConfigProvider.future);
   final data = await ref.read(dongpaPriceDataProvider.future);
+  final input = _planInputs(checkpoint, config, data, store.clock());
+  final lines = await store.savePlan(
+    config: config,
+    tradingDate: input.date,
+    previousClose: input.close,
+    mode: input.mode,
+    marketDataDigest: operatingDigest(data.toJson()),
+  );
+  return DongpaOperatingPlanView(checkpoint, input.date, lines, input.close);
+}
+
+({String date, double close, DongpaMode mode}) _planInputs(
+  DongpaOperatingCheckpoint checkpoint,
+  DongpaConfig config,
+  DongpaPriceData data,
+  DateTime now,
+) {
   final asOf = parseTradingDate(checkpoint.state.asOf);
   final nextDate = nextTradingDay(asOf, NyseCalendarStore.holidays);
   // WeekMode uses civil dates, while persisted YYYYMMDD parses as UTC.
@@ -66,7 +118,7 @@ Future<DongpaOperatingPlanView> prepareDongpaOperatingPlan(
   final fetchedEt = fetchedAt == null ? null : toEt(fetchedAt);
   final closeKnown =
       fetchedEt != null &&
-      !fetchedEt.isAfter(store.clock()) &&
+      !fetchedEt.isAfter(now) &&
       (dateCompact(fetchedEt).compareTo(checkpoint.state.asOf) > 0 ||
           (dateCompact(fetchedEt) == checkpoint.state.asOf &&
               fetchedEt.hour * 60 + fetchedEt.minute >=
@@ -98,12 +150,9 @@ Future<DongpaOperatingPlanView> prepareDongpaOperatingPlan(
   if (covered.length != 1) {
     throw const BusinessError('다음 거래일의 주간 모드를 확정할 자료가 부족합니다.');
   }
-  final lines = await store.savePlan(
-    config: config,
-    tradingDate: dateCompact(date),
-    previousClose: prices.last.$2,
+  return (
+    date: dateCompact(date),
+    close: prices.last.$2,
     mode: covered.single.mode,
-    marketDataDigest: operatingDigest(data.toJson()),
   );
-  return DongpaOperatingPlanView(checkpoint, dateCompact(date), lines);
 }

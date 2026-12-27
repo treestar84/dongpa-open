@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -7,8 +5,10 @@ import '../../core/date_format.dart';
 import '../../domain/account/account_evidence.dart';
 import '../../domain/account/account_models.dart';
 import '../../domain/dongpa/dongpa_types.dart';
+import '../../domain/orders/manual_order_approval.dart';
 import '../../providers/broker_provider.dart';
 import '../../providers/daytime_pre_approval_provider.dart';
+import '../../providers/kis_provider.dart' show accountEvidenceFreshProvider;
 import '../../providers/order_color_mode_provider.dart';
 import '../design_system/ds_tokens.dart';
 import '../theme/colors.dart';
@@ -20,15 +20,10 @@ import '../widgets/money_text.dart';
 final _ticketBalance = Provider.autoDispose
     .family<AccountBalance?, AccountSnapshot?>((ref, snapshot) {
       if (snapshot == null ||
-          snapshot.errors.isNotEmpty ||
-          !snapshot.hasPart(AccountQueryPart.balance)) {
+          !isCompleteAccountSnapshot(snapshot) ||
+          !ref.watch(accountEvidenceFreshProvider(snapshot.fetchedAt))) {
         return null;
       }
-      final clock = ref.watch(orderClockProvider);
-      final age = clock().toUtc().difference(snapshot.fetchedAt.toUtc());
-      if (age.isNegative || age >= accountPlanningMaxAge) return null;
-      final expires = Timer(accountPlanningMaxAge - age, ref.invalidateSelf);
-      ref.onDispose(expires.cancel);
       return snapshot.balance;
     });
 
@@ -71,21 +66,20 @@ class TicketAmounts extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final isBuy = line.orderType.startsWith('BUY');
     final isMoc = line.orderType.endsWith('MOC');
-    final total = line.price * (quantity ?? line.qty);
+    final cents = isMoc
+        ? null
+        : quotedOrderCents(line.brokerPrice, quantity ?? line.qty);
+    final total = cents == null ? null : cents / 100;
     final close = referenceClose;
     final balance = ref.watch(_ticketBalance(snapshot));
     final rate = balance == null ? null : _impliedFx(balance);
-    final cash =
-        balance != null &&
-            balance.cashUsdVerified &&
-            balance.cashUsd.isFinite &&
-            balance.cashUsd >= 0
-        ? balance.cashUsd
+    final cashCents = balance != null && balance.cashUsdVerified
+        ? verifiedCashCents(balance.cashUsd)
         : null;
-    final gap = close == null || !close.isFinite || close <= 0
+    final price = double.tryParse(line.brokerPrice);
+    final gap = price == null || close == null || !close.isFinite || close <= 0
         ? null
-        : (line.price / close - 1) * 100;
-    final estimate = !isMoc && total.isFinite && total > 0;
+        : (price / close - 1) * 100;
     final theme = Theme.of(context);
     final secondary = theme.textTheme.bodyMedium?.copyWith(
       fontSize: 13,
@@ -95,7 +89,7 @@ class TicketAmounts extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (!estimate)
+        if (total == null)
           Text(
             isMoc ? '종가 시장가 · 체결 금액 미정' : '주문 금액 확인 필요',
             style: theme.textTheme.titleMedium,
@@ -126,20 +120,23 @@ class TicketAmounts extends ConsumerWidget {
                 : '종가 ${formatUsd(close!)} 대비 ${gap >= 0 ? '+' : ''}${gap.toStringAsFixed(1)}%',
             style: secondary,
           ),
-          if (isBuy && cash != null && cash >= total)
+          if (isBuy && cashCents != null && cashCents >= cents!)
             Wrap(
               spacing: 8,
               children: [
-                Text('매수 후 약 ${formatUsd(cash - total)} 잔여', style: secondary),
-                Text('비용 제외', style: secondary),
+                Text(
+                  '이 주문 후 잔여 약 ${formatUsd((cashCents - cents) / 100)}',
+                  style: secondary,
+                ),
+                Text('다른 주문·비용 제외', style: secondary),
               ],
             )
           else if (isBuy)
             Text(
-              cash == null
+              cashCents == null
                   ? '최근 예수금 확인 필요'
-                  : '예수금 ${formatUsd(total - cash)} 부족',
-              style: cash != null
+                  : '예수금 ${formatUsd((cents! - cashCents) / 100)} 부족',
+              style: cashCents != null
                   ? secondary?.copyWith(color: AppColors.warning)
                   : secondary,
             ),
@@ -271,7 +268,7 @@ class _PlanReviewState extends ConsumerState<PlanReview> {
           const SizedBox(height: 4),
           KoreanText(
             widget.regular
-                ? '최종 수량과 금액을 확인하세요.'
+                ? '주문 검토 후 제출을 눌러야 전송됩니다.'
                 : '기기에만 저장합니다. 전송하려면 미국 정규장에 직접 승인하세요.',
           ),
           if (_error != null)

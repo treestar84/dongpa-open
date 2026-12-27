@@ -503,6 +503,71 @@ void main() {
     expect(find.text('2건 → 해소 1건'), findsOneWidget);
   });
 
+  for (final krwTotals in [false, true]) {
+    testWidgets('320dp 큰 글자에서 잔고 금액과 손익률을 잘라내지 않는다 (원화 집계 $krwTotals)', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 700);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final snapshot = krwTotals
+          ? _accountSnapshot
+          : AccountSnapshot(
+              environment: 'mock',
+              fetchedAt: _accountSnapshot.fetchedAt,
+              balance: const AccountBalance(
+                cashUsd: 9580,
+                totalEvalUsd: 430,
+                unrealizedPnlUsd: 10,
+                positions: [],
+              ),
+              pendingOrders: const [],
+              filledOrders: const [],
+            );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            accountSnapshotProvider.overrideWith((_) async => snapshot),
+            unknownOrderResolutionProvider.overrideWith((_) async {}),
+            dongpaStateProvider.overrideWith((_) async => _dongpaState()),
+            displayCurrencyProvider.overrideWith((_) => DisplayCurrency.krw),
+            usdKrwRateProvider.overrideWith(
+              (_) => UsdKrwRateInfo(
+                rate: 1320,
+                source: 'test KIS',
+                fetchedAt: snapshot.fetchedAt,
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              appBar: AppBar(actions: [CurrencyToggleButton()]),
+              body: const AccountTab(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      void checkAmount(String value) {
+        final amount = find.text(value);
+        expect(amount, findsOneWidget);
+        final bounds = tester.getRect(amount);
+        expect(bounds.left, greaterThanOrEqualTo(32));
+        expect(bounds.right, lessThanOrEqualTo(288));
+        if (krwTotals) expect(find.textContaining('+47.86%'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+
+      checkAmount('₩13,213,200');
+      await tester.tap(find.byKey(const ValueKey('currency-toggle')));
+      await tester.pumpAndSettle();
+      checkAmount(r'$10,010.00');
+    });
+  }
+
   testWidgets('toggles account money between USD and KRW', (tester) async {
     await tester.binding.setSurfaceSize(const Size(800, 1800));
     addTearDown(() => tester.binding.setSurfaceSize(null));

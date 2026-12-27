@@ -40,13 +40,17 @@ BacktestStatReliability backtestStatReliability(BacktestStats stats) {
   if (stats.lossCount < 5) {
     reasons.add('패배 거래 ${stats.lossCount}건: Kelly 최소 5건 미달');
   }
+  final hasDispersion = stats.meanProfitPValue?.isFinite ?? false;
+  if (count >= 30 && !hasDispersion) {
+    reasons.add('거래 손익 변동을 확인할 수 없어 SQN·p값 산출 제외');
+  }
   return BacktestStatReliability(
     overall: overall,
-    sqnUsable: count >= 30,
-    pValueUsable: count >= 30,
+    sqnUsable: count >= 30 && hasDispersion,
+    pValueUsable: count >= 30 && hasDispersion,
     kellyUsable: count >= 30 && stats.winCount >= 5 && stats.lossCount >= 5,
     generalRankingEligible: count >= 10,
-    sqnRankingEligible: count >= 30,
+    sqnRankingEligible: count >= 30 && hasDispersion,
     reasons: reasons,
   );
 }

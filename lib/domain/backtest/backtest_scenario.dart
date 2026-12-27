@@ -18,6 +18,15 @@ import 'risk_xray.dart';
 /// 백테스트 랩이 지원하는 전략.
 enum BacktestStrategy { dongpa, dongpaV2, breakout }
 
+/// Only aggregate calibration metadata travels with a saved scenario.
+typedef CostCalibration = ({
+  int buys,
+  int sells,
+  double buyP75,
+  double sellP75,
+  DateTime atUtc,
+});
+
 /// 백테스트 랩 실행 요청.
 class BacktestScenario {
   const BacktestScenario({
@@ -30,6 +39,7 @@ class BacktestScenario {
     this.dongpaOverride,
     this.dongpaV2Override,
     this.breakoutOverride,
+    this.calibration,
   }) : extraCostPerSideBps = slippageBps ?? extraCostPerSideBps;
 
   final BacktestStrategy strategy;
@@ -50,6 +60,7 @@ class BacktestScenario {
   /// 수수료를 포함해 현금 가능 수량을 제한하는 경우(V2·돌파) 주문수량이
   /// 줄어들 수 있다. V1은 기존 수량 계산을 그대로 유지한다.
   final double extraCostPerSideBps;
+  final CostCalibration? calibration;
 
   /// 기존 UI/기록 호환용 alias. 새 코드에서는 사용하지 않는다.
   @Deprecated('Use extraCostPerSideBps')
@@ -106,6 +117,7 @@ class BacktestRunResult {
   const BacktestRunResult({
     required this.scenario,
     required this.series,
+    BacktestSeries? performanceSeries,
     required this.stats,
     required this.benchmark,
     required this.benchmarkEquity,
@@ -122,7 +134,7 @@ class BacktestRunResult {
     this.bootstrapSharpe,
     this.walkForward,
     this.riskXray,
-  });
+  }) : performanceSeries = performanceSeries ?? series;
 
   final BacktestScenario scenario;
 
@@ -133,8 +145,11 @@ class BacktestRunResult {
   final WalkForwardResult? walkForward;
   final RiskXrayResult? riskXray;
 
-  /// 전략 불문 공용 시계열(어댑터로 변환됨).
+  /// Raw simulated account, including cash movements.
   final BacktestSeries series;
+
+  /// Performance and risk use this same initial-capital-scaled TWR path.
+  final BacktestSeries performanceSeries;
 
   final BacktestStats stats;
 
@@ -146,6 +161,25 @@ class BacktestRunResult {
   /// 두 곡선을 겹쳐 그릴 수 있다. 구간 가격이 2개 미만이거나 첫 종가가
   /// 0 이하이면 빈 리스트.
   final List<EquityPoint> benchmarkEquity;
+
+  bool get hasAlignedBenchmark {
+    final points = performanceSeries.equity;
+    if (points.length < 2 || benchmarkEquity.length != points.length) {
+      return false;
+    }
+    if (points.first.equity <= 0 ||
+        benchmarkEquity.first.equity != points.first.equity) {
+      return false;
+    }
+    for (var i = 0; i < points.length; i++) {
+      if (points[i].date != benchmarkEquity[i].date ||
+          !points[i].equity.isFinite ||
+          !benchmarkEquity[i].equity.isFinite) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   /// 청산 트레이드가 2건 미만이면 통계적으로 무의미하므로 null.
   final MonteCarloResult? monteCarlo;

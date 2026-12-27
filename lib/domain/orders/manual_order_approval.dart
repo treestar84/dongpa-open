@@ -21,6 +21,7 @@ class ManualOrderApproval {
     this.operatingLineId,
     this.reservationTradingDate,
     required this.approvedAt,
+    this.verifySession,
   }) : id = List.generate(
          32,
          (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0'),
@@ -42,9 +43,15 @@ class ManualOrderApproval {
   final DateTime approvedAt;
   static const validity = Duration(minutes: 2);
 
-  Future<void> checkPermission() async {}
+  /// A transient UI guard. It is never serialized as part of the receipt.
+  final void Function()? verifySession;
+
+  Future<void> checkPermission() async {
+    verifySession?.call();
+  }
 
   void validate(TrackedOrder order, DateTime now) {
+    verifySession?.call();
     final age = now.difference(approvedAt);
     if (age.isNegative ||
         age >= validity ||
@@ -98,7 +105,9 @@ Future<OrderSubmitResult> submitManuallyApprovedOrder(
   String? operatingCheckpointId,
   String? operatingLineId,
   required DateTime approvedAt,
+  void Function()? verifySession,
 }) {
+  verifySession?.call();
   if (repository is ManualOrderSubmission) {
     return (repository as ManualOrderSubmission).submitApprovedOrder(
       ManualOrderApproval(
@@ -109,6 +118,7 @@ Future<OrderSubmitResult> submitManuallyApprovedOrder(
         price: price,
         method: method,
         approvedAt: approvedAt,
+        verifySession: verifySession,
         operatingCheckpointId: operatingCheckpointId,
         operatingLineId: operatingLineId,
       ),
@@ -136,6 +146,36 @@ class OrderFundingEvidence {
   final int revision;
   final int availableCents;
   final int maxQty;
+}
+
+/// Display and preflight must use the same cent-rounded principal that
+/// the transaction reserves. A missing or invalid quote is never free.
+int? quotedOrderCents(String price, int qty) {
+  final unit = double.tryParse(price);
+  if (qty <= 0 || unit == null || !unit.isFinite || unit <= 0) return null;
+  try {
+    return orderCashCents(price, qty);
+  } on BusinessError {
+    return null;
+  } on FormatException {
+    return null;
+  }
+}
+
+bool coversBuy(OrderableAmount amount, String price, int qty) {
+  if (amount.currency != 'USD' || amount.maxOrderableQty < qty) return false;
+  final required = quotedOrderCents(price, qty);
+  if (required == null) return false;
+  final available = verifiedCashCents(amount.orderableAmountUsd);
+  return available != null && available >= required;
+}
+
+int? verifiedCashCents(double amount) {
+  try {
+    return availableCashCents(amount);
+  } on BusinessError {
+    return null;
+  }
 }
 
 /// Decimal arithmetic avoids binary rounding up available funds. Reservations

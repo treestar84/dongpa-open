@@ -10,6 +10,11 @@
 /// I/O 없음. 감사 기록·저장은 호출자(provider) 몫이다.
 library;
 
+import 'package:decimal/decimal.dart';
+
+import '../orders/manual_order_approval.dart'
+    show quotedOrderCents, verifiedCashCents;
+
 /// 매매 방향.
 enum CoordinatorSide { buy, sell }
 
@@ -61,11 +66,16 @@ class MergedLine {
   final List<String> sourceRefs;
   final List<String> strategyIds;
 
-  /// [strategyIds]/[sourceRefs]와 같은 순서로 대응하는, 병합 전 각 라인의
-  /// 원래 수량. null이면(직접 생성된 단일 라인 등) 예수금 경합 조정이 첫
-  /// 항목에만 전액 귀속되는 이전 동작으로 폴백한다 — 실제 조정 경로
-  /// ([_mergeLines])는 항상 채워서 넘긴다.
+  /// 조정 이후에도 [strategyIds]/[sourceRefs] 순서대로 원 수량을 유지한다.
   final List<int>? originalQtys;
+
+  /// Strategy and source are paired. Searching the lists independently
+  /// would match another strategy's date in the same merged order.
+  bool includes(String strategyId, String sourceRef) => strategyIds.indexed.any(
+    (item) =>
+        item.$2 == strategyId &&
+        sourceRefs.elementAtOrNull(item.$1) == sourceRef,
+  );
 
   MergedLine copyWith({int? qty}) => MergedLine(
     symbol: symbol,
@@ -107,6 +117,8 @@ class CashAdjustment {
 enum CashDeferralReason {
   accountUnavailable,
   snapshotIncomplete,
+  snapshotExpired,
+  missingBuyPrice,
   usdCashUnverified,
   invalidCash,
   authentication,
@@ -116,6 +128,8 @@ enum CashDeferralReason {
   String get guidance => switch (this) {
     accountUnavailable =>
       '연결된 계좌의 조회 결과가 없습니다. 설정에서 선택한 증권사·계좌 연결을 확인하고 계좌를 다시 조회하세요.',
+    snapshotExpired => '조회 후 2분이 지났거나 조회 시각이 올바르지 않습니다. 시세와 계좌를 다시 조회하세요.',
+    missingBuyPrice => '매수 기준가 또는 수량을 확인할 수 없습니다. 주문 계획을 새로 조회하세요.',
     snapshotIncomplete =>
       '계좌 조회 일부 또는 전체가 실패했습니다. 잔고·미체결·체결내역 중 실패한 항목을 계좌 탭에서 확인하고 다시 조회하세요. 확인된 잔고가 있어도 전체 조회 오류가 해결되기 전에는 경합 판정을 보류합니다.',
     usdCashUnverified =>
@@ -140,8 +154,14 @@ class CoordinationResult {
     required this.cashJudgmentDeferred,
     required this.rationale,
     this.cashDeferralReason,
+    this.inputs = const [],
+    this.unavailableStrategies = const {},
   });
 
+  /// Snapshot before merging or suppressing candidates. A failed lookup is
+  /// distinct from a successful lookup that returned no orders.
+  final List<CoordinatorLine> inputs;
+  final Set<String> unavailableStrategies;
   final List<MergedLine> submitLines;
   final List<SuppressedLine> suppressedLines;
 
@@ -159,7 +179,13 @@ class CoordinationResult {
   final List<String> rationale;
 }
 
-const double _priceMergeBand = 0.01;
+final _priceMergeBand = Decimal.parse('0.01');
+
+bool _nearbyPrices(double a, double b) =>
+    a.isFinite &&
+    b.isFinite &&
+    (Decimal.parse(a.toString()) - Decimal.parse(b.toString())).abs() <=
+        _priceMergeBand;
 
 /// §10.1 파이프라인 본체.
 ///
@@ -169,11 +195,12 @@ CoordinationResult coordinateOrderLines({
   required List<CoordinatorLine> lines,
   required double? availableCashUsd,
   CashDeferralReason? cashDeferralReason,
+  Set<String> unavailableStrategies = const {},
 }) {
   final rationale = <String>[];
 
   // (1) 동일종목·동일방향·근접가격 병합(REQ-070).
-  final merged = _mergeLines(lines);
+  final merged = _mergeLines(lines.map((line) => (line, line.qty)));
 
   // (2) 반대방향 충돌 — 매도 전량 제출, 매수 전량 당일 억제(DEC-7/DEC-9,
   // REQ-071/073). 심볼별로 독립 판정한다 — bond_sgov(SGOV)는 dongpa/breakout
@@ -211,14 +238,38 @@ CoordinationResult coordinateOrderLines({
   }
 
   // (3) 예수금 경합(REQ-074, fail-closed REQ-021).
-  final cashJudgmentDeferred =
-      availableCashUsd == null ||
-      !availableCashUsd.isFinite ||
-      availableCashUsd < 0;
+  // Only surviving buys consume cash. A merged row's first price is a display
+  // anchor, not the price the other strategies will actually submit.
+  final buySymbols = {
+    for (final line in submit)
+      if (line.side == CoordinatorSide.buy) line.symbol,
+  };
+  final buys = <(CoordinatorLine, BigInt)>[];
+  var requiredCents = BigInt.zero;
+  var missingPrice = false;
+  for (final line in lines) {
+    if (line.side != CoordinatorSide.buy || !buySymbols.contains(line.symbol)) {
+      continue;
+    }
+    final amount = quotedOrderCents(line.price.toString(), line.qty);
+    if (amount == null) {
+      missingPrice = true;
+      break;
+    }
+    final cost = BigInt.from(amount);
+    requiredCents += cost;
+    buys.add((line, cost));
+  }
+  final availableCents = availableCashUsd == null
+      ? null
+      : verifiedCashCents(availableCashUsd);
+  final cashJudgmentDeferred = availableCents == null || missingPrice;
   final deferralReason = cashJudgmentDeferred
       ? cashDeferralReason ??
             (availableCashUsd == null
                 ? CashDeferralReason.usdCashUnverified
+                : missingPrice
+                ? CashDeferralReason.missingBuyPrice
                 : CashDeferralReason.invalidCash)
       : null;
   final cashAdjustments = <CashAdjustment>[];
@@ -227,54 +278,37 @@ CoordinationResult coordinateOrderLines({
   if (cashJudgmentDeferred) {
     rationale.add(deferralReason!.message);
   } else {
-    final buyLines = submit
-        .where((l) => l.side == CoordinatorSide.buy)
-        .toList();
-    final totalBuyNotional = buyLines.fold<double>(
-      0.0,
-      (s, l) => s + l.price * l.qty,
-    );
-    if (totalBuyNotional > availableCashUsd && totalBuyNotional > 0) {
-      final scaleFactor = availableCashUsd / totalBuyNotional;
+    final budget = BigInt.from(availableCents);
+    if (requiredCents > budget) {
       rationale.add(
-        '예수금 부족 — 매수 총액 \$${totalBuyNotional.toStringAsFixed(2)} > '
-        '가용 \$${availableCashUsd.toStringAsFixed(2)}. '
-        '비율 ${(scaleFactor * 100).toStringAsFixed(1)}%로 축소 제안',
+        '예수금 부족 — 매수 총액 \$${(requiredCents.toDouble() / 100).toStringAsFixed(2)} > '
+        '가용 \$${(availableCents / 100).toStringAsFixed(2)}. '
+        '비율 ${(budget / requiredCents * 100).toStringAsFixed(1)}%로 축소 제안',
       );
       final sellLines = submit.where((l) => l.side == CoordinatorSide.sell);
-      final adjustedBuys = <MergedLine>[];
-      for (final line in buyLines) {
-        // 병합 라인이 여러 전략으로 구성됐으면(동파+돌파가 같은 날 SOXL을
-        // 같은 방향으로 냄) 축소분을 첫 전략에만 기록하면 안 된다 — 각
-        // 전략은 독립적으로 자기 게이트(evaluateCoordinationGate)를 조회해
-        // 제출하므로, 기록에 없는 전략은 원래 수량 그대로 새어나가 예수금
-        // 안전장치가 무력화된다. 전략별 원 수량 비율대로 나눠 기록한다.
-        final perLineQtys = line.originalQtys ?? [line.qty];
-        var lineAdjustedTotal = 0;
-        for (var i = 0; i < line.strategyIds.length; i++) {
-          final originalQty = i < perLineQtys.length
-              ? perLineQtys[i]
-              : line.qty;
-          final adjustedQty = (originalQty * scaleFactor).floor();
-          lineAdjustedTotal += adjustedQty;
-          cashAdjustments.add(
-            CashAdjustment(
-              originalQty: originalQty,
-              adjustedQty: adjustedQty,
-              strategyId: line.strategyIds[i],
-              sourceRef: line.sourceRefs[i],
-            ),
-          );
-        }
-        if (lineAdjustedTotal > 0) {
-          adjustedBuys.add(line.copyWith(qty: lineAdjustedTotal));
-        }
+      final adjustedBuys = <(CoordinatorLine, int)>[];
+      for (final (line, cost) in buys) {
+        // Allocate whole cents per original order first. Scaling shares alone
+        // can exceed the budget when each reservation rounds up separately.
+        final allocated = cost * budget ~/ requiredCents;
+        final qty = (BigInt.from(line.qty) * allocated ~/ cost).toInt();
+        cashAdjustments.add(
+          CashAdjustment(
+            originalQty: line.qty,
+            adjustedQty: qty,
+            strategyId: line.strategyId,
+            sourceRef: line.sourceRef,
+          ),
+        );
+        if (qty > 0) adjustedBuys.add((line, qty));
       }
-      finalSubmit = [...sellLines, ...adjustedBuys];
+      finalSubmit = [...sellLines, ..._mergeLines(adjustedBuys)];
     }
   }
 
   return CoordinationResult(
+    inputs: List.unmodifiable(lines),
+    unavailableStrategies: Set.unmodifiable(unavailableStrategies),
     submitLines: finalSubmit,
     suppressedLines: suppressed,
     cashAdjustments: cashAdjustments,
@@ -284,21 +318,21 @@ CoordinationResult coordinateOrderLines({
   );
 }
 
-List<MergedLine> _mergeLines(List<CoordinatorLine> lines) {
+List<MergedLine> _mergeLines(Iterable<(CoordinatorLine, int)> lines) {
   final merged = <MergedLine>[];
-  for (final line in lines) {
+  for (final (line, qty) in lines) {
     var matched = false;
     for (var i = 0; i < merged.length; i++) {
       final m = merged[i];
       if (m.symbol == line.symbol &&
           m.side == line.side &&
           m.method == line.method &&
-          (m.price - line.price).abs() <= _priceMergeBand) {
+          _nearbyPrices(m.price, line.price)) {
         merged[i] = MergedLine(
           symbol: m.symbol,
           side: m.side,
           price: m.price,
-          qty: m.qty + line.qty,
+          qty: m.qty + qty,
           method: m.method,
           sourceRefs: [...m.sourceRefs, line.sourceRef],
           strategyIds: [...m.strategyIds, line.strategyId],
@@ -314,7 +348,7 @@ List<MergedLine> _mergeLines(List<CoordinatorLine> lines) {
           symbol: line.symbol,
           side: line.side,
           price: line.price,
-          qty: line.qty,
+          qty: qty,
           method: line.method,
           sourceRefs: [line.sourceRef],
           strategyIds: [line.strategyId],

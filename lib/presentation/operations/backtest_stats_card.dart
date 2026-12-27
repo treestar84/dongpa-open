@@ -1,16 +1,22 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../domain/backtest/backtest_stat_reliability.dart';
+import '../../domain/backtest/backtest_stats.dart';
 import '../../domain/performance/daily_performance.dart';
 import '../../providers/backtest_provider.dart';
 import '../theme/colors.dart';
+import '../widgets/korean_text.dart';
+import '../widgets/money_text.dart' show formatUsd;
 import '../widgets/section_card.dart';
 
-/// 성과 통계 카드. 현행 동파 리플레이(SimRow 시계열)에 computeBacktestStats를
-/// 적용한 요약 4지표(총수익률/Calmar/SQN/최대낙폭)를 한 줄 타일로 보여준다.
-/// 거래가 0건이면(리플레이에 청산 트레이드가 없음) [SizedBox.shrink]로 접혀
-/// 기존 화면이 불변이다. 탭하면 전체 지표와 일별 성과 스냅샷 추이를 담은
-/// 모달을 연다.
+/// 현재 V1 설정을 재생한 결과다. 랩에서 마지막으로 실행한 조건과 독립적이다.
+String _calmar(BacktestStats s) =>
+    s.isAnnualized && s.maxDrawdownRate > 0 ? _ratio(s.calmar) : '산출 제외';
+
+String _sqn(BacktestStats s) =>
+    backtestStatReliability(s).sqnUsable ? _ratio(s.sqn) : '산출 제외';
+
 class BacktestStatsCard extends ConsumerWidget {
   const BacktestStatsCard({super.key});
 
@@ -19,10 +25,18 @@ class BacktestStatsCard extends ConsumerWidget {
     final stats = ref
         .watch(dongpaBacktestStatsProvider)
         .maybeWhen(data: (v) => v, orElse: () => null);
-    if (stats == null || stats.tradeCount == 0) {
+    if (stats == null ||
+        (stats.tradeCount == 0 && stats.cashBlockedBuys == 0)) {
       return const SizedBox.shrink();
     }
 
+    final skipped = '가용 현금·분할 한도 부족으로 매수 ${stats.cashBlockedBuys}건 제외';
+    if (stats.tradeCount == 0) {
+      return SectionCard(
+        title: '현재 동파 V1 모의 성과',
+        child: Text('청산 거래가 없습니다. $skipped'),
+      );
+    }
     return SectionCard(
       title: '성과 통계',
       child: InkWell(
@@ -32,35 +46,61 @@ class BacktestStatsCard extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                _StatTile(
-                  label: '총수익률',
-                  value: _pct(stats.totalReturnRate),
-                  accent: stats.totalReturnRate >= 0
-                      ? AppColors.positive
-                      : AppColors.negative,
-                ),
-                _StatTile(
-                  label: 'Calmar',
-                  value: _ratio(stats.calmar),
-                  accent: AppColors.info,
-                ),
-                _StatTile(
-                  label: 'SQN',
-                  value: stats.sqn.toStringAsFixed(2),
-                  accent: AppColors.info,
-                ),
-                _StatTile(
-                  label: '최대낙폭',
-                  value: _pct(-stats.maxDrawdownRate),
-                  accent: AppColors.negative,
-                ),
-              ],
+            Text(
+              '현재 동파 V1 설정의 모의 성과 · 청산 ${stats.tradeCount}건',
+              style: const TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (stats.cashBlockedBuys > 0) Text(skipped),
+            const SizedBox(height: 12),
+            LayoutBuilder(
+              builder: (context, size) {
+                final minWidth =
+                    MediaQuery.textScalerOf(context).scale(15) * 6.25;
+                final columns = ((size.maxWidth + 8) / (minWidth + 8))
+                    .floor()
+                    .clamp(1, 4);
+                final width = (size.maxWidth - 8 * (columns - 1)) / columns;
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 10,
+                  children: [
+                    for (final tile in [
+                      _StatTile(
+                        label: '총수익률',
+                        value: _pct(stats.totalReturnRate),
+                        accent: stats.totalReturnRate >= 0
+                            ? AppColors.positive
+                            : AppColors.negative,
+                      ),
+                      _StatTile(
+                        label: 'Calmar',
+                        value: _calmar(stats),
+                        accent: AppColors.info,
+                      ),
+                      _StatTile(
+                        label: 'SQN',
+                        value: _sqn(stats),
+                        accent: AppColors.info,
+                      ),
+                      _StatTile(
+                        label: '최대낙폭',
+                        value: _pct(-stats.maxDrawdownRate),
+                        accent: AppColors.negative,
+                      ),
+                    ])
+                      SizedBox(width: width, child: tile),
+                  ],
+                );
+              },
             ),
             const SizedBox(height: 8),
-            const Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            const Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
                   '전체 지표·일별 추이 보기',
@@ -109,7 +149,7 @@ class _BacktestStatsDetailSheet extends ConsumerWidget {
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
         children: [
           const Text(
-            '백테스트 통계',
+            '동파 V1 모의 성과',
             key: ValueKey('backtest-stats-detail-title'),
             style: TextStyle(
               color: AppColors.textPrimary,
@@ -120,20 +160,34 @@ class _BacktestStatsDetailSheet extends ConsumerWidget {
           const SizedBox(height: 16),
           if (stats != null) ...[
             _MetricRow('총수익률', _pct(stats.totalReturnRate)),
-            _MetricRow('CAGR', _pct(stats.cagr)),
-            _MetricRow('Sharpe', stats.sharpe.toStringAsFixed(2)),
-            _MetricRow('Sortino', stats.sortino.toStringAsFixed(2)),
-            _MetricRow('Calmar', _ratio(stats.calmar)),
+            if (stats.isAnnualized) _MetricRow('CAGR', _pct(stats.cagr)),
+            _MetricRow(
+              'Sharpe',
+              stats.annualVolatility > 0 ? _ratio(stats.sharpe) : '변동 없음',
+            ),
+            _MetricRow(
+              'Sortino',
+              stats.maxDrawdownRate > 0 ? _ratio(stats.sortino) : '하락 없음',
+            ),
+            _MetricRow('Calmar', _calmar(stats)),
             _MetricRow('최대낙폭', _pct(-stats.maxDrawdownRate)),
-            _MetricRow('최장 수중기간(일)', '${stats.maxDrawdownDays}'),
-            _MetricRow('SQN', stats.sqn.toStringAsFixed(2)),
-            _MetricRow('Profit Factor', _ratio(stats.profitFactor)),
+            _MetricRow('최장 미회복', '${stats.maxDrawdownDays}거래일'),
+            _MetricRow('SQN', _sqn(stats)),
+            _MetricRow(
+              '총이익 / 총손실',
+              stats.lossCount > 0 ? _ratio(stats.profitFactor) : '손실 없음',
+            ),
             _MetricRow('승률', _pct(stats.winRate)),
             _MetricRow(
               '연속 승/패',
               '${stats.maxConsecutiveWins}/${stats.maxConsecutiveLosses}',
             ),
-            _MetricRow('거래 수', '${stats.tradeCount}건'),
+            _MetricRow('청산 거래', '${stats.tradeCount}건'),
+            const SizedBox(height: 8),
+            const KoreanText(
+              '칼마 비율은 1년 이상의 연복리 수익률과 낙폭이 필요합니다. SQN은 청산 30건 이상이며 손익에 변동이 있을 때만 표시합니다.',
+              style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+            ),
           ],
           const SizedBox(height: 24),
           const Text(
@@ -172,25 +226,23 @@ class _StatTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Expanded(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: const TextStyle(color: AppColors.textMuted, fontSize: 11),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          style: TextStyle(
+            color: accent,
+            fontSize: 14,
+            fontWeight: FontWeight.w800,
           ),
-          const SizedBox(height: 2),
-          Text(
-            value,
-            style: TextStyle(
-              color: accent,
-              fontSize: 14,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -205,8 +257,9 @@ class _MetricRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        spacing: 12,
         children: [
           Text(
             label,
@@ -238,8 +291,9 @@ class _SnapshotRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        spacing: 12,
         children: [
           Text(
             entry.date,
@@ -249,7 +303,7 @@ class _SnapshotRow extends StatelessWidget {
             ),
           ),
           Text(
-            '\$${entry.totalAssets.toStringAsFixed(2)} · 낙폭 ${_pct(entry.drawdownRate)}',
+            '${formatUsd(entry.totalAssets)} · 낙폭 ${_pct(entry.drawdownRate)}',
             style: const TextStyle(color: AppColors.textPrimary, fontSize: 12),
           ),
         ],
@@ -264,7 +318,6 @@ String _pct(double v) {
 }
 
 String _ratio(double v) {
-  if (v.isNaN) return '-';
-  if (v.isInfinite) return v > 0 ? '∞' : '-∞';
+  if (!v.isFinite) return '산출 제외';
   return v.toStringAsFixed(2);
 }

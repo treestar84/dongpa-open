@@ -54,6 +54,29 @@ class _Broker extends Fake implements BrokerAccountRepository {
 }
 
 void main() {
+  test('USD 주문 가능 금액은 제출 원금과 같은 센트 기준으로 비교한다', () {
+    OrderableAmount offer(
+      double amount, {
+      String currency = 'USD',
+      int qty = 3,
+    }) => OrderableAmount(
+      currency: currency,
+      orderableAmountUsd: amount,
+      maxOrderableQty: qty,
+      exchangeRate: 1300,
+    );
+    expect(coversBuy(offer(0.30), '0.10', 3), isTrue);
+    expect(coversBuy(offer(0.2999), '0.10', 3), isFalse);
+    expect(coversBuy(offer(0.30), '0.101', 3), isFalse);
+    expect(coversBuy(offer(0.31), '0.101', 3), isTrue);
+    expect(coversBuy(offer(0.31, qty: 2), '0.10', 3), isFalse);
+    expect(coversBuy(offer(1, currency: 'KRW'), '0.10', 3), isFalse);
+    for (final value in [0.0, -1.0, double.infinity, double.nan, 1e21]) {
+      expect(coversBuy(offer(value), '0.10', 3), isFalse);
+      expect(quotedOrderCents(value.toString(), 3), isNull);
+    }
+  });
+
   sqfliteFfiInit();
   late Directory dir;
   late Database db;
@@ -348,6 +371,41 @@ void main() {
       expect(await db.query('order_cash_reservations'), isEmpty);
     },
   );
+
+  test('승인 저장 뒤 전송 직전 앱 세션이 끊어지면 주문을 종료하고 예약금을 돌려준다', () async {
+    var interrupted = false;
+    final broker = _Broker();
+    final repo = LifecycleTrackedBrokerRepository(
+      inner: broker,
+      store: store,
+      strategyId: 'dongpa_soxl',
+      clock: () => now,
+      requireManualApproval: true,
+      beforeSubmit: () async {
+        if ((await db.query('order_approvals')).isNotEmpty) interrupted = true;
+      },
+    );
+    final review = ManualOrderApproval(
+      symbol: 'SOXL',
+      exchange: 'AMEX',
+      side: 'buy',
+      qty: '2',
+      price: '40',
+      approvedAt: now,
+      verifySession: () {
+        if (interrupted) throw const BusinessError('검토 중단');
+      },
+    );
+    expect(review.toJson(), isNot(contains('verifySession')));
+    await expectLater(
+      repo.submitApprovedOrder(review),
+      throwsA(isA<BusinessError>()),
+    );
+    expect(interrupted, isTrue);
+    expect(broker.calls, 0);
+    expect((await store.load()).single.phase, OrderPhase.rejected);
+    expect((await db.query('order_cash_reservations')).single['released'], 1);
+  });
 
   test(
     'live path requires approval and persists it before contacting broker',

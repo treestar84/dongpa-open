@@ -13,7 +13,8 @@ import 'package:trade_bot/domain/backtest/backtest_validation.dart';
 List<double> _strongDriftSeries({int length = 100, int seed = 1}) {
   final random = math.Random(seed);
   return [
-    for (var i = 0; i < length; i++) 0.005 + (random.nextDouble() - 0.5) * 0.001,
+    for (var i = 0; i < length; i++)
+      0.005 + (random.nextDouble() - 0.5) * 0.001,
   ];
 }
 
@@ -31,10 +32,7 @@ List<double> _monotonicPositiveSeries({int length = 40, int seed = 7}) {
 void main() {
   group('runPermutationTest', () {
     test('20건 미만이면 null', () {
-      expect(
-        runPermutationTest(dailyReturns: List.filled(19, 0.001)),
-        isNull,
-      );
+      expect(runPermutationTest(dailyReturns: List.filled(19, 0.001)), isNull);
     });
 
     test('동일 시드는 동일 결과(결정론)', () {
@@ -48,7 +46,10 @@ void main() {
 
     test('강한 드리프트 시리즈는 낮은 p-value', () {
       final series = _strongDriftSeries();
-      final result = runPermutationTest(dailyReturns: series, permutations: 500);
+      final result = runPermutationTest(
+        dailyReturns: series,
+        permutations: 500,
+      );
       expect(result, isNotNull);
       expect(result!.pValue, lessThan(0.05));
       expect(result.observedSharpe.isFinite, isTrue);
@@ -57,16 +58,16 @@ void main() {
 
     test('무드리프트 대칭 시리즈는 높은 p-value', () {
       final series = _zeroDriftSymmetricSeries();
-      final result = runPermutationTest(dailyReturns: series, permutations: 500);
+      final result = runPermutationTest(
+        dailyReturns: series,
+        permutations: 500,
+      );
       expect(result, isNotNull);
       expect(result!.pValue, greaterThan(0.1));
     });
 
     test('표준편차 0인 시리즈(모두 동일값)는 null', () {
-      expect(
-        runPermutationTest(dailyReturns: List.filled(30, 0.01)),
-        isNull,
-      );
+      expect(runPermutationTest(dailyReturns: List.filled(30, 0.01)), isNull);
     });
 
     test('결과에 NaN/Infinity가 없다', () {
@@ -104,10 +105,7 @@ void main() {
     });
 
     test('표준편차 0인 시리즈는 null', () {
-      expect(
-        runBootstrapSharpeCi(dailyReturns: List.filled(30, 0.01)),
-        isNull,
-      );
+      expect(runBootstrapSharpeCi(dailyReturns: List.filled(30, 0.01)), isNull);
     });
 
     test('결과에 NaN/Infinity가 없다', () {
@@ -122,10 +120,7 @@ void main() {
 
   group('runWalkForward', () {
     test('40건 미만이면 null', () {
-      expect(
-        runWalkForward(dailyReturns: List.filled(39, 0.001)),
-        isNull,
-      );
+      expect(runWalkForward(dailyReturns: List.filled(39, 0.001)), isNull);
     });
 
     test('단조 양의 수익률 시리즈의 일관성은 1.0', () {
@@ -133,7 +128,20 @@ void main() {
       final result = runWalkForward(dailyReturns: series, segments: 4);
       expect(result, isNotNull);
       expect(result!.consistencyRate, 1.0);
-      expect(result.segmentSharpes.every((s) => s > 0), isTrue);
+      expect(result.segmentSharpes.every((s) => s != null && s > 0), isTrue);
+    });
+
+    test('무변동 구간은 음수 구간으로 세지 않고, 두 구간 미만이면 비교하지 않는다', () {
+      final mixed = runWalkForward(
+        dailyReturns: [
+          ...List.filled(20, 0.0),
+          ..._monotonicPositiveSeries(length: 40),
+        ],
+        segments: 3,
+      )!;
+      expect(mixed.segmentSharpes.first, isNull);
+      expect(mixed.consistencyRate, 1);
+      expect(runWalkForward(dailyReturns: List.filled(80, .001)), isNull);
     });
 
     test('구간이 20건 미만이 되지 않도록 segments를 자동으로 줄인다', () {
@@ -148,7 +156,7 @@ void main() {
       final series = _monotonicPositiveSeries();
       final result = runWalkForward(dailyReturns: series);
       for (final s in result!.segmentSharpes) {
-        expect(s.isFinite, isTrue);
+        expect(s?.isFinite, isTrue);
       }
       expect(result.consistencyRate.isFinite, isTrue);
     });
@@ -174,14 +182,8 @@ void main() {
 
   group('경계 입력', () {
     test('전부 0인 수익률은 null(표준편차 0)', () {
-      expect(
-        runPermutationTest(dailyReturns: List.filled(30, 0.0)),
-        isNull,
-      );
-      expect(
-        runBootstrapSharpeCi(dailyReturns: List.filled(30, 0.0)),
-        isNull,
-      );
+      expect(runPermutationTest(dailyReturns: List.filled(30, 0.0)), isNull);
+      expect(runBootstrapSharpeCi(dailyReturns: List.filled(30, 0.0)), isNull);
     });
   });
 }

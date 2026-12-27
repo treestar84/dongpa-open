@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:trade_bot/core/error.dart';
 import 'package:trade_bot/data/dongpa/dongpa_operating_store.dart';
 import 'package:trade_bot/data/orders/broker_observation_store.dart';
+import 'package:trade_bot/data/orders/live_capital_guard.dart';
 import 'package:trade_bot/data/orders/sqlite_tracked_order_store.dart';
 import 'package:trade_bot/data/orders/order_journal_backup.dart';
 import 'package:trade_bot/data/policy/account_policy_documents.dart';
@@ -145,6 +146,30 @@ Future<void> runCapitalSafetyScenario(Database db, String noLegacyPath) async {
       maxQty: 100,
     ),
   );
+
+  // Check the two live evidence gates independently of plan/approval expiry.
+  final justBefore = now.add(const Duration(milliseconds: 119999));
+  final boundary = now.add(const Duration(minutes: 2));
+  await enforceLiveCapitalGuard(
+    db,
+    scope.key,
+    order('current'),
+    [],
+    justBefore,
+  );
+  await liveCapitalEvidenceDigest(db, scope.key, now: justBefore);
+  for (final invalid in [now.subtract(const Duration(seconds: 1)), boundary]) {
+    await expectLater(
+      enforceLiveCapitalGuard(db, scope.key, order('invalid'), [], invalid),
+      throwsA(isA<BusinessError>()),
+    );
+    await expectLater(
+      liveCapitalEvidenceDigest(db, scope.key, now: invalid),
+      throwsA(isA<BusinessError>()),
+    );
+  }
+  expect(await db.query('order_approvals'), isEmpty);
+  expect(await tracked.heldCashReservations(), isEmpty);
 
   // Holdings 80 + order 82.40 + costs exceed revised cap; no partial intent.
   await budget(100);

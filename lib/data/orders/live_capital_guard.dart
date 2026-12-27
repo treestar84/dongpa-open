@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'package:sqflite/sqflite.dart';
 import '../../core/error.dart';
+import '../../domain/account/account_evidence.dart';
 import '../../domain/account/account_models.dart';
 import '../../domain/orders/order_lifecycle.dart';
 import '../../domain/orders/manual_order_approval.dart';
@@ -143,8 +144,7 @@ Future<void> enforceLiveCapitalGuard(
   if (!observation.reservationsChecked) {
     throw const BusinessError('예약 주문 조회가 완료되지 않았습니다. 예약을 포함해 계좌를 다시 대사하세요.');
   }
-  final age = now.toUtc().difference(observation.observedAt.toUtc());
-  if (age.isNegative || age > const Duration(minutes: 2)) {
+  if (accountEvidenceRemaining(observation.observedAt, now) == Duration.zero) {
     throw const BusinessError('계좌 대사가 만료되었습니다. 다시 조회하세요.');
   }
   // Existing ownership/lot checks in linkOperatingOrder remain required for sells.
@@ -223,8 +223,7 @@ Future<String> liveCapitalEvidenceDigest(
     final seen = observations.isEmpty
         ? null
         : DateTime.tryParse(observations.single['observed_at'] as String);
-    final age = seen == null ? null : now.difference(seen);
-    if (age == null || age.isNegative || age > const Duration(minutes: 2)) {
+    if (seen == null || accountEvidenceRemaining(seen, now) == Duration.zero) {
       throw const BusinessError('전송 직전 계좌 관측이 만료되었습니다. 다시 대사하세요.');
     }
   }

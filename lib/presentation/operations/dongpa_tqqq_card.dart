@@ -268,6 +268,8 @@ class _DongpaTqqqOrderCardState extends ConsumerState<DongpaTqqqOrderCard> {
           ref,
           strategyId: dongpaTqqqStrategyId,
           sourceRef: line.sourceDate,
+          isBuy: line.orderType.startsWith('BUY'),
+          requestedQty: line.qty,
         );
         if (gate.blocked) {
           blockedMessages.add(gate.blockReason ?? '큰루프 조정으로 이 주문은 차단되었습니다.');

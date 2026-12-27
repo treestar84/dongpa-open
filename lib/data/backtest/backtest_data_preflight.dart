@@ -1,6 +1,7 @@
 import '../../core/trading_date.dart';
 import '../../domain/backtest/backtest_data_contract.dart';
 import '../../domain/dongpa/dongpa_types.dart';
+import '../../domain/nyse/nyse_calendar_store.dart';
 import 'us_equity_calendar.dart';
 
 DateTime normalizeBacktestDate(DateTime value) =>
@@ -20,6 +21,7 @@ Set<DateTime> buildObservedClosedWeekdays(List<(DateTime, double)> prices) {
 }
 
 /// 가격을 검증하고 백테스트에 실제로 사용될 범위를 계산한다.
+/// [now] is an ET wall-clock value. Session labels are civil dates.
 ///
 /// 성공 여부와 무관하게 가능한 범위 정보를 반환하려면 입력에 적어도 한 봉이
 /// 필요하다. 빈 입력은 [ArgumentError]로 처리한다.
@@ -109,24 +111,38 @@ BacktestDataCoverage preflightBacktestData({
       ),
     );
   }
-  if (end != null && end.isAfter(availableEnd)) {
-    final lag = calendarDayDifference(end, availableEnd);
-    issues.add(
-      BacktestDataIssue(
-        code: lag <= 4 ? 'LATEST_END_PARTIAL' : 'END_NOT_COVERED',
-        severity: lag <= 4
-            ? BacktestIssueSeverity.warning
-            : BacktestIssueSeverity.blocking,
-        message: lag <= 4
-            ? '요청 종료일의 최신 가격 봉이 아직 없을 수 있습니다.'
-            : '요청 종료일까지 가격 데이터가 없습니다.',
-      ),
-    );
+  if (end != null && !end.isAfter(today)) {
+    final expected = latestCompletedBacktestSession(now, through: end);
+    final missing =
+        policy.requireLatestSessionCoverage &&
+        !normalized.any((bar) => bar.$1 == expected);
+    if (missing) {
+      issues.add(
+        BacktestDataIssue(
+          code: 'END_NOT_COVERED',
+          severity: BacktestIssueSeverity.blocking,
+          message: '요청 기간의 마지막 마감일 ${_dateList([expected])} 종가가 없습니다.',
+        ),
+      );
+    } else if (end.isAfter(availableEnd)) {
+      final blocking =
+          !policy.requireLatestSessionCoverage &&
+          calendarDayDifference(end, availableEnd) > 4;
+      issues.add(
+        BacktestDataIssue(
+          code: blocking ? 'END_NOT_COVERED' : 'LATEST_END_PARTIAL',
+          severity: blocking
+              ? BacktestIssueSeverity.blocking
+              : BacktestIssueSeverity.warning,
+          message: blocking
+              ? '요청 종료일까지 가격 데이터가 없습니다.'
+              : '종료일 직전의 마감 종가 ${_dateList([availableEnd])}까지 계산합니다.',
+        ),
+      );
+    }
   }
   if (requestedEnd == null && fetchedAtUtc != null) {
-    final age = today
-        .difference(normalizeBacktestDate(fetchedAtUtc.toLocal()))
-        .inHours;
+    final age = now.toUtc().difference(fetchedAtUtc.toUtc()).inHours;
     if (age >= 20) {
       issues.add(
         const BacktestDataIssue(
@@ -148,7 +164,7 @@ BacktestDataCoverage preflightBacktestData({
   }
 
   if (policy.requireLatestSessionCoverage && requestedEnd == null) {
-    final expected = _latestCompletedTradingSession(today);
+    final expected = latestCompletedBacktestSession(now);
     if (availableEnd.isBefore(expected)) {
       issues.add(
         BacktestDataIssue(
@@ -312,12 +328,16 @@ BacktestDataCoverage preflightBacktestData({
   );
 }
 
-/// 장중·장 마감 시간대 차이로 오탐하지 않도록 오늘은 완료 세션에서
-/// 제외한다. 주말·휴장일에는 그 직전 거래일을 반환한다.
-DateTime _latestCompletedTradingSession(DateTime today) {
-  var cursor = UsEquityBacktestCalendar.isTradingDay(today)
+/// Last completed US session, including an early close when applicable.
+DateTime latestCompletedBacktestSession(DateTime nowEt, {DateTime? through}) {
+  final today = normalizeBacktestDate(nowEt);
+  var cursor =
+      nowEt.hour * 60 + nowEt.minute < NyseCalendarStore.closeMinute(today)
       ? shiftCivilDate(today, -1)
       : today;
+  if (through != null && normalizeBacktestDate(through).isBefore(cursor)) {
+    cursor = normalizeBacktestDate(through);
+  }
   while (!UsEquityBacktestCalendar.isTradingDay(cursor)) {
     cursor = shiftCivilDate(cursor, -1);
   }

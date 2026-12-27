@@ -66,7 +66,7 @@ class _SimulateArgs {
   final DateTime today;
 }
 
-List<SimRow> _simulateIsolate(_SimulateArgs args) => simulate(
+List<SimRow> _simulateIsolate(_SimulateArgs args) => simulateFundedHistory(
   args.config,
   args.prices,
   args.weekModes,
@@ -418,17 +418,6 @@ DateTime _addMonths(DateTime date, int months) {
   return DateTime(year, month, day);
 }
 
-/// [prices]에서 [after]보다 엄격히 뒤에 오는 가장 이른 거래일. 없으면 null.
-DateTime? _nextTradingDay(List<(DateTime, double)> prices, DateTime after) {
-  DateTime? best;
-  for (final (date, _) in prices) {
-    if (date.isAfter(after) && (best == null || date.isBefore(best))) {
-      best = date;
-    }
-  }
-  return best;
-}
-
 /// 롤링 train/validate 창으로 워크포워드 검증을 수행한다. 각 창에서
 /// train 구간 내 그리드 최적 후보를 찾고, 그 후보와 base 설정 모두를
 /// validate 구간(out-of-sample)에 적용해 성적을 비교한다. **자동 적용
@@ -454,10 +443,10 @@ Future<WalkForwardResult> runWalkForward({
     // train은 today=trainEnd까지(포함) 시뮬레이션하므로, validate 시작을
     // trainEnd로 두면 trainEnd 봉이 train·validate 양쪽에 중복된다. 경계를
     // 배타로 만들기 위해 validate를 trainEnd 다음 거래일부터 시작한다.
-    final validateStart = _nextTradingDay(
-      prices,
-      trainBoundary.subtract(const Duration(days: 1)),
-    );
+    final validateStart = prices
+        .where((p) => !p.$1.isBefore(trainBoundary))
+        .map((p) => p.$1)
+        .firstOrNull;
     if (validateStart == null) break;
     final validateBoundary = _addMonths(validateStart, validateMonths);
     final validateEnd = prices

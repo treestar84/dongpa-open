@@ -5,6 +5,7 @@
 // Kelly)로 구현했다.
 import 'dart:math' as math;
 
+import '../../core/trading_date.dart';
 import '../dongpa/dongpa_types.dart';
 import 'backtest_series.dart';
 
@@ -25,6 +26,7 @@ class BacktestStats {
     required this.maxConsecutiveWins,
     required this.maxConsecutiveLosses,
     required this.tradeCount,
+    this.cashBlockedBuys = 0,
     this.annualVolatility = 0,
     this.exposureTimeRate = 0,
     this.avgHoldingDays = 0,
@@ -43,7 +45,7 @@ class BacktestStats {
   /// 구간 전체 수익률 = (종료자산 - 시작자산) / 시작자산.
   final double totalReturnRate;
 
-  /// 연복리수익률. 시작/종료 자산이 모두 양수이고 구간이 1년 미상일 때만
+  /// 연복리수익률. 시작/종료 자산이 모두 양수이고 구간이 1년 이상일 때만
   /// 복리 환산하며, 그 외에는 [totalReturnRate]로 폴백한다.
   final double cagr;
 
@@ -84,6 +86,7 @@ class BacktestStats {
 
   /// 청산이 완료된 트레이드 수(realizedPnl != null인 행 수).
   final int tradeCount;
+  final int cashBlockedBuys;
 
   /// 일수익률 표본표준편차 × √tradingDaysPerYear.
   final double annualVolatility;
@@ -102,10 +105,10 @@ class BacktestStats {
   final double avgWinPnl;
   final double avgLossPnl;
 
-  /// 기대값 = winRate×avgWinPnl + (1−winRate)×avgLossPnl.
+  /// 거래당 평균 실현손익. 본전 거래도 손익 0으로 표본에 포함한다.
   final double expectancy;
 
-  /// Kelly 비중 = winRate − (1−winRate)/(avgWinPnl/|avgLossPnl|). 경계값
+  /// Kelly는 손익이 0인 거래를 제외한 승패 비율로 계산한다. 경계값
   /// 처리는 [_kellyFraction] 참조(승리 없음→0, 손실 표본 없음→1 상한 캡).
   final double kellyFraction;
 
@@ -163,30 +166,26 @@ BacktestStats computeStatsFromSeries(
     );
   }
 
-  final equity = equityPoints.map((e) => e.equity).toList(growable: false);
-  final startEquity = equity.first;
-  final endEquity = equity.last;
+  final startEquity = equityPoints.first.equity;
+  final endEquity = equityPoints.last.equity;
   final totalReturnRate = startEquity == 0
       ? 0.0
       : (endEquity - startEquity) / startEquity;
 
-  final spanDays = equityPoints.last.date
-      .difference(equityPoints.first.date)
-      .inDays;
+  final spanDays = calendarDayDifference(
+    equityPoints.last.date,
+    equityPoints.first.date,
+  );
   final years = spanDays / 365.0;
   final isAnnualized = spanDays >= 365 && startEquity > 0 && endEquity > 0;
   final cagr = isAnnualized
       ? math.pow(endEquity / startEquity, 1 / years).toDouble() - 1.0
       : totalReturnRate;
 
-  final dailyReturns = <double>[];
-  for (var i = 1; i < equity.length; i++) {
-    final prev = equity[i - 1];
-    dailyReturns.add(prev == 0 ? 0.0 : (equity[i] - prev) / prev);
-  }
-
+  final dailyReturns = series.dailyReturns;
   final meanDaily = _mean(dailyReturns);
-  final stdDaily = _stdSample(dailyReturns, meanDaily);
+  final measured = _stdSample(dailyReturns, meanDaily);
+  final stdDaily = measured < 1e-9 ? 0.0 : measured;
   final rfDaily = riskFreeRate / tradingDaysPerYear;
   final sharpe = stdDaily == 0
       ? 0.0
@@ -202,21 +201,9 @@ BacktestStats computeStatsFromSeries(
       : ((meanDaily - rfDaily) / downsideDeviation) *
             math.sqrt(tradingDaysPerYear);
 
-  var peak = equity.first;
-  var maxDrawdownRate = 0.0;
-  var underwaterDays = 0;
-  var maxDrawdownDays = 0;
-  for (final e in equity) {
-    if (e >= peak) {
-      peak = e;
-      underwaterDays = 0;
-    } else {
-      underwaterDays++;
-      final dd = peak == 0 ? 0.0 : (peak - e) / peak;
-      if (dd > maxDrawdownRate) maxDrawdownRate = dd;
-      if (underwaterDays > maxDrawdownDays) maxDrawdownDays = underwaterDays;
-    }
-  }
+  final drawdown = summarizeDrawdown(equityPoints);
+  final maxDrawdownRate = drawdown.depth;
+  final maxDrawdownDays = drawdown.longestUnderwater;
 
   final calmar = maxDrawdownRate == 0
       ? (cagr > 0 ? double.infinity : 0.0)
@@ -235,13 +222,9 @@ BacktestStats computeStatsFromSeries(
       : (meanTrade / stdTrade) * math.sqrt(tradeCount);
 
   double? meanProfitPValue;
-  if (tradeCount >= 2) {
-    if (stdTrade == 0) {
-      meanProfitPValue = meanTrade > 0 ? 0.0 : (meanTrade == 0 ? 0.5 : 1.0);
-    } else {
-      final z = meanTrade / (stdTrade / math.sqrt(tradeCount));
-      meanProfitPValue = 1.0 - _normalCdf(z);
-    }
+  if (tradeCount >= 2 && stdTrade > 0) {
+    final z = meanTrade / (stdTrade / math.sqrt(tradeCount));
+    meanProfitPValue = 1.0 - _normalCdf(z);
   }
 
   final wins = trades.where((p) => p > 0).toList(growable: false);
@@ -257,7 +240,16 @@ BacktestStats computeStatsFromSeries(
   var maxConsecutiveLosses = 0;
   var curWins = 0;
   var curLosses = 0;
-  for (final pnl in trades) {
+  // Streaks follow realized exits, breaking same-day ties in entry order.
+  final exits = closedTrades.indexed.toList()
+    ..sort((a, b) {
+      final byExit = (a.$2.exitDate ?? a.$2.entryDate).compareTo(
+        b.$2.exitDate ?? b.$2.entryDate,
+      );
+      return byExit == 0 ? a.$1.compareTo(b.$1) : byExit;
+    });
+  for (final (_, trade) in exits) {
+    final pnl = trade.pnl!;
     if (pnl > 0) {
       curWins++;
       curLosses = 0;
@@ -293,9 +285,9 @@ BacktestStats computeStatsFromSeries(
   final avgWinPnl = _mean(wins);
   final avgLossPnl = _mean(losses);
 
-  final expectancy = winRate * avgWinPnl + (1 - winRate) * avgLossPnl;
+  final outcomes = wins.length + losses.length;
   final kellyFraction = _kellyFraction(
-    winRate: winRate,
+    winRate: outcomes == 0 ? 0 : wins.length / outcomes,
     avgWinPnl: avgWinPnl,
     avgLossPnl: avgLossPnl,
   );
@@ -315,6 +307,7 @@ BacktestStats computeStatsFromSeries(
     maxConsecutiveWins: maxConsecutiveWins,
     maxConsecutiveLosses: maxConsecutiveLosses,
     tradeCount: tradeCount,
+    cashBlockedBuys: series.cashBlockedBuys,
     annualVolatility: annualVolatility,
     exposureTimeRate: exposureTimeRate,
     avgHoldingDays: avgHoldingDays,
@@ -322,7 +315,7 @@ BacktestStats computeStatsFromSeries(
     worstTradePnl: worstTradePnl,
     avgWinPnl: avgWinPnl,
     avgLossPnl: avgLossPnl,
-    expectancy: expectancy,
+    expectancy: meanTrade,
     kellyFraction: kellyFraction,
     spanDays: spanDays,
     isAnnualized: isAnnualized,

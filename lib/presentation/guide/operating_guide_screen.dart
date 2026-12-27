@@ -10,6 +10,7 @@ import '../settings/settings_tab.dart';
 import '../shell/app_drawer.dart';
 import '../shell/nav_state.dart';
 import '../theme/colors.dart';
+import '../widgets/korean_text.dart';
 import '../today/today_execution_status.dart';
 import '../today/today_tab.dart' show refreshTodayData;
 import 'easy_start_guide.dart';
@@ -176,7 +177,7 @@ class _OperatingGuideScreenState extends ConsumerState<OperatingGuideScreen> {
     }
     return Scaffold(
       appBar: AppBar(
-        title: Text(title),
+        title: FittedBox(fit: BoxFit.scaleDown, child: Text(title)),
         actions: [
           if (!progress.showsIntro && progress.finished && step != null)
             IconButton(
@@ -253,7 +254,7 @@ class _GuideReader extends StatelessWidget {
         const SizedBox(height: 24),
         Semantics(
           header: true,
-          child: Text(step.title, style: theme.textTheme.headlineMedium),
+          child: KoreanText(step.title, style: theme.textTheme.headlineMedium),
         ),
         const SizedBox(height: 14),
         Text(step.instruction, style: body),
@@ -339,7 +340,7 @@ class _GuideContents extends StatelessWidget {
               ListTile(
                 key: ValueKey('guide-index-${step.name}'),
                 leading: Text('${step.index + 1}'),
-                title: Text(step.title),
+                title: KoreanText(step.title),
                 selected: current == step,
                 subtitle: current == step ? const Text('읽던 단계') : null,
                 onTap: () => Navigator.of(context).pop(step),
@@ -372,7 +373,7 @@ class _DailyRoutine extends StatelessWidget {
         ListTile(
           contentPadding: EdgeInsets.zero,
           title: Text(timing),
-          subtitle: Text(step.title),
+          subtitle: KoreanText(step.title),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => onStep(step),
         ),
@@ -387,7 +388,7 @@ class _DailyRoutine extends StatelessWidget {
             GuideStep.maintain,
           ])
             ListTile(
-              title: Text(step.title),
+              title: KoreanText(step.title),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => onStep(step),
             ),

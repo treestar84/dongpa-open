@@ -398,6 +398,11 @@ Future<void> _pumpSection(
 
 void main() {
   setUpAll(tz.initializeTimeZones);
+  // The widget test binding has no initial lifecycle event.
+  setUp(
+    () => TestWidgetsFlutterBinding.ensureInitialized()
+        .handleAppLifecycleStateChanged(AppLifecycleState.resumed),
+  );
   setUp(() {
     // 인증(로컬 인증) 채널을 항상 성공으로 mock — 게이트 오픈에 필요.
     TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger
@@ -506,7 +511,7 @@ void main() {
     await tester.ensureVisible(find.byKey(const ValueKey('live-order-submit')));
     await tester.tap(find.byKey(const ValueKey('live-order-submit')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('매도 제출').last);
+    await tester.tap(find.text('모의 지정가 매도 제출').last);
     await tester.pumpAndSettle();
 
     expect(fixtures.kisRepository.submitCount, 1);
@@ -516,13 +521,14 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('복구 가능한 주문 실패'), findsOneWidget);
-    expect(find.textContaining('mock submit failed'), findsWidgets);
+    expect(find.textContaining('주문 처리 상태를 확인하세요'), findsWidgets);
+    expect(find.textContaining('mock submit failed'), findsNothing);
     expect(find.byKey(const ValueKey('live-order-retry')), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('live-order-retry')));
     await tester.pumpAndSettle();
     expect(find.text('매도 주문 확인'), findsOneWidget);
-    await tester.tap(find.text('매도 제출').last);
+    await tester.tap(find.text('모의 지정가 매도 제출').last);
     await tester.pumpAndSettle();
 
     expect(fixtures.kisRepository.submitCount, 2);

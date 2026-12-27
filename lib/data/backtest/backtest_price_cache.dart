@@ -45,6 +45,8 @@ class BacktestPriceCache {
       if (!file.existsSync()) return null;
       final json =
           jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      // Pre-v2 entries did not establish currency, market or bar frequency.
+      if (json['version'] != 2 || json['symbol'] != symbol) return null;
       final fetchedAt = DateTime.parse(json['fetched_at'] as String);
       final rawPrices = json['prices'] as List;
       final prices = rawPrices
@@ -63,6 +65,7 @@ class BacktestPriceCache {
   }) async {
     final file = await _file(symbol);
     final json = {
+      'version': 2,
       'symbol': symbol,
       'fetched_at': (fetchedAtUtc ?? DateTime.now().toUtc()).toIso8601String(),
       'prices': prices.map((p) => [p.$1, p.$2]).toList(),

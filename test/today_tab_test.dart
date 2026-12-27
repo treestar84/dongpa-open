@@ -1,8 +1,13 @@
+import 'dart:async';
 import 'package:trade_bot/domain/broker/broker_types.dart';
+import '../integration_test/ticket_sample.dart';
+import '../integration_test/market_sample.dart';
 import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:trade_bot/providers/account_reconciliation_provider.dart';
+import 'package:trade_bot/providers/dongpa_operating_provider.dart';
 import 'package:trade_bot/data/account/account_reconciliation.dart';
 import 'package:trade_bot/domain/orders/manual_order_approval.dart';
+import 'package:trade_bot/domain/orders/order_lifecycle.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -32,6 +37,7 @@ import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
 import 'package:trade_bot/domain/performance/daily_performance.dart';
 import 'package:trade_bot/domain/protections/protection_config.dart';
 import 'package:trade_bot/presentation/today/today_tab.dart';
+import 'package:trade_bot/presentation/widgets/korean_text.dart';
 import 'package:trade_bot/providers/bondief_provider.dart';
 import 'package:trade_bot/providers/bondsgov_provider.dart';
 import 'package:trade_bot/providers/gold_gld_provider.dart';
@@ -552,8 +558,97 @@ final _realMismatchedAccountSnapshot = AccountSnapshot(
   filledOrders: const [],
 );
 
+// These fakes only collect requests in memory. No broker client is constructed.
+class _LiveTicketGateway extends _FakeKisRepository {
+  @override
+  bool get isMock => false;
+  @override
+  String get accountNo => '00000000';
+
+  Future<OrderableAmount> Function()? buyingPower;
+  @override
+  Future<OrderableAmount> getOrderableAmount({
+    required String symbol,
+    required String exchange,
+    required String price,
+  }) async {
+    if (buyingPower == null) {
+      return super.getOrderableAmount(
+        symbol: symbol,
+        exchange: exchange,
+        price: price,
+      );
+    }
+    orderableCount++;
+    return buyingPower!();
+  }
+}
+
+Future<ProviderContainer> _showLiveTicket(
+  WidgetTester tester,
+  _LiveTicketGateway gateway, {
+  List<Override> overrides = const [],
+  double scale = 1,
+  bool halted = false,
+  List<TrackedOrder> orders = const [],
+}) async {
+  await tester.binding.setSurfaceSize(Size(scale > 1 ? 320 : 420, 850));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        ...sampleTicketOverrides(halted: halted, orders: orders),
+        orderSubmissionRepositoryProvider('dongpa_soxl').overrideWith((
+          ref,
+        ) async {
+          ref.keepAlive();
+          return gateway;
+        }),
+        ...overrides,
+      ],
+      child: MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+        home: const Scaffold(body: TodayTab()),
+      ),
+    ),
+  );
+  final container = ProviderScope.containerOf(
+    tester.element(find.byType(TodayTab)),
+    listen: false,
+  );
+  container.read(sampleTimeProvider.notifier).state = sampleNow;
+  await tester.pumpAndSettle();
+  return container;
+}
+
+Future<void> _openLiveTicket(WidgetTester tester) async {
+  await Scrollable.ensureVisible(
+    tester.element(find.text('주문 검토')),
+    alignment: .7,
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('주문 검토'));
+  await tester.pumpAndSettle();
+  expect(find.text('실전 LOC 매수 제출'), findsOneWidget);
+  expect(
+    find.text(preventKoreanOrphanWrap('LOC 매수 최종\u00a0확인')),
+    findsOneWidget,
+  );
+  expect(find.byKey(const ValueKey('today-confirm-validity')), findsOneWidget);
+}
+
 void main() {
   setUpAll(tz.initializeTimeZones);
+  // The widget test binding has no initial lifecycle event.
+  setUp(
+    () => TestWidgetsFlutterBinding.ensureInitialized()
+        .handleAppLifecycleStateChanged(AppLifecycleState.resumed),
+  );
 
   testWidgets('Today shows selected strategy banner on top', (tester) async {
     await tester.binding.setSurfaceSize(const Size(800, 1800));
@@ -603,9 +698,16 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('선택 전략 · 동파법 SOXL'), findsOneWidget);
+    expect(find.byKey(const ValueKey('today-verify-strategy')), findsOneWidget);
     expect(find.byKey(const ValueKey('today-soxl-price')), findsNothing);
     final reference = find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거');
-    await tester.ensureVisible(reference);
+    await tester.scrollUntilVisible(
+      reference,
+      280,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(reference), alignment: .4);
+    await tester.pumpAndSettle();
     await tester.tap(reference);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('today-soxl-price')), findsOneWidget);
@@ -725,13 +827,20 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('오늘 승인 항목'), findsOneWidget);
-    expect(find.text('승인 대기 3개'), findsOneWidget);
+    expect(find.text('검토 가능 2개 · 보류 1개'), findsOneWidget);
+    expect(find.textContaining('KIS 모의 주문에서는 MOC'), findsOneWidget);
+    expect(
+      tester
+          .widget<ElevatedButton>(find.widgetWithText(ElevatedButton, '보류'))
+          .onPressed,
+      isNull,
+    );
     expect(find.text('매수 LOC'), findsWidgets);
     expect(find.text('매도 LOC'), findsWidgets);
     expect(find.text('매도 MOC'), findsWidgets);
     expect(find.text(r'SOXL · 3주 · $42.50'), findsOneWidget);
     expect(find.text(r'SOXL · 2주 · $48.25'), findsOneWidget);
-    expect(find.text('승인'), findsWidgets);
+    expect(find.text('주문 검토'), findsWidgets);
     expect(find.text('거절'), findsWidgets);
 
     final referenceTile = find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거');
@@ -842,7 +951,10 @@ void main() {
     await tester.tap(find.byKey(approveKey));
     await tester.pumpAndSettle();
 
-    expect(find.text('LOC 매수 승인'), findsOneWidget);
+    expect(
+      find.text(preventKoreanOrphanWrap('지정가 매수 최종\u00a0확인')),
+      findsOneWidget,
+    );
     expect(find.text('SOXL'), findsWidgets);
     expect(find.text('LOC 매수'), findsWidgets);
     expect(find.text(r'$42.50'), findsWidgets);
@@ -857,7 +969,7 @@ void main() {
     expect(find.text('AMEX'), findsWidgets);
     expect(find.textContaining('모의투자는 KIS 공식 제약상 LOC'), findsOneWidget);
 
-    await tester.tap(find.text('LOC 매수 제출'));
+    await tester.tap(find.text('모의 지정가 매수 제출'));
     await tester.pumpAndSettle();
 
     expect(kisRepository.orderableCount, 1);
@@ -870,7 +982,7 @@ void main() {
     expect(kisRepository.lastPrice, '42.50');
     expect(kisRepository.lastMethod, 'LOC');
     expect(
-      find.text('승인 완료 — KIS LOC 매수 주문 전송됨 (AMEX, TODAY1)'),
+      find.text('KIS 지정가 매수 접수 (AMEX, TODAY1) · 체결 여부는 별도 확인'),
       findsOneWidget,
     );
     // 승인 확정 시 햅틱 피드백 1회.
@@ -918,7 +1030,7 @@ void main() {
           ),
           kisConfigProvider.overrideWith(
             (ref) async => const KisConfig(
-              environment: 'real',
+              environment: 'mock',
               appkey: 'appkey',
               appsecret: 'secret',
               accountNo: '12345678',
@@ -946,7 +1058,7 @@ void main() {
     await tester.ensureVisible(find.byKey(sellApproveKey));
     await tester.tap(find.byKey(sellApproveKey));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('LOC 매도 제출'));
+    await tester.tap(find.text('모의 지정가 매도 제출'));
     await tester.pumpAndSettle();
 
     expect(kisRepository.submitCount, 1);
@@ -964,7 +1076,10 @@ void main() {
     expect(find.textContaining('자전거래 방지'), findsOneWidget);
     expect(find.textContaining(r'LOC 매수 $237.00'), findsOneWidget);
     expect(find.textContaining(r'LOC 매도 $190.80'), findsOneWidget);
-    expect(find.text('LOC 매수 승인'), findsNothing);
+    expect(
+      find.text(preventKoreanOrphanWrap('LOC 매수 최종\u00a0확인')),
+      findsNothing,
+    );
     expect(kisRepository.orderableCount, 0);
     expect(kisRepository.submitCount, 1);
     expect(kisRepository.lastApproval, isNotNull);
@@ -1016,7 +1131,7 @@ void main() {
     await tester.tap(find.byKey(rejectKey));
     await tester.pumpAndSettle();
 
-    expect(find.text('거절됨 — KIS 주문을 전송하지 않았습니다.'), findsOneWidget);
+    expect(find.text('거절됨 · 주문을 전송하지 않았습니다.'), findsOneWidget);
     expect(kisRepository.orderableCount, 0);
     expect(kisRepository.submitCount, 0);
   });
@@ -1209,8 +1324,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.textContaining('리얼 주문 차단 — KIS 현재잔고에서 SOXL 거래소 코드를 확인하지 못했습니다'),
-      findsOneWidget,
+      find.textContaining('실전 보류 · 잔고에서 SOXL 거래소(AMEX)를 확인하세요.'),
+      findsWidgets,
     );
     expect(kisRepository.orderableCount, 0);
     expect(kisRepository.submitCount, 0);
@@ -1424,50 +1539,72 @@ void main() {
     expect(kisRepository.submitCount, 0);
   });
 
+  testWidgets('오늘에서 검증 화면을 열고 돌아와도 매수 조회나 제출이 없다', (tester) async {
+    final gateway = _LiveTicketGateway();
+    await _showLiveTicket(tester, gateway);
+    final entry = find.byKey(const ValueKey('today-verify-strategy'));
+    await tester.scrollUntilVisible(
+      entry,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(entry);
+    await tester.pumpAndSettle();
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(find.text('검증·시뮬레이션'), findsOneWidget);
+    expect(find.text('백테스트 랩'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(entry, findsOneWidget);
+    expect(gateway.orderableCount, 0);
+    expect(gateway.submitCount, 0);
+  });
+
+  testWidgets('다른 전략만 계산됐을 때 누락된 전략을 알리고 실전 매수는 보류한다', (tester) async {
+    final gateway = _LiveTicketGateway();
+    final container = await _showLiveTicket(tester, gateway);
+    container.read(sampleMissingPlanProvider.notifier).state = true;
+    await tester.pumpAndSettle();
+    expect(find.text('주문 검토'), findsNothing);
+    expect(find.textContaining('조정 전 주문이 다르거나 없습니다'), findsOneWidget);
+    final note = find.byKey(const ValueKey('coordination-incomplete'));
+    await tester.scrollUntilVisible(
+      note,
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.textContaining('계산에서 제외 · 동파법 SOXL'), findsOneWidget);
+    expect(gateway.orderableCount, 0);
+    expect(gateway.submitCount, 0);
+  });
+
   testWidgets('Today rechecks real approval hours before KIS submit', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(800, 2400));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final kisRepository = _FakeKisRepository();
+    final kisRepository = _LiveTicketGateway();
     var orderSession = UsEquityOrderSession.regular;
     var isMarketClosedDate = false;
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
-          dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
-          accountSnapshotProvider.overrideWith(
-            (ref) async => _matchedAccountSnapshotWithoutPendingOrders,
-          ),
-          kisConfigProvider.overrideWith(
-            (ref) async => const KisConfig(
-              environment: 'real',
-              appkey: 'appkey',
-              appsecret: 'secret',
-              accountNo: '12345678',
-              accountProductCode: '01',
-            ),
-          ),
-          kisRepositoryProvider.overrideWith((ref) async => kisRepository),
-          usEquityOrderSessionProvider.overrideWith((_) => orderSession),
-          usEquityMarketClosedDateProvider.overrideWith(
-            (_) => isMarketClosedDate,
-          ),
-        ],
-        child: const MaterialApp(home: Scaffold(body: TodayTab())),
-      ),
+    await _showLiveTicket(
+      tester,
+      kisRepository,
+      overrides: [
+        usEquityOrderSessionProvider.overrideWith((_) => orderSession),
+        usEquityMarketClosedDateProvider.overrideWith(
+          (_) => isMarketClosedDate,
+        ),
+      ],
+    );
+    await Scrollable.ensureVisible(
+      tester.element(find.text('주문 검토')),
+      alignment: .7,
     );
     await tester.pumpAndSettle();
-
-    const approveKey = ValueKey(
-      'today-approval-approve-0-BUY_LOC-2026-05-15-42.5-3',
-    );
-    await tester.ensureVisible(find.byKey(approveKey));
     orderSession = UsEquityOrderSession.closed;
     isMarketClosedDate = true;
-    await tester.tap(find.byKey(approveKey));
+    await tester.tap(find.text('주문 검토'));
     await tester.pumpAndSettle();
 
     expect(
@@ -1475,7 +1612,10 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('해외 휴장일'), findsOneWidget);
-    expect(find.text('LOC 매수 승인'), findsNothing);
+    expect(
+      find.text(preventKoreanOrphanWrap('LOC 매수 최종\u00a0확인')),
+      findsNothing,
+    );
     expect(kisRepository.orderableCount, 0);
     expect(kisRepository.submitCount, 0);
   });
@@ -1483,57 +1623,237 @@ void main() {
   testWidgets('Today real BUY approval falls back to SOXL canonical exchange', (
     tester,
   ) async {
-    await tester.binding.setSurfaceSize(const Size(800, 2400));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    final kisRepository = _FakeKisRepository();
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
-          dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
-          accountSnapshotProvider.overrideWith((ref) async => null),
-          kisConfigProvider.overrideWith(
-            (ref) async => const KisConfig(
-              environment: 'real',
-              appkey: 'appkey',
-              appsecret: 'secret',
-              accountNo: '12345678',
-              accountProductCode: '01',
-            ),
-          ),
-          kisRepositoryProvider.overrideWith((ref) async => kisRepository),
-          // fail-closed 주문 제출: 안전 게이트 입력을 로드 완료까지 await하므로
-          // 테스트에서도 기본값을 제공해야 제출 경로가 진행된다(과거 fail-open
-          // 시절엔 미로드=off로 간주돼 오버라이드가 불필요했다).
-          strategyRunStatesProvider.overrideWith((ref) async => const []),
-          protectionSettingsProvider.overrideWith(
-            (ref) async => ProtectionSettings.defaults,
-          ),
-          dongpaNowProvider.overrideWith((_) => DateTime.utc(2026, 6, 9, 14)),
-        ],
-        child: const MaterialApp(home: Scaffold(body: TodayTab())),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    const approveKey = ValueKey(
-      'today-approval-approve-0-BUY_LOC-2026-05-15-42.5-3',
-    );
-    await tester.ensureVisible(find.byKey(approveKey));
-    await tester.tap(find.byKey(approveKey));
-    await tester.pumpAndSettle();
-
-    expect(find.text('LOC 매수 승인'), findsOneWidget);
+    final kisRepository = _LiveTicketGateway();
+    await _showLiveTicket(tester, kisRepository);
+    await _openLiveTicket(tester);
     expect(find.text('AMEX'), findsWidgets);
-    await tester.tap(find.text('LOC 매수 제출'));
+    expect(find.text('****0000'), findsWidgets);
+    await tester.tap(find.text('실전 LOC 매수 제출'));
     await tester.pumpAndSettle();
 
     expect(kisRepository.orderableCount, 1);
     expect(kisRepository.submitCount, 1);
     expect(kisRepository.lastApproval, isNotNull);
     expect(kisRepository.lastExchange, 'AMEX');
+    expect(kisRepository.lastApproval?.operatingLineId, 'buy:20261113');
+    expect(kisRepository.lastApproval?.operatingCheckpointId, 'synthetic');
     expect(find.textContaining('리얼 주문 차단'), findsNothing);
+  });
+
+  testWidgets('실제 주문표와 수량이 다르면 검토 전에 원장 확인을 안내한다', (tester) async {
+    final gateway = _LiveTicketGateway();
+    await _showLiveTicket(
+      tester,
+      gateway,
+      overrides: [
+        dongpaOperatingPreviewProvider.overrideWith(
+          (_) async => sampleOperatingPreview(qty: 47),
+        ),
+      ],
+    );
+    expect(find.textContaining('후보 1건이 실제 원장과 다릅니다'), findsOneWidget);
+    expect(find.text('실제 원장 확인'), findsOneWidget);
+    expect(find.text('주문 검토'), findsNothing);
+    expect(gateway.orderableCount, 0);
+    expect(gateway.submitCount, 0);
+  });
+
+  testWidgets('주문 가능 금액 조회 오류는 내부 응답을 노출하지 않는다', (tester) async {
+    final gateway = _LiveTicketGateway();
+    gateway.buyingPower = () async => throw StateError('private-broker-detail');
+    await _showLiveTicket(tester, gateway);
+    await _openLiveTicket(tester);
+    await tester.tap(find.text('실전 LOC 매수 제출'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('조회에 실패해 전송하지 않았습니다'), findsOneWidget);
+    expect(find.textContaining('private-broker-detail'), findsNothing);
+    expect(gateway.submitCount, 0);
+  });
+
+  for (final change in [
+    '금액 조정',
+    '후보 누락',
+    '다른 계좌',
+    '실제 주문표',
+    '백그라운드',
+    '2분 만료',
+  ]) {
+    testWidgets('확인창이 열린 동안 $change 발생 시 다시 확인하고 전송하지 않는다', (tester) async {
+      final gateway = _LiveTicketGateway();
+      final container = await _showLiveTicket(tester, gateway);
+      await _openLiveTicket(tester);
+      switch (change) {
+        case '금액 조정':
+          container.read(sampleBudgetProvider.notifier).state = 500;
+        case '후보 누락':
+          container.read(sampleMissingPlanProvider.notifier).state = true;
+        case '다른 계좌':
+          container.read(sampleAccountProvider.notifier).state = 'other-sample';
+        case '실제 주문표':
+          container.invalidate(dongpaOperatingPreviewProvider);
+        case '백그라운드':
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.paused,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+        case '2분 만료':
+          await tester.pump(const Duration(minutes: 2));
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('실전 LOC 매수 제출'), findsNothing);
+      expect(find.textContaining('전송하지 않았습니다'), findsOneWidget);
+      expect(find.text('취소'), findsOneWidget);
+      expect(gateway.orderableCount, 0);
+      expect(gateway.submitCount, 0);
+    });
+  }
+
+  testWidgets('수량이 같아도 실제 원장일이 직전 거래일과 다르면 보류한다', (tester) async {
+    final gateway = _LiveTicketGateway();
+    await _showLiveTicket(
+      tester,
+      gateway,
+      overrides: [
+        dongpaAccountReconciliationProvider.overrideWith(
+          (_) async => const DongpaAccountReconciliation(
+            localHoldingQty: 0,
+            accountHoldingQty: 0,
+            holdingQtyDiff: 0,
+            localOrderCount: 0,
+            accountPendingOrderCount: 0,
+            matchedOrderCount: 0,
+            pendingOrderDiff: 0,
+            assetDiff: 0,
+            assetsCompared: false,
+            basisAsOf: '20261110',
+          ),
+        ),
+      ],
+    );
+    expect(find.textContaining('원장의 기준일'), findsOneWidget);
+    expect(find.text('실제 원장 확인'), findsOneWidget);
+    expect(find.text('주문 검토'), findsNothing);
+    expect(gateway.orderableCount, 0);
+    expect(gateway.submitCount, 0);
+  });
+
+  for (final halted in [true, false]) {
+    testWidgets('${halted ? 'HALT' : '접수 미확인'} 사유와 기록 확인 경로를 승인 전 표시한다', (
+      tester,
+    ) async {
+      final gateway = _LiveTicketGateway();
+      final unknown = TrackedOrder(
+        id: 'no-receipt',
+        phase: OrderPhase.submitted,
+        method: 'LOC',
+        side: OrderSide.buy,
+        qty: 2,
+        price: 41,
+        createdAt: sampleNow,
+        tradingDate: '20261113',
+        symbol: 'SOXL',
+        exchange: 'AMEX',
+        strategyId: 'dongpa_soxl',
+      );
+      await _showLiveTicket(tester, gateway, halted: halted, orders: [unknown]);
+      expect(
+        find.textContaining(halted ? 'HALT 발동' : '접수 미확인 1건'),
+        findsOneWidget,
+      );
+      expect(find.text('주문 기록 확인'), findsOneWidget);
+      expect(find.text('주문 검토'), findsNothing);
+      expect(
+        tester
+            .widget<ElevatedButton>(find.widgetWithText(ElevatedButton, '보류'))
+            .onPressed,
+        isNull,
+      );
+      expect(gateway.submitCount, 0);
+    });
+  }
+
+  testWidgets('USD 조회 도중 계획 수량이 바뀌면 확인한 수량도 변경한 수량도 보내지 않는다', (tester) async {
+    final gateway = _LiveTicketGateway();
+    final result = Completer<OrderableAmount>();
+    gateway.buyingPower = () => result.future;
+    final container = await _showLiveTicket(tester, gateway);
+    await _openLiveTicket(tester);
+    await tester.tap(find.text('실전 LOC 매수 제출'));
+    await tester.pump();
+    expect(gateway.orderableCount, 1);
+    container.read(sampleBudgetProvider.notifier).state = 500;
+    await tester.pump();
+    result.complete(
+      const OrderableAmount(
+        currency: 'USD',
+        orderableAmountUsd: 9000,
+        maxOrderableQty: 200,
+        exchangeRate: 1300,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('조정 수량'), findsWidgets);
+    expect(gateway.submitCount, 0);
+  });
+
+  testWidgets('제출 전 주문가능금액 조회 중 백그라운드로 전환하면 복귀 후에도 전송하지 않는다', (tester) async {
+    final gateway = _LiveTicketGateway();
+    final result = Completer<OrderableAmount>();
+    gateway.buyingPower = () => result.future;
+    await _showLiveTicket(tester, gateway);
+    await _openLiveTicket(tester);
+    await tester.tap(find.text('실전 LOC 매수 제출'));
+    await tester.pump();
+    expect(gateway.orderableCount, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    result.complete(
+      const OrderableAmount(
+        currency: 'USD',
+        orderableAmountUsd: 9000,
+        maxOrderableQty: 200,
+        exchangeRate: 1300,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('앱 사용이 중단'), findsOneWidget);
+    expect(gateway.submitCount, 0);
+  });
+
+  for (final offer in [
+    ('KRW', 10000.0),
+    ('USD', 1977.59),
+    ('USD', double.nan),
+  ]) {
+    testWidgets('주문 가능 수량만 충분한 경우 거부 $offer', (tester) async {
+      final gateway = _LiveTicketGateway();
+      gateway.buyingPower = () async => OrderableAmount(
+        currency: offer.$1,
+        orderableAmountUsd: offer.$2,
+        maxOrderableQty: 200,
+        exchangeRate: 1300,
+      );
+      await _showLiveTicket(tester, gateway);
+      await _openLiveTicket(tester);
+      await tester.tap(find.text('실전 LOC 매수 제출'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('USD'), findsWidgets);
+      expect(gateway.orderableCount, 1);
+      expect(gateway.submitCount, 0);
+    });
+  }
+
+  testWidgets('작은 화면과 큰 글자에서도 실전 주문 환경과 취소를 확인할 수 있다', (tester) async {
+    final gateway = _LiveTicketGateway();
+    await _showLiveTicket(tester, gateway, scale: 1.75);
+    await _openLiveTicket(tester);
+    expect(find.text('실전 LOC 매수 제출'), findsOneWidget);
+    await tester.tap(find.text('취소'));
+    await tester.pumpAndSettle();
+    expect(gateway.orderableCount, 0);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Today does not compare unsent simulated plans to mock pending', (

@@ -1,13 +1,10 @@
-// 백테스트 검증 패널(모듈 E). 통계 검증 3종(순열검정·부트스트랩 CI·워크포워드)
-// 과 리스크 X-ray를 조밀하게 렌더한다. 모든 값은 report-only이며 표본이
-// 부족한 필드는 0이 아니라 '표본 부족'으로 표시한다(근거 없는 수치 금지).
+// 일별 수익률을 이용한 표본 내 진단과 역사적 손실 분포.
 import 'package:flutter/material.dart';
 
 import '../../domain/backtest/backtest_scenario.dart';
 import '../../domain/backtest/backtest_validation.dart';
 import '../../domain/backtest/risk_xray.dart';
 import '../theme/colors.dart';
-import '../widgets/metric_sentiment.dart';
 
 /// 검증 결과 4종 중 하나라도 있으면 렌더한다. 전부 없으면(짧은 백테스트)
 /// 빈 섹션 대신 아무것도 그리지 않는다.
@@ -38,11 +35,16 @@ class ValidationPanel extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
+        const Text(
+          '일별 수익률로 계산합니다. 재표본은 날짜 간 의존성을 보존하지 않으며 미래 수익 확률을 뜻하지 않습니다.',
+          style: _labelStyle,
+        ),
+        const SizedBox(height: 10),
         _PermutationRow(result: result.permutation),
         const SizedBox(height: 8),
         _BootstrapRow(result: result.bootstrapSharpe),
         const SizedBox(height: 8),
-        _WalkForwardRow(result: result.walkForward),
+        _SegmentRow(result: result.walkForward),
         const SizedBox(height: 12),
         _RiskXraySection(result: result.riskXray),
       ],
@@ -50,15 +52,19 @@ class ValidationPanel extends StatelessWidget {
   }
 }
 
-const _labelStyle = TextStyle(color: AppColors.textMuted, fontSize: 11);
+const _labelStyle = TextStyle(
+  color: AppColors.textSecondary,
+  fontSize: 13,
+  height: 1.45,
+);
 const _valueStyle = TextStyle(
   color: AppColors.textPrimary,
-  fontSize: 12,
+  fontSize: 14,
   fontWeight: FontWeight.w700,
   fontFeatures: [FontFeature.tabularFigures()],
 );
 const _insufficient = Text(
-  '표본 부족',
+  '표본 또는 변동 부족',
   style: TextStyle(color: AppColors.textMuted, fontSize: 12),
 );
 
@@ -70,23 +76,18 @@ class _PermutationRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final r = result;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Wrap(
+      spacing: 12,
+      runSpacing: 4,
       children: [
-        const SizedBox(width: 110, child: Text('순열검정 p', style: _labelStyle)),
-        Expanded(
-          child: r == null
-              ? _insufficient
-              : Text(
-                  '${r.pValue.toStringAsFixed(3)}  ·  ${r.permutations}회',
-                  style: _valueStyle.copyWith(
-                    color: metricValueColor(
-                      MetricKind.permutationPValue,
-                      r.pValue,
-                    ),
-                  ),
-                ),
-        ),
+        const Text('부호 무작위화 검정 p값', style: _labelStyle),
+        if (r == null)
+          _insufficient
+        else
+          Text(
+            '${r.pValue.toStringAsFixed(3)} · ${r.permutations}회',
+            style: _valueStyle,
+          ),
       ],
     );
   }
@@ -100,40 +101,24 @@ class _BootstrapRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final r = result;
-    return Row(
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SizedBox(
-          width: 110,
-          child: Text('부트스트랩 샤프', style: _labelStyle),
-        ),
-        Expanded(
-          child: r == null
-              ? _insufficient
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _CiRangeBar(
-                      low: r.ci95Low,
-                      high: r.ci95High,
-                      observed: r.observedSharpe,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '95% CI ${r.ci95Low.toStringAsFixed(2)} ~ '
-                      '${r.ci95High.toStringAsFixed(2)}  ·  '
-                      '양수확률 ${(r.probPositive * 100).toStringAsFixed(0)}%',
-                      style: _valueStyle.copyWith(
-                        fontSize: 11,
-                        color: metricValueColor(
-                          MetricKind.probPositive,
-                          r.probPositive,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-        ),
+        const Text('샤프 비율의 부트스트랩 95% 구간', style: _labelStyle),
+        if (r == null)
+          _insufficient
+        else ...[
+          _CiRangeBar(
+            low: r.ci95Low,
+            high: r.ci95High,
+            observed: r.observedSharpe,
+          ),
+          Text(
+            '${r.ci95Low.toStringAsFixed(2)} ~ ${r.ci95High.toStringAsFixed(2)}'
+            ' · 재표본 중 샤프 양수 ${(r.probPositive * 100).toStringAsFixed(0)}%',
+            style: _valueStyle,
+          ),
+        ],
       ],
     );
   }
@@ -225,56 +210,35 @@ class _CiRangeBar extends StatelessWidget {
   }
 }
 
-class _WalkForwardRow extends StatelessWidget {
-  const _WalkForwardRow({required this.result});
-
+class _SegmentRow extends StatelessWidget {
+  const _SegmentRow({required this.result});
   final WalkForwardResult? result;
 
   @override
   Widget build(BuildContext context) {
     final r = result;
-    return Row(
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SizedBox(width: 110, child: Text('워크포워드', style: _labelStyle)),
-        Expanded(
-          child: r == null
-              ? _insufficient
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        for (final s in r.segmentSharpes)
-                          Text(
-                            s.toStringAsFixed(2),
-                            style: _valueStyle.copyWith(
-                              fontSize: 11,
-                              color: s > 0
-                                  ? AppColors.positive
-                                  : (s < 0
-                                        ? AppColors.negative
-                                        : AppColors.textPrimary),
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '구간 ${r.segments}개  ·  일관성 '
-                      '${(r.consistencyRate * 100).toStringAsFixed(0)}%',
-                      style: _valueStyle.copyWith(
-                        fontSize: 11,
-                        color: metricValueColor(
-                          MetricKind.consistencyRate,
-                          r.consistencyRate,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+        const Text('구간별 샤프 · 과거부터 순서대로', style: _labelStyle),
+        if (r == null)
+          _insufficient
+        else ...[
+          Text(
+            r.segmentSharpes
+                .map((s) => s?.toStringAsFixed(2) ?? '산출 제외')
+                .join('  /  '),
+            style: _valueStyle,
+          ),
+          Text(
+            '계산 가능한 ${r.segmentSharpes.whereType<double>().length}개 구간 중 '
+            '양수 ${(r.consistencyRate * 100).toStringAsFixed(0)}%',
+            style: _labelStyle,
+          ),
+        ],
+        const Text(
+          '같은 표본을 시간순으로 나눴습니다. 별도 기간에서 재학습·검증하지 않았습니다.',
+          style: _labelStyle,
         ),
       ],
     );
@@ -301,6 +265,11 @@ class _RiskXraySection extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 6),
+        const Text(
+          '일별 손실률 기준입니다. VaR는 손실 분포의 경계이고 ES는 그 경계 이상 손실의 평균입니다. 최대 손실은 더 클 수 있습니다.',
+          style: _labelStyle,
+        ),
+        const SizedBox(height: 8),
         if (r == null)
           _insufficient
         else
@@ -308,11 +277,11 @@ class _RiskXraySection extends StatelessWidget {
             spacing: 16,
             runSpacing: 6,
             children: [
-              _XrayItem(label: 'VaR 95', value: _pct(r.var95)),
-              _XrayItem(label: 'VaR 99', value: _pct(r.var99)),
-              _XrayItem(label: 'ES 95', value: _pct(r.es95)),
-              _XrayItem(label: 'ES 99', value: _pct(r.es99)),
-              _XrayItem(label: '하방편차', value: _pct(r.downsideDeviation)),
+              _XrayItem(label: '일 VaR 95%', value: _pct(r.var95)),
+              _XrayItem(label: '일 VaR 99%', value: _pct(r.var99)),
+              _XrayItem(label: '일 ES 95%', value: _pct(r.es95)),
+              _XrayItem(label: '일 ES 99%', value: _pct(r.es99)),
+              _XrayItem(label: '연 하방편차', value: _pct(r.downsideDeviation)),
               _XrayItem(label: '연변동성', value: _pct(r.annualVolatility)),
               _XrayItem(
                 label: '연간 거래빈도',

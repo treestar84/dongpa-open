@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 
 import '../../core/date_format.dart';
 import '../../core/time.dart';
+import '../../domain/nyse/nyse_calendar_store.dart';
 
 /// A daily candle is keyed by its New York session even when UTC has rolled
 /// into the following day. Require the IANA rules, including daylight time.
@@ -13,8 +14,14 @@ Future<List<(String, double)>> fetchUsDailyPrices(
   Dio dio,
   String symbol,
   int from,
-  int to,
-) async {
+  int to, {
+  DateTime? asOfUtc,
+}) async {
+  // Use the start of the request, even if a retry finishes after the bell.
+  final asOf = toEt(asOfUtc ?? DateTime.now());
+  final today = dateDash(asOf);
+  final closed =
+      asOf.hour * 60 + asOf.minute >= NyseCalendarStore.closeMinute(asOf);
   final response = await dio.get<Map<String, dynamic>>(
     'https://query2.finance.yahoo.com/v8/finance/chart/$symbol'
     '?interval=1d&period1=$from&period2=$to',
@@ -47,6 +54,10 @@ Future<List<(String, double)>> fetchUsDailyPrices(
       throw FormatException('$symbol 일봉에 잘못된 날짜 또는 가격이 있습니다.');
     }
     final day = usPriceDay(ts);
+    if (day.compareTo(today) > 0) {
+      throw FormatException('$symbol 미래 날짜의 일봉을 받았습니다.');
+    }
+    if (day == today && !closed) continue;
     final price = (close * 100).round() / 100;
     if (price <= 0 || (prices.containsKey(day) && prices[day] != price)) {
       throw FormatException('$symbol $day 종가를 하나로 확정할 수 없습니다.');

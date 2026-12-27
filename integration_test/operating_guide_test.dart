@@ -25,6 +25,7 @@ import 'package:trade_bot/presentation/settings/settings_tab.dart';
 import 'package:trade_bot/presentation/shell/app_bottom_nav.dart';
 import 'package:trade_bot/presentation/shell/nav_state.dart';
 import 'package:trade_bot/presentation/theme/app_theme.dart';
+import 'package:trade_bot/presentation/widgets/korean_text.dart';
 import 'package:trade_bot/presentation/today/today_execution_status.dart';
 import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:trade_bot/providers/dongpa_automation_provider.dart';
@@ -163,7 +164,7 @@ void main() {
     final easyNext = find.byKey(const ValueKey('easy-guide-next'));
     final easyOpen = find.byKey(const ValueKey('easy-guide-open'));
     for (final page in EasyGuideStep.values) {
-      expect(find.text(page.title), findsOneWidget);
+      expect(find.text(preventKoreanOrphanWrap(page.title)), findsOneWidget);
       if (page == EasyGuideStep.orders) {
         await t.pageBack();
         await settle();
@@ -182,6 +183,7 @@ void main() {
         EasyGuideStep.balance => '17-easy-balance',
       });
       await tap(easyOpen);
+      if (page == EasyGuideStep.balance) await capture('30-balance');
       if (page == EasyGuideStep.today) {
         expect(find.byType(TodayExecutionStatus), findsOneWidget);
       } else {
@@ -210,7 +212,7 @@ void main() {
     await settle();
     final visited = <GuideTarget>{};
     for (final step in GuideStep.values) {
-      expect(find.text(step.title), findsOneWidget);
+      expect(find.text(preventKoreanOrphanWrap(step.title)), findsOneWidget);
       if (step == GuideStep.limits) await capture('12-guide-limits');
       if (step == GuideStep.adjust) await capture('13-guide-adjust');
       if (visited.add(step.target)) {

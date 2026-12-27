@@ -23,6 +23,9 @@ import '../../providers/order_coordinator_provider.dart'
 import '../../providers/notification_provider.dart';
 import '../../providers/security_provider.dart';
 import '../widgets/status_chip.dart';
+import '../widgets/order_review_action.dart';
+import '../widgets/money_text.dart';
+import '../../providers/order_color_mode_provider.dart';
 import '../widgets/section_card.dart';
 import '../verification/verification_page.dart';
 import '../theme/colors.dart';
@@ -372,34 +375,26 @@ class _DongpaLiveOrderSectionState extends ConsumerState<_AccountOrderForm> {
           );
           final requestedQty = int.tryParse(draft.qty) ?? 0;
           if (!mounted) return;
-          final requiredUsd =
-              (double.tryParse(draft.price) ?? double.infinity) * requestedQty;
-          if (requestedQty <= 0 ||
-              !requiredUsd.isFinite ||
-              requiredUsd <= 0 ||
-              orderableCheck.currency.trim().toUpperCase() != 'USD' ||
-              !orderableCheck.orderableAmountUsd.isFinite ||
-              orderableCheck.orderableAmountUsd < requiredUsd ||
-              orderableCheck.maxOrderableQty < requestedQty) {
+          if (!coversBuy(orderableCheck, draft.price, requestedQty)) {
             setState(() {
               _resultOk = false;
               _resultMessage =
-                  '매수 가능 예수금 부족 또는 통화 미확인 — 최대 ${orderableCheck!.maxOrderableQty}주. RP 보유액은 주문 현금이 아닙니다. 한투 앱에서 RP 매도 완료와 USD 주문 가능 금액을 확인한 뒤 USD 잔액을 재조회하세요. 이 앱은 RP를 매도하지 않습니다.';
+                  '주문 가능 USD 금액 또는 수량을 확인하세요. 증권사 앱에서 잔액을 확인한 뒤 다시 조회하세요.';
               _lastOrderableCheck = orderableCheck;
             });
             return;
           }
-        } catch (e) {
+        } catch (_) {
           if (!mounted) return;
           setState(() {
             _resultOk = false;
-            _resultMessage = '주문가능조회 실패: $e';
+            _resultMessage = '주문 가능 금액 조회에 실패해 전송하지 않았습니다. 계좌 연결을 확인하세요.';
           });
           return;
         }
       }
       setState(() => _lastOrderableCheck = orderableCheck);
-      final confirmed = await _showConfirmDialog(brokerConfig, draft);
+      final confirmed = await _showConfirmDialog(draft, repo);
       if (!confirmed || !mounted) {
         return;
       }
@@ -420,7 +415,8 @@ class _DongpaLiveOrderSectionState extends ConsumerState<_AccountOrderForm> {
         final orderDate = dateCompact(ref.read(orderClockProvider)());
         final result = await submitManuallyApprovedOrder(
           repo,
-          approvedAt: DateTime.now(),
+          approvedAt: ref.read(orderClockProvider)(),
+          verifySession: captureManualSession(ref),
           symbol: draft.symbol,
           exchange: draft.exchange,
           side: draft.side,
@@ -433,7 +429,7 @@ class _DongpaLiveOrderSectionState extends ConsumerState<_AccountOrderForm> {
         setState(() {
           _resultOk = true;
           _resultMessage =
-              '주문 접수 — 주문번호 ${result.orderNo}  (${result.orderTime})';
+              '주문 접수 · ${result.orderNo} (${result.orderTime}) · 체결 여부는 별도 확인';
           _liveOrderLogs.insert(
             0,
             _LiveOrderLogEntry(
@@ -484,7 +480,7 @@ class _DongpaLiveOrderSectionState extends ConsumerState<_AccountOrderForm> {
           _resultMessage = '주문 실패: ${formatOrderSubmitFailure(e)}';
           _lastFailure = _LiveOrderFailure(
             draft: draft,
-            error: '$e',
+            error: formatOrderSubmitFailure(e),
             retryRequiresFreshConfirmation: brokerConfig?.isMock != true,
           );
         });
@@ -578,8 +574,8 @@ class _DongpaLiveOrderSectionState extends ConsumerState<_AccountOrderForm> {
   }
 
   Future<bool> _showConfirmDialog(
-    BrokerConfigStatus? brokerConfig,
     _LiveOrderDraft draft,
+    BrokerAccountRepository gateway,
   ) async {
     // 재시도(retry) 시 실제 제출은 실패 당시 저장된 draft를 그대로 쓴다.
     // 위젯 컨트롤러(_symbolCtrl 등)를 여기서 읽으면, 실패 후 사용자가 폼을
@@ -587,7 +583,10 @@ class _DongpaLiveOrderSectionState extends ConsumerState<_AccountOrderForm> {
     final isBuy = draft.side == 'buy';
     final symbol = draft.symbol;
     final qty = draft.qty;
-    final color = isBuy ? AppColors.buy : AppColors.sell;
+    final color = ref.read(orderColorModeProvider).sideColor(isBuy: isBuy);
+    final cents = quotedOrderCents(draft.price, int.tryParse(qty) ?? 0);
+    final method = gateway.displayedMethod(draft.method);
+    final mockLimit = method != draft.method;
     final label = isBuy ? '매수' : '매도';
     final sourceLabel = draft.source;
     final accountLabel = draft.account;
@@ -602,22 +601,38 @@ class _DongpaLiveOrderSectionState extends ConsumerState<_AccountOrderForm> {
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
             ),
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 24,
+            ),
             title: Text(
               '$label 주문 확인',
-              style: TextStyle(color: color, fontWeight: FontWeight.bold),
+              style: TextStyle(
+                color: color,
+                fontSize: 19,
+                fontWeight: FontWeight.bold,
+              ),
             ),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                _DialogRow('환경', environmentLabel),
+                _DialogRow('계좌', accountLabel),
                 _DialogRow('종목', symbol),
-                _DialogRow('소스', sourceLabel),
-                _DialogRow('방식', draft.method),
+                _DialogRow('방식', method),
                 _DialogRow('거래소', draft.exchange),
                 _DialogRow('수량', '$qty주'),
                 _DialogRow('가격', draft.priceLabel),
-                _DialogRow('계좌', accountLabel),
-                _DialogRow('환경', environmentLabel),
+                _DialogRow(
+                  '주문 금액',
+                  draft.method == 'MOC'
+                      ? '종가 체결 시 결정'
+                      : cents != null
+                      ? '${formatUsd(cents / 100)} · 비용 제외'
+                      : '확인 필요',
+                ),
+                _DialogRow('출처', sourceLabel),
                 if (orderableCheck != null) ...[
                   _DialogRow(
                     '주문가능',
@@ -627,9 +642,7 @@ class _DongpaLiveOrderSectionState extends ConsumerState<_AccountOrderForm> {
                 if (draft.sourceDate != null)
                   _DialogRow('후보 기준일', draft.sourceDate!),
                 if (draft.reason != null) _DialogRow('후보 근거', draft.reason!),
-                if (brokerConfig?.brokerId == BrokerId.kis &&
-                    draft.environment == '모의' &&
-                    draft.method == 'LOC') ...[
+                if (mockLimit) ...[
                   const SizedBox(height: 8),
                   const Text(
                     '모의투자는 KIS 공식 주문구분상 LOC(34)를 지원하지 않아 지정가(00)로 전송됩니다. 실전투자는 LOC(34)로 전송됩니다.',
@@ -650,13 +663,10 @@ class _DongpaLiveOrderSectionState extends ConsumerState<_AccountOrderForm> {
                   style: TextStyle(color: AppColors.textSecondary),
                 ),
               ),
-              ElevatedButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                style: ElevatedButton.styleFrom(backgroundColor: color),
-                child: Text(
-                  '$label 제출',
-                  style: const TextStyle(color: Colors.white),
-                ),
+              OrderReviewAction(
+                label: '$environmentLabel $method $label 제출',
+                gateway: gateway,
+                color: color,
               ),
             ],
           ),
@@ -689,7 +699,10 @@ class _DongpaLiveOrderSectionState extends ConsumerState<_AccountOrderForm> {
               children: [
                 _DialogRow('원주문', entry.orderNo),
                 _DialogRow('종목', entry.draft.symbol),
-                _DialogRow('방식', entry.draft.method),
+                _DialogRow(
+                  '방식',
+                  entry.origin.displayedMethod(entry.draft.method),
+                ),
                 _DialogRow('거래소', entry.draft.exchange),
                 _DialogRow('원주문 수량', '${entry.draft.qty}주 · 남은 수량만 취소'),
                 _DialogRow('가격', entry.draft.priceLabel),
@@ -1694,8 +1707,8 @@ class _LiveOrderDraft {
 
   String get sideLabel => side == 'buy' ? '매수' : '매도';
   String get priceLabel => method == 'MOC' ? '체결가 미정' : '\$$price';
-  String get summary =>
-      '$symbol $sideLabel $method $priceLabel × $qty주 · $environment';
+  String summary([BrokerAccountRepository? origin]) =>
+      '$symbol $sideLabel ${origin?.displayedMethod(method) ?? method} $priceLabel × $qty주 · $environment';
 }
 
 class _LiveOrderLogEntry {
@@ -1770,7 +1783,7 @@ class _LiveOrderFailureCard extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            failure.draft.summary,
+            failure.draft.summary(),
             style: const TextStyle(
               color: AppColors.textPrimary,
               fontSize: 12,
@@ -1855,7 +1868,7 @@ class _LiveOrderLogCard extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      '${entry.orderNo} · ${entry.orderTime} · ${entry.draft.summary} · 계좌 ${entry.draft.account} · ${entry.draft.source} · 기준일 ${entry.draft.sourceDate ?? '-'}'
+                      '${entry.orderNo} · ${entry.orderTime} · ${entry.draft.summary(entry.origin)} · 계좌 ${entry.draft.account} · ${entry.draft.source} · 기준일 ${entry.draft.sourceDate ?? '-'}'
                       '${entry.cancelOrderNo == null ? '' : ' · 취소 접수 ${entry.cancelOrderNo}'}',
                       style: const TextStyle(
                         color: AppColors.textPrimary,

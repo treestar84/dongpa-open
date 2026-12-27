@@ -4,6 +4,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:trade_bot/core/trading_date.dart';
 import 'package:trade_bot/domain/backtest/backtest_stats.dart';
 import 'package:trade_bot/data/backtest/sweep_driver.dart';
 import 'package:trade_bot/domain/backtest/sweep_models.dart';
@@ -17,7 +18,7 @@ List<DateTime> _tradingDates(DateTime start, int count) {
     if (d.weekday != DateTime.saturday && d.weekday != DateTime.sunday) {
       dates.add(d);
     }
-    d = d.add(const Duration(days: 1));
+    d = shiftCivilDate(d, 1);
   }
   return dates;
 }
