@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/kis/kis_market_repository.dart';
 import '../data/kis/kis_realtime_client.dart';
 import '../data/kiwoom/kiwoom_repository.dart';
+import '../data/market/market_tape.dart';
 import '../domain/market/market_models.dart';
 import '../domain/market/market_watch.dart';
 import 'kis_provider.dart';
@@ -394,16 +395,16 @@ final selectedMarketRealtimeEventsProvider =
       return client.watchSymbol(symbol);
     });
 
-final selectedMarketRealtimeTapeProvider =
-    StreamProvider<List<MarketRealtimeEvent>>((ref) async* {
-      final symbol = ref.watch(selectedMarketSymbolProvider);
-      final client = ref.watch(marketRealtimeClientProvider);
-      final events = <MarketRealtimeEvent>[];
-      await for (final event in client.watchSymbol(symbol)) {
-        events.add(event);
-        yield List.unmodifiable(events);
-      }
-    });
+final selectedMarketRealtimeTapeProvider = StreamProvider<MarketTapeFrame>((
+  ref,
+) {
+  final symbol = ref.watch(selectedMarketSymbolProvider);
+  // A reconnect to the same symbol can use the same realtime adapter.
+  // The underlying price source is a separate reset boundary.
+  ref.watch(marketQuoteRepositoryProvider);
+  final client = ref.watch(marketRealtimeClientProvider);
+  return watchMarketTape(client, symbol);
+});
 
 final class _LiveMarketQuoteRepository implements MarketQuoteRepository {
   const _LiveMarketQuoteRepository(this._repository);
