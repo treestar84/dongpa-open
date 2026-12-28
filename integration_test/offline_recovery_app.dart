@@ -158,7 +158,7 @@ Future<void> main() async {
       legacyPath: () async => '${root.path}/absent-legacy.json',
     );
     final cancellations = CancellationJournal(
-      () async => scope,
+      Future.value(scope),
       () async => db,
     );
     const partialOrder = PendingOrder(
