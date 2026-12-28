@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:decimal/decimal.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +13,52 @@ import 'package:trade_bot/providers/market_provider.dart';
 import 'support/market_samples.dart';
 
 void main() {
+  test('체결 200건씩 500묶음의 필터와 금액을 백만분의 1달러 정수 합계로 대조한다', () {
+    final random = Random(20261228);
+    const directions = [null, ...MarketPriceDirection.values];
+    for (var round = 0; round < 500; round++) {
+      final direction = directions[round % directions.length];
+      final minimum = round.isEven ? 1 : 1 + random.nextInt(10000);
+      final ticks = <MarketTradeTick>[];
+      final accepted = <MarketTradeTick>[];
+      var units = BigInt.zero;
+      var micros = BigInt.zero;
+      for (int i = 0; i < 200; i++) {
+        final category = MarketPriceDirection
+            .values[random.nextInt(MarketPriceDirection.values.length)];
+        final quantity = i % 47 == 0
+            ? 9223372036854775807
+            : random.nextInt(10001);
+        final price = i % 31 == 0 ? 0 : 1 + random.nextInt(500000000);
+        final tick = exampleTick(
+          quantity,
+          price: price / 1000000,
+          direction: category,
+        ).tick;
+        ticks.add(tick);
+        if (price > 0 &&
+            quantity >= minimum &&
+            (direction == null || category == direction)) {
+          accepted.add(tick);
+          units += BigInt.from(quantity);
+          micros += BigInt.from(quantity) * BigInt.from(price);
+        }
+      }
+      final result = MarketTradeSummary.of(
+        ticks,
+        direction: direction,
+        minimumQuantity: minimum,
+      );
+      expect(result.trades, orderedEquals(accepted), reason: '묶음 $round');
+      expect(result.quantity, units, reason: '묶음 $round');
+      expect(
+        result.notional * Decimal.fromInt(1000000),
+        Decimal.fromBigInt(micros),
+        reason: '묶음 $round',
+      );
+    }
+  });
+
   test('최대 수량·미세 가격과 미확인 방향을 잃지 않고 같은 필터 범위로 합산한다', () {
     const big = 9223372036854775807;
     final trades = [
