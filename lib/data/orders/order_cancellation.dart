@@ -9,9 +9,23 @@ import '../broker/broker_dispatch.dart';
 import 'tracked_order_store.dart';
 import 'cancellation_journal.dart';
 
-/// In-memory acknowledgement for a mock cancellation. A null receipt means
-/// that dispatch was attempted but the broker response is not known.
-typedef MockCancelAttempt = ({String? receipt});
+/// Mock responses live in memory. For live accounts the journal is primary,
+/// and this is a fallback only when its final write could not be confirmed.
+typedef SessionCancelAttempt = ({String? receipt, bool releaseFailed});
+
+/// These writes follow a successful durable claim. A storage failure must
+/// neither turn a confirmed broker result into an unknown one nor replace
+/// the original refusal. A new claim is never covered by this helper.
+Future<bool> _finishClaim(Future<void> Function() write) async {
+  try {
+    await write();
+    return true;
+  } on StorageError {
+    return false;
+  } on Exception {
+    return false;
+  }
+}
 
 /// Account-scoped interlock shared by the Today, strategy and pending-order views.
 class OrderCancellationService {
@@ -20,25 +34,24 @@ class OrderCancellationService {
     this.clock, {
     this.journal,
     this.onChange,
-    this.onMockChange,
+    this.onSessionChange,
   });
   final CancellationJournal? journal;
   final void Function()? onChange;
-  final void Function()? onMockChange;
+  final void Function()? onSessionChange;
   final TrackedOrderStore store;
   final DateTime Function() clock;
   final _inFlight = <(BrokerId, String, bool, CancellationTarget)>{};
   // A slot exists from the start of preflight. Only publish a result after
   // the adapter's last dispatch check, never while it is validating itself.
   final _attempts =
-      <(BrokerId, String, bool, CancelOrderKey), MockCancelAttempt?>{};
+      <(BrokerId, String, bool, CancelOrderKey), SessionCancelAttempt?>{};
 
-  MockCancelAttempt? mockAttempt(
+  SessionCancelAttempt? sessionAttempt(
     BrokerAccountRepository origin,
     CancelOrderKey order,
   ) {
-    if (!origin.isMock) return null;
-    return _attempts[(origin.brokerId, origin.accountNo, true, order)];
+    return _attempts[(origin.brokerId, origin.accountNo, origin.isMock, order)];
   }
 
   Future<CancelResult> cancel({
@@ -76,10 +89,9 @@ class OrderCancellationService {
     }
     _attempts[key] = null;
     _inFlight.add(target);
-    void publishMock(String? receipt) {
-      if (!key.$3) return;
-      _attempts[key] = (receipt: receipt);
-      onMockChange?.call();
+    void publishSession(String? receipt, {bool releaseFailed = false}) {
+      _attempts[key] = (receipt: receipt, releaseFailed: releaseFailed);
+      onSessionChange?.call();
     }
 
     var dispatched = false;
@@ -152,19 +164,19 @@ class OrderCancellationService {
           );
         },
       );
-      if (result.cancelOrderNo.trim().isEmpty ||
+      if (!hasBrokerIdentifier(result.cancelOrderNo) ||
           result.originalOrderNo != original.orderNo) {
         throw const UnconfirmedOrderError();
       }
       if (claimed) {
-        try {
-          await journal!.acknowledge(original, result.cancelOrderNo);
-        } on Exception {
-          // The durable pre-send marker continues to block replay.
-        }
+        final stored = await _finishClaim(
+          () => journal!.acknowledge(original, result.cancelOrderNo),
+        );
+        if (!stored) publishSession(result.cancelOrderNo);
         onChange?.call();
+      } else {
+        publishSession(result.cancelOrderNo);
       }
-      publishMock(result.cancelOrderNo);
       return result;
     } catch (e) {
       if (!dispatched ||
@@ -173,15 +185,19 @@ class OrderCancellationService {
           e is KiwoomApiError ||
           e is KisAuthError ||
           e is KiwoomAuthError) {
-        _attempts.remove(key);
-        if (claimed) {
-          await journal!.release(original);
-          onChange?.call();
+        final released =
+            !claimed || await _finishClaim(() => journal!.release(original));
+        if (released) {
+          _attempts.remove(key);
+        } else {
+          // Keep the interlock until the failed cleanup has been checked.
+          publishSession(null, releaseFailed: true);
         }
+        if (claimed) onChange?.call();
         rethrow;
       }
       // The broker may already be processing the request. Keep the session lock.
-      publishMock(null);
+      if (!claimed) publishSession(null);
       throw const UnconfirmedOrderError();
     } finally {
       _inFlight.remove(target);

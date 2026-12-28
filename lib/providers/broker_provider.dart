@@ -129,13 +129,13 @@ final recentCancellationsProvider = FutureProvider.autoDispose(
   (ref) => ref.watch(cancellationJournalProvider).recent(),
 );
 
-final mockCancelAttemptProvider = Provider.autoDispose
-    .family<MockCancelAttempt?, (BrokerAccountRepository, CancelOrderKey)>((
+final sessionCancelAttemptProvider = Provider.autoDispose
+    .family<SessionCancelAttempt?, (BrokerAccountRepository, CancelOrderKey)>((
       ref,
       target,
     ) {
       final (origin, key) = target;
-      return ref.watch(orderCancellationProvider).mockAttempt(origin, key);
+      return ref.watch(orderCancellationProvider).sessionAttempt(origin, key);
     });
 
 final Provider<OrderCancellationService> orderCancellationProvider =
@@ -146,8 +146,8 @@ final Provider<OrderCancellationService> orderCancellationProvider =
         ref.watch(trackedOrderStoreProvider),
         ref.watch(orderClockProvider),
         journal: ref.watch(cancellationJournalProvider),
-        onMockChange: () {
-          if (active) ref.invalidate(mockCancelAttemptProvider);
+        onSessionChange: () {
+          if (active) ref.invalidate(sessionCancelAttemptProvider);
         },
         onChange: () {
           if (!active) return;

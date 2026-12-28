@@ -192,6 +192,61 @@ void main() {
     }
   }
 
+  for (final rejected in [false, true]) {
+    test(
+      'failed SQLite final write preserves the broker response and blocks replay after reopen · rejection=$rejected',
+      () async {
+        // Fail only the follow-up statement. The initial durable reservation
+        // must have committed before the fake broker can receive anything.
+        final statement = rejected ? 'DELETE' : 'UPDATE OF receipt';
+        await db.execute('''
+          CREATE TEMP TRIGGER fail_finish BEFORE $statement ON ${CancellationJournal.table}
+          BEGIN SELECT RAISE(ABORT, 'simulated storage failure'); END;
+        ''');
+        final origin = _CancelBroker();
+        const refusal = BusinessError('synthetic refusal');
+        if (rejected) origin.afterDispatch = () => throw refusal;
+        final order = _CancelBroker.pending('8');
+        final key = cancelOrderKey(order);
+        final account = scope('a');
+        final journal = CancellationJournal(
+          Future.value(account),
+          () async => db,
+        );
+        OrderCancellationService create() => OrderCancellationService(
+          store(account),
+          DateTime.now,
+          journal: journal,
+        );
+        Future<CancelResult> submit(OrderCancellationService service) => service
+            .cancel(origin: origin, original: order, isCurrent: () => true);
+        final first = create();
+        if (rejected) {
+          await expectLater(submit(first), throwsA(same(refusal)));
+        } else {
+          expect((await submit(first)).cancelOrderNo, '72');
+        }
+        expect(first.sessionAttempt(origin, key), (
+          receipt: rejected ? null : '72',
+          releaseFailed: rejected,
+        ));
+        expect(await journal.find(key), {'receipt': null});
+        await expectLater(submit(first), throwsA(isA<BusinessError>()));
+        await db.close();
+        db = await AppDatabase.open(path: dbPath, factory: databaseFactoryFfi);
+        final second = create();
+        expect(second.sessionAttempt(origin, key), isNull);
+        expect(await journal.find(key), {'receipt': null});
+        await expectLater(submit(second), throwsA(isA<BusinessError>()));
+        expect(origin.calls, 1);
+        expect(
+          (await db.rawQuery('PRAGMA integrity_check')).single.values.single,
+          'ok',
+        );
+      },
+    );
+  }
+
   test(
     'partial fill cancel survives timeout, reopen and backup, without crossing accounts',
     () async {

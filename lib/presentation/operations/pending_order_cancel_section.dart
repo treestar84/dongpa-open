@@ -91,11 +91,10 @@ class _PendingOrderCancelSectionState
               if (accountRow) {
                 dialogRef.watch(accountPendingReviewProvider(order));
               }
-              if (origin.isMock) {
-                dialogRef.watch(
-                  mockCancelAttemptProvider((origin, cancelOrderKey(order))),
-                );
-              } else if (order.tradingDate != null) {
+              dialogRef.watch(
+                sessionCancelAttemptProvider((origin, cancelOrderKey(order))),
+              );
+              if (!origin.isMock && order.tradingDate != null) {
                 dialogRef.watch(cancelAttemptProvider(cancelOrderKey(order)));
               }
               if (!valid()) {
@@ -125,6 +124,10 @@ class _PendingOrderCancelSectionState
                     if (order.tradingDate != null)
                       Text('미국 거래일 ${order.tradingDate}'),
                     Text('접수 ${brokerClockLabel(order.orderTime) ?? "미확인"}'),
+                    const SizedBox(height: 8),
+                    const Text(
+                      '제출 직전 잔량을 다시 조회합니다. 그 뒤에도 체결될 수 있으니 취소 접수 후 증권사 내역을 확인하세요.',
+                    ),
                     if (!confirmed && widget.ambiguousSymbolNote != null) ...[
                       const SizedBox(height: 8),
                       Text(
@@ -216,7 +219,8 @@ class _PendingOrderCancelSectionState
     // invalidates the attempt provider, but not the evidence above.
     bool unclaimed() {
       if (!mounted || _locked.containsKey((origin, key))) return false;
-      if (origin.isMock) return service.mockAttempt(origin, key) == null;
+      if (service.sessionAttempt(origin, key) != null) return false;
+      if (origin.isMock) return true;
       final record = ref.read(attempt);
       return identical(generation, ref.read(attempt.future)) &&
           !record.isLoading &&
@@ -297,11 +301,11 @@ class _PendingOrderCancelSectionState
     final record = origin?.isMock == false && key.date != null
         ? ref.watch(cancelAttemptProvider(key))
         : null;
-    final mock = origin != null && origin.isMock
-        ? ref.watch(mockCancelAttemptProvider((origin, key)))
+    final session = origin != null
+        ? ref.watch(sessionCancelAttemptProvider((origin, key)))
         : null;
     final sent =
-        mock != null ||
+        session != null ||
         _locked.containsKey((origin, key)) ||
         (record != null &&
             !record.isLoading &&
@@ -332,7 +336,7 @@ class _PendingOrderCancelSectionState
         context,
         origin,
         key,
-        receipt: mock?.receipt ?? _locked[(origin, key)],
+        receipt: _locked[(origin, key)],
       );
     } else if (record?.hasError == true) {
       label = '취소 기록 다시 조회';

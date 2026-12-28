@@ -66,6 +66,7 @@ class _Broker extends Fake implements BrokerAccountRepository {
   Completer<void>? wait;
   bool unknown = false;
   void Function()? onAuth;
+  bool rejected = false;
   @override
   bool isMock = false;
   @override
@@ -90,6 +91,7 @@ class _Broker extends Fake implements BrokerAccountRepository {
     onAuth?.call();
     await BrokerDispatch.currentCheck?.call();
     sent.add(qty);
+    if (rejected) throw const BusinessError('rejected');
     if (unknown) throw const NetworkError('private cancellation response');
     return CancelResult(cancelOrderNo: 'confirmed', originalOrderNo: orderNo);
   }
@@ -99,6 +101,8 @@ class _Journal extends Fake implements CancellationJournal {
   int claims = 0, releases = 0, acknowledged = 0;
   Map<String, Object?>? record;
   bool fail = false;
+  Object? acknowledgeError;
+  Object? releaseError;
   @override
   Future<Map<String, Object?>?> find(CancelOrderKey key) async {
     if (fail) throw StateError('private database');
@@ -114,12 +118,14 @@ class _Journal extends Fake implements CancellationJournal {
   @override
   Future<void> release(PendingOrder order) async {
     releases++;
+    if (releaseError != null) throw releaseError!;
     record = null;
   }
 
   @override
   Future<void> acknowledge(PendingOrder order, String receipt) async {
     acknowledged++;
+    if (acknowledgeError != null) throw acknowledgeError!;
     record = {'receipt': receipt};
   }
 }
@@ -141,7 +147,11 @@ class _Case {
   bool partial = false, foreign = false, failed = false;
   Completer<void>? updating;
   late ProviderContainer c;
-  Future<void> pump(WidgetTester t, {bool mock = false}) async {
+  Future<void> pump(
+    WidgetTester t, {
+    bool mock = false,
+    bool remount = false,
+  }) async {
     final scope = mock ? mockScope : liveScope;
     if (mock) broker.isMock = true;
     await t.pumpWidget(
@@ -176,7 +186,7 @@ class _Case {
         ],
         child: MaterialApp(
           home: Scaffold(
-            body: mock
+            body: mock || remount
                 ? Consumer(
                     builder: (_, ref, _) {
                       final latest = ref
@@ -235,7 +245,7 @@ void main() {
         final service = OrderCancellationService(
           store,
           () => _stamp,
-          onMockChange: () => results++,
+          onSessionChange: () => results++,
         );
         final repo = _Broker()..isMock = true;
         if (adapter) {
@@ -250,10 +260,10 @@ void main() {
           expectedOrderId: 'owner',
           isCurrent: () => active,
           isAttemptCurrent: () =>
-              service.mockAttempt(repo, cancelOrderKey(order)) == null,
+              service.sessionAttempt(repo, cancelOrderKey(order)) == null,
         );
         await expectLater(request(), throwsA(isA<BusinessError>()));
-        expect(service.mockAttempt(repo, cancelOrderKey(order)), isNull);
+        expect(service.sessionAttempt(repo, cancelOrderKey(order)), isNull);
         expect(repo.sent, isEmpty);
         expect(results, 0);
         active = true;
@@ -261,7 +271,7 @@ void main() {
         repo.rows = [_pending(remaining: '2')];
         await request();
         expect(
-          service.mockAttempt(repo, cancelOrderKey(order))?.receipt,
+          service.sessionAttempt(repo, cancelOrderKey(order))?.receipt,
           'confirmed',
         );
         expect(repo.sent, ['2']);
@@ -299,14 +309,14 @@ void main() {
         expect(x.broker.lookups, 3);
         final service = x.c.read(orderCancellationProvider);
         final key = cancelOrderKey(x.target);
-        expect(service.mockAttempt(x.broker, key), isNotNull);
+        expect(service.sessionAttempt(x.broker, key), isNotNull);
         final other = _Broker()
           ..isMock = true
           ..accountNo = 'other';
-        expect(service.mockAttempt(other, key), isNull);
-        expect(service.mockAttempt(_Broker(), key), isNull);
+        expect(service.sessionAttempt(other, key), isNull);
+        expect(service.sessionAttempt(_Broker(), key), isNull);
         expect(
-          service.mockAttempt(
+          service.sessionAttempt(
             x.broker,
             cancelOrderKey(_pending(day: '20261224')),
           ),
@@ -505,6 +515,84 @@ void main() {
       x.expectNoDispatch(lookups: 1);
     });
   }
+  testWidgets(
+    'a refused cancellation with a failed release is not described as accepted',
+    (t) async {
+      final x = _Case();
+      x.broker.rejected = true;
+      x.journal.releaseError = const StorageError('private database');
+      await x.pump(t, remount: true);
+      await x.open(t);
+      await x.submit(t);
+      expect(x.broker.sent, ['2']);
+      expect(
+        [x.journal.claims, x.journal.releases, x.journal.acknowledged],
+        [1, 1, 0],
+      );
+      x.c.invalidate(accountSnapshotProvider);
+      await t.pumpAndSettle();
+      expect(find.text('이 주문 취소 검토'), findsNothing);
+      await t.tap(find.text('취소 결과 확인'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('기기 기록 해제 미확인'), findsOneWidget);
+      expect(find.textContaining('private'), findsNothing);
+      expect(x.broker.sent, ['2']);
+    },
+  );
+  for (final error in [
+    const StorageError('private acknowledgement'),
+    Exception('private acknowledgement'),
+  ]) {
+    testWidgets(
+      'confirmed receipt with storage failure survives replacement and does not leak across accounts · ${error.runtimeType}',
+      (t) async {
+        final x = _Case();
+        x.journal.acknowledgeError = error;
+        await x.pump(t, remount: true);
+        await x.open(t);
+        await x.submit(t);
+        expect(x.broker.sent, ['2']);
+        expect(
+          [x.journal.claims, x.journal.releases, x.journal.acknowledged],
+          [1, 0, 1],
+        );
+        expect(x.journal.record, {'receipt': null});
+        if (error is StorageError) {
+          // An UPDATE affecting no rows may mean the claim has disappeared.
+          x.journal.record = null;
+          x.c.invalidate(cancelAttemptProvider);
+        }
+        x.rows = [_pending(remaining: '2')];
+        x.c.invalidate(accountSnapshotProvider);
+        await t.pumpAndSettle();
+        expect(find.text('이 주문 취소 검토'), findsNothing);
+        await t.tap(find.text('취소 결과 확인'));
+        await t.pumpAndSettle();
+        expect(find.text('취소 접수번호 confirmed'), findsOneWidget);
+        expect(find.textContaining('기기 저장 미확인'), findsOneWidget);
+        expect(find.textContaining('private'), findsNothing);
+        x.journal.record = {'receipt': 'persisted'};
+        await t.tap(find.text('다시 조회'));
+        await t.pumpAndSettle();
+        expect(find.text('취소 접수번호 persisted'), findsOneWidget);
+        expect(find.textContaining('기기 저장 미확인'), findsNothing);
+        expect(x.broker.sent, ['2']);
+        x.origin = _Broker()..accountNo = 'another';
+        x.c.invalidate(activeBrokerRepositoryProvider);
+        await t.pumpAndSettle();
+        expect(find.textContaining('취소 접수번호'), findsNothing);
+        expect(find.textContaining('기기 저장 미확인'), findsNothing);
+        x.c.invalidate(orderCancellationProvider);
+        x.origin = x.broker;
+        x.c.invalidate(activeBrokerRepositoryProvider);
+        await t.pumpAndSettle();
+        expect(find.text('취소 접수번호 persisted'), findsOneWidget);
+        expect(find.text('이 주문 취소 검토'), findsNothing);
+        expect(x.broker.sent, ['2']);
+      },
+    );
+  }
+
   for (final unknown in [true, false]) {
     testWidgets(
       'rechecked residual dispatches once, retains outcome across provider invalidation · unknown=$unknown',

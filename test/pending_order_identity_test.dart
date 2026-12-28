@@ -13,6 +13,7 @@ class _Broker extends Fake implements BrokerAccountRepository {
   _Broker(this.rows);
   final List<PendingOrder> rows;
   int transmissions = 0;
+  String receipt = 'ok';
   String? sentQuantity;
   bool failQuery = false;
   @override
@@ -37,17 +38,20 @@ class _Broker extends Fake implements BrokerAccountRepository {
   }) async {
     sentQuantity = qty;
     transmissions++;
-    return CancelResult(cancelOrderNo: 'ok', originalOrderNo: orderNo);
+    return CancelResult(cancelOrderNo: receipt, originalOrderNo: orderNo);
   }
 }
 
 class _Journal extends Fake implements CancellationJournal {
   int claims = 0;
   int releases = 0;
+  int acknowledged = 0;
+  Object? releaseError;
   void Function()? afterClaim;
   @override
   Future<void> release(PendingOrder order) async {
     releases++;
+    if (releaseError != null) throw releaseError!;
   }
 
   @override
@@ -57,7 +61,9 @@ class _Journal extends Fake implements CancellationJournal {
   }
 
   @override
-  Future<void> acknowledge(PendingOrder order, String receipt) async {}
+  Future<void> acknowledge(PendingOrder order, String receipt) async {
+    acknowledged++;
+  }
 }
 
 class _Orders extends Fake implements TrackedOrderStore {
@@ -302,6 +308,88 @@ void main() {
             exchange: 'AMEX',
           ),
           throwsA(isA<BusinessError>()),
+        );
+      },
+    );
+  }
+
+  for (final error in [
+    const StorageError('synthetic release'),
+    Exception('synthetic release'),
+  ]) {
+    test(
+      'failed release preserves the original refusal and blocks replay · ${error.runtimeType}',
+      () async {
+        final repo = _Broker([row()]);
+        final store = _Orders()..items.add(known('original'));
+        final journal = _Journal()
+          ..releaseError = error
+          ..afterClaim = () => store.items[0] = known('replacement');
+        var signals = 0;
+        final service = OrderCancellationService(
+          store,
+          DateTime.now,
+          journal: journal,
+          onChange: () => signals++,
+        );
+        Future<CancelResult> run() => service.cancel(
+          origin: repo,
+          original: row(),
+          expectedOrderId: 'original',
+          isCurrent: () => true,
+        );
+        await expectLater(
+          run(),
+          throwsA(
+            isA<BusinessError>().having(
+              (e) => e.message,
+              'reason',
+              contains('원주문 기록'),
+            ),
+          ),
+        );
+        expect(signals, 2);
+        expect(
+          [journal.claims, journal.releases, repo.transmissions],
+          [1, 1, 0],
+        );
+        journal.afterClaim = null;
+        store.items[0] = known('original');
+        await expectLater(run(), throwsA(isA<BusinessError>()));
+        expect(
+          [journal.claims, journal.releases, repo.transmissions],
+          [1, 1, 0],
+        );
+      },
+    );
+  }
+
+  for (final receipt in ['', '0000', 'cancel no', 'abc\n123']) {
+    test(
+      'an invalid cancellation receipt keeps the original claim · ${receipt.codeUnits}',
+      () async {
+        final repo = _Broker([row()])..receipt = receipt;
+        final journal = _Journal();
+        final service = OrderCancellationService(
+          _Orders(),
+          DateTime.now,
+          journal: journal,
+        );
+        Future<CancelResult> cancel() => service.cancel(
+          origin: repo,
+          original: row(),
+          isCurrent: () => true,
+        );
+        await expectLater(cancel(), throwsA(isA<UnconfirmedOrderError>()));
+        await expectLater(cancel(), throwsA(isA<BusinessError>()));
+        expect(
+          [
+            journal.claims,
+            journal.releases,
+            journal.acknowledged,
+            repo.transmissions,
+          ],
+          [1, 0, 0, 1],
         );
       },
     );

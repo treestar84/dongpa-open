@@ -43,9 +43,13 @@ Future<void> showCancelStatus(
       final journal = same && !origin.isMock
           ? ref.watch(cancelAttemptProvider(order))
           : null;
-      final number = journal?.isLoading == true || journal?.hasError == true
-          ? null
-          : journal?.asData?.value?['receipt'] ?? receipt;
+      final session = same
+          ? ref.watch(sessionCancelAttemptProvider((origin, order)))
+          : null;
+      final checking = journal?.isLoading == true || journal?.hasError == true;
+      final persisted = checking ? null : journal?.asData?.value?['receipt'];
+      final number =
+          persisted ?? session?.receipt ?? (checking ? null : receipt);
       return AlertDialog(
         title: const Text('취소 결과 확인'),
         scrollable: true,
@@ -63,6 +67,12 @@ Future<void> showCancelStatus(
                 '${order.date ?? "거래일 미확인"} · ${order.symbol} · 원주문 ${order.orderNo}',
               ),
               Text(number == null ? '취소 접수번호 미확인' : '취소 접수번호 $number'),
+              if (!origin.isMock &&
+                  persisted == null &&
+                  session?.receipt != null)
+                const Text('기기 저장 미확인 · 이번 세션에 받은 번호입니다. 증권사 내역과 대조하세요.'),
+              if (persisted == null && session?.releaseFailed == true)
+                const Text('취소 요청이 접수되지 않았습니다. 기기 기록 해제 미확인으로 다시 제출할 수 없습니다.'),
               if (journal?.hasError == true) const Text('기기 취소 기록 조회 실패'),
               const SizedBox(height: 8),
               pending!.when(
