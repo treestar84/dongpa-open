@@ -4,6 +4,7 @@ import '../data/kis/kis_market_repository.dart';
 import '../data/kis/kis_realtime_client.dart';
 import '../data/kiwoom/kiwoom_repository.dart';
 import '../domain/market/market_models.dart';
+import '../domain/market/market_watch.dart';
 import 'kis_provider.dart';
 import 'kiwoom_provider.dart';
 
@@ -189,24 +190,36 @@ final marketWatchSnapshotProvider = FutureProvider<List<MarketWatchItem>>((
   return repository.getWatchQuotes(defaultMarketSymbols);
 });
 
+/// Hide retained values during both refresh and source changes. Never
+/// forward server exception text to reusable error widgets.
+AsyncValue<T> currentMarketValue<T>(AsyncValue<T> value) {
+  if (value.isLoading) return AsyncLoading<T>();
+  if (value.hasError) {
+    return AsyncError<T>(StateError('시세 조회 실패'), StackTrace.empty);
+  }
+  return value;
+}
+
+final _verifiedWatchProvider = Provider<AsyncValue<List<MarketWatchItem>>>((
+  ref,
+) {
+  final snapshot = currentMarketValue(ref.watch(marketWatchSnapshotProvider));
+  final demo = ref.watch(marketDataModeProvider).isDemo;
+  return snapshot.whenData((rows) => verifiedMarketRows(rows, demo: demo));
+});
+
 final sortedMarketWatchRowsProvider =
     Provider<AsyncValue<List<MarketWatchItem>>>((ref) {
-      final snapshot = ref.watch(marketWatchSnapshotProvider);
+      final snapshot = ref.watch(_verifiedWatchProvider);
       final sortMode = ref.watch(marketSortModeProvider);
       return snapshot.whenData((rows) => _sortRows(rows, sortMode));
     });
 
 final selectedMarketQuoteProvider = Provider<AsyncValue<MarketQuote?>>((ref) {
   final selected = ref.watch(selectedMarketSymbolProvider);
-  final snapshot = ref.watch(marketWatchSnapshotProvider);
-  return snapshot.whenData((rows) {
-    for (final row in rows) {
-      if (row.symbol.normalizedSymbol == selected.normalizedSymbol) {
-        return row.quote;
-      }
-    }
-    return null;
-  });
+  return ref
+      .watch(_verifiedWatchProvider)
+      .whenData((rows) => marketRowFor(rows, selected)?.quote);
 });
 
 final selectedMarketChartBarsProvider = FutureProvider<List<MarketChartBar>>((
@@ -223,19 +236,24 @@ final selectedMarketChartBarsProvider = FutureProvider<List<MarketChartBar>>((
 final selectedMarketDetailSnapshotProvider =
     FutureProvider<MarketDetailSnapshot>((ref) async {
       final symbol = ref.watch(selectedMarketSymbolProvider);
-      final rows = await ref.watch(marketWatchSnapshotProvider.future);
-      final chartBars = await ref.watch(selectedMarketChartBarsProvider.future);
-      for (final row in rows) {
-        if (row.symbol.normalizedSymbol == symbol.normalizedSymbol) {
-          return MarketDetailSnapshot(
-            symbol: row.symbol,
-            quote: row.quote,
-            chartBars: chartBars,
-            fetchedAt: row.quote.fetchedAt,
-            status: row.quote.status,
-            message: row.quote.message,
-          );
-        }
+      final demo = ref.watch(marketDataModeProvider).isDemo;
+      // Capture both dependencies before awaiting, including failures.
+      final (rows, chartBars) = await (
+        ref.watch(marketWatchSnapshotProvider.future),
+        ref.watch(selectedMarketChartBarsProvider.future),
+      ).wait;
+      final row = marketRowFor(verifiedMarketRows(rows, demo: demo), symbol);
+      if (row != null) {
+        return MarketDetailSnapshot(
+          symbol: row.symbol,
+          quote: row.quote,
+          chartBars: chartBars,
+          fetchedAt: row.quote.fetchedAt,
+          status: row.quote.status,
+          message: row.quote.direction == MarketPriceDirection.unavailable
+              ? '시세 확인 불가'
+              : null,
+        );
       }
       return MarketDetailSnapshot(
         symbol: symbol,
@@ -365,18 +383,32 @@ List<MarketWatchItem> _sortRows(
   List<MarketWatchItem> rows,
   MarketSortMode sortMode,
 ) {
-  final sorted = [...rows];
-  switch (sortMode) {
-    case MarketSortMode.watchlist:
-      return sorted;
-    case MarketSortMode.symbol:
-      sorted.sort((a, b) => a.symbol.symbol.compareTo(b.symbol.symbol));
-    case MarketSortMode.price:
-      sorted.sort((a, b) => b.quote.price.compareTo(a.quote.price));
-    case MarketSortMode.changeRate:
-      sorted.sort((a, b) => b.quote.changeRate.compareTo(a.quote.changeRate));
-  }
-  return sorted;
+  if (sortMode == MarketSortMode.watchlist) return rows;
+  final indexed = rows.indexed.toList();
+  indexed.sort((a, b) {
+    final lhs = a.$2;
+    final rhs = b.$2;
+    final left = lhs.quote.direction != MarketPriceDirection.unavailable;
+    final right = rhs.quote.direction != MarketPriceDirection.unavailable;
+    final int result;
+    if (sortMode == MarketSortMode.symbol) {
+      result = lhs.symbol.normalizedSymbol.compareTo(
+        rhs.symbol.normalizedSymbol,
+      );
+    } else if (!left || !right) {
+      result = left == right
+          ? 0
+          : left
+          ? -1
+          : 1;
+    } else if (sortMode == MarketSortMode.price) {
+      result = rhs.quote.price.compareTo(lhs.quote.price);
+    } else {
+      result = rhs.quote.changeRate.compareTo(lhs.quote.changeRate);
+    }
+    return result == 0 ? a.$1.compareTo(b.$1) : result;
+  });
+  return List.unmodifiable(indexed.map((row) => row.$2));
 }
 
 List<MarketChartBar> _visibleChartBars(

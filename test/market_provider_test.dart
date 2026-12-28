@@ -144,7 +144,19 @@ void main() {
             .value!;
 
         expect(repository.watchCalls, 1);
-        expect(byPrice.first.symbol.symbol, 'SPY');
+        // The stale SPY quote and the sample AAPL quote must not
+        // outrank verified live prices, regardless of their numeric fields.
+        expect(byPrice.map((e) => e.symbol.symbol), [
+          'QQQ',
+          'TQQQ',
+          'SOXL',
+          'SPY',
+          'AAPL',
+        ]);
+        expect(
+          byPrice.skip(3).map((e) => e.quote.direction),
+          everyElement(MarketPriceDirection.unavailable),
+        );
         expect(byChangeRate.first.symbol.symbol, 'SOXL');
       },
     );

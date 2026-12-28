@@ -6,6 +6,8 @@ import '../../providers/market_provider.dart';
 import '../theme/colors.dart';
 import '../widgets/async_value_view.dart';
 import 'market_format.dart';
+import 'market_pins.dart';
+import 'market_compare_sheet.dart';
 
 class WatchView extends ConsumerStatefulWidget {
   const WatchView({super.key, required this.onOpenDetail});
@@ -19,6 +21,7 @@ class WatchView extends ConsumerStatefulWidget {
 class _WatchViewState extends ConsumerState<WatchView> {
   final _search = TextEditingController();
   MarketPriceDirection? _direction;
+  bool _starredOnly = false;
 
   @override
   void dispose() {
@@ -30,17 +33,18 @@ class _WatchViewState extends ConsumerState<WatchView> {
   Widget build(BuildContext context) {
     final rows = ref.watch(sortedMarketWatchRowsProvider);
     final selected = ref.watch(selectedMarketSymbolProvider);
+    final pins = ref.watch(marketPinsProvider);
     return AsyncValueView<List<MarketWatchItem>>(
       value: rows,
       onRetry: () => ref.invalidate(marketWatchSnapshotProvider),
       data: (data) {
         if (data.isEmpty) return const EmptyMarketData();
-        final rows = _filterRows(data, _search.text);
+        final rows = _filterRows(data, _search.text)
+            .where((row) => !_starredOnly || pins.contains(row.symbol.listing))
+            .toList();
         final demo = ref.watch(marketDataModeProvider).isDemo;
         MarketPriceDirection direction(MarketWatchItem row) =>
-            (row.quote.status == MarketDataStatus.demo) == demo
-            ? row.quote.direction
-            : MarketPriceDirection.unavailable;
+            row.quote.direction;
         final visible = rows
             .where((r) => _direction == null || _direction == direction(r))
             .toList();
@@ -65,6 +69,46 @@ class _WatchViewState extends ConsumerState<WatchView> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 12,
+                      runSpacing: 4,
+                      children: [
+                        FilterChip(
+                          key: const ValueKey('market-starred-only'),
+                          avatar: const Icon(Icons.star_rounded, size: 18),
+                          label: const Text('고정만'),
+                          tooltip: '이번 실행에서 고정한 종목',
+                          selected: _starredOnly,
+                          showCheckmark: false,
+                          materialTapTargetSize: MaterialTapTargetSize.padded,
+                          onSelected: (value) => setState(() {
+                            _starredOnly = value;
+                            _direction = null;
+                          }),
+                        ),
+                        TextButton.icon(
+                          key: const ValueKey('market-compare-open'),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                          ),
+                          onPressed: () => showMarketComparison(context),
+                          icon: const Icon(Icons.compare_arrows_rounded),
+                          label: const Text('종목 비교'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    if (visible.isEmpty)
+                      TextButton.icon(
+                        icon: const Icon(Icons.filter_alt_off),
+                        onPressed: () => setState(() {
+                          _direction = null;
+                          _starredOnly = false;
+                          _search.clear();
+                        }),
+                        label: const Text('결과 없음 · 검색과 필터 해제'),
+                      ),
                     Text(
                       '${demo ? '데모' : '조회'} · ${_search.text.trim().isEmpty ? '관심 종목' : '검색 결과'} ${rows.length}개',
                       style: const TextStyle(
@@ -117,22 +161,10 @@ class _WatchViewState extends ConsumerState<WatchView> {
                 ),
               ),
             ),
-            SliverToBoxAdapter(child: _SortToolbar()),
-            SliverToBoxAdapter(child: _WatchHeaderRow()),
-            if (visible.isEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: TextButton.icon(
-                    icon: const Icon(Icons.filter_alt_off),
-                    onPressed: () => setState(() {
-                      _direction = null;
-                      _search.clear();
-                    }),
-                    label: const Text('결과 없음 · 검색과 필터 해제'),
-                  ),
-                ),
-              ),
+            if (visible.isNotEmpty) ...[
+              SliverToBoxAdapter(child: _SortToolbar()),
+              SliverToBoxAdapter(child: _WatchHeaderRow()),
+            ],
             SliverPadding(
               padding: const EdgeInsets.only(bottom: 16),
               sliver: SliverList.builder(
@@ -142,9 +174,7 @@ class _WatchViewState extends ConsumerState<WatchView> {
                   return _WatchRow(
                     item: row,
                     direction: direction(row),
-                    selected:
-                        row.symbol.normalizedSymbol ==
-                        selected.normalizedSymbol,
+                    selected: row.symbol.listing == selected.listing,
                     onTap: () {
                       FocusManager.instance.primaryFocus?.unfocus();
                       ref.read(selectedMarketSymbolProvider.notifier).state =
@@ -203,7 +233,7 @@ class _SymbolSearchField extends StatelessWidget {
             size: 18,
             color: AppColors.textMuted,
           ),
-          hintText: '종목명/티커 검색',
+          hintText: '종목명·티커·거래소 검색',
           hintStyle: const TextStyle(
             color: AppColors.textMuted,
             fontSize: 12,
@@ -236,7 +266,21 @@ List<MarketWatchItem> _filterRows(List<MarketWatchItem> rows, String query) {
   return rows
       .where((row) {
         return row.symbol.symbol.toLowerCase().contains(normalizedQuery) ||
-            row.symbol.name.toLowerCase().contains(normalizedQuery);
+            row.symbol.name.toLowerCase().contains(normalizedQuery) ||
+            row.symbol.normalizedExchange.toLowerCase().contains(
+              normalizedQuery,
+            ) ||
+            row.symbol.quoteExchangeCode.toLowerCase().contains(
+              normalizedQuery,
+            ) ||
+            switch (row.symbol.quoteExchangeCode) {
+              'NAS' =>
+                'nasdaq'.contains(normalizedQuery) ||
+                    'nasd'.contains(normalizedQuery),
+              'AMS' => 'amex'.contains(normalizedQuery),
+              'NYS' => 'nyse'.contains(normalizedQuery),
+              _ => false,
+            };
       })
       .toList(growable: false);
 }
@@ -322,13 +366,24 @@ class _SortChip extends ConsumerWidget {
   }
 }
 
+bool _stackWatchRow(BuildContext context) =>
+    MediaQuery.sizeOf(context).width < 440 ||
+    MediaQuery.textScalerOf(context).scale(14) > 18;
+
 class _WatchHeaderRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
+    if (_stackWatchRow(context)) {
+      return const Padding(
+        padding: EdgeInsets.fromLTRB(12, 9, 12, 7),
+        child: _HeaderText('종목 · 현재가(USD) · 등락률 · 거래량'),
+      );
+    }
     return const Padding(
       padding: EdgeInsets.fromLTRB(12, 9, 12, 7),
       child: Row(
         children: [
+          SizedBox(width: 48),
           Expanded(flex: 5, child: _HeaderText('종목')),
           Expanded(flex: 3, child: _HeaderText('현재가', alignEnd: true)),
           Expanded(flex: 3, child: _HeaderText('등락률', alignEnd: true)),
@@ -377,82 +432,105 @@ class _WatchRow extends StatelessWidget {
     final quote = item.quote;
     final available = direction != MarketPriceDirection.unavailable;
     final color = directionColor(direction);
-    return InkWell(
-      onTap: onTap,
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 58),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: selected ? AppColors.marketSelection : AppColors.background,
-          border: const Border(bottom: BorderSide(color: AppColors.border)),
-        ),
-        child: Row(
+    final stacked = _stackWatchRow(context);
+    final name = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Expanded(
-              flex: 5,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    item.symbol.symbol,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  Text(
-                    item.symbol.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: AppColors.textMuted,
-                      fontSize: 10,
-                    ),
-                  ),
-                ],
+            Text(
+              item.symbol.normalizedSymbol,
+              style: const TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 15,
+                fontWeight: FontWeight.w800,
               ),
             ),
-            Expanded(
-              flex: 3,
-              child: Text(
-                available ? money(quote.price) : '확인 불가',
-                textAlign: TextAlign.end,
-                style: TextStyle(
-                  color: color,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  fontSize: 14,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
-            Expanded(
-              flex: 3,
-              child: Text(
-                available ? signedPercent(quote.changeRate) : '—',
-                textAlign: TextAlign.end,
-                style: TextStyle(
-                  color: color,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
-            Expanded(
-              flex: 3,
-              child: Text(
-                available && quote.volume > 0 ? compactInt(quote.volume) : '—',
-                textAlign: TextAlign.end,
-                style: const TextStyle(
-                  color: AppColors.textSecondary,
-                  fontSize: 12,
-                ),
+            Text(
+              item.symbol.quoteExchangeCode,
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 11,
               ),
             ),
           ],
+        ),
+        Text(
+          item.symbol.name,
+          maxLines: stacked ? 2 : 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: AppColors.textSecondary, fontSize: 11),
+        ),
+      ],
+    );
+    final metrics = [
+      Text(
+        available ? marketPrice(quote.price) : '확인 불가',
+        textAlign: TextAlign.end,
+        style: TextStyle(
+          color: color,
+          fontFeatures: const [FontFeature.tabularFigures()],
+          fontSize: 14,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+      Text(
+        available ? signedPercent(quote.changeRate) : '—',
+        textAlign: TextAlign.end,
+        style: TextStyle(
+          color: color,
+          fontFeatures: const [FontFeature.tabularFigures()],
+          fontSize: 13,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+      Text(
+        switch (quote.confirmedVolume) {
+          final n? => stacked ? '거래량 ${compactInt(n)}' : compactInt(n),
+          null => stacked ? '거래량 —' : '—',
+        },
+        textAlign: TextAlign.end,
+        style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+      ),
+    ];
+    return Semantics(
+      selected: selected,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 58),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            color: selected ? AppColors.marketSelection : AppColors.background,
+            border: const Border(bottom: BorderSide(color: AppColors.border)),
+          ),
+          child: Row(
+            children: [
+              MarketPinButton(symbol: item.symbol),
+              if (stacked)
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      name,
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 14,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: metrics,
+                      ),
+                    ],
+                  ),
+                )
+              else ...[
+                Expanded(flex: 5, child: name),
+                for (final value in metrics) Expanded(flex: 3, child: value),
+              ],
+            ],
+          ),
         ),
       ),
     );

@@ -43,9 +43,16 @@ class CurrentView extends ConsumerWidget {
         else
           Padding(
             padding: const EdgeInsets.all(16),
-            child: Text(
-              '${selected.normalizedSymbol} · 시세 확인 불가\n'
-              '${mode.isDemo ? '데모에 없는 종목은 KIS 연결 후 확인하세요.' : '종목과 거래소를 확인하고 다시 조회하세요.'}',
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${selected.normalizedSymbol} · 시세 확인 불가\n'
+                    '${mode.isDemo ? '데모에 없는 종목은 KIS 연결 후 확인하세요.' : '종목과 거래소를 확인하고 다시 조회하세요.'}',
+                  ),
+                ),
+                MarketPinButton(symbol: selected),
+              ],
             ),
           ),
         if (known) ...[
