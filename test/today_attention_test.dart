@@ -12,6 +12,7 @@ import 'package:trade_bot/domain/broker/broker_types.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_data_health.dart';
 import 'package:trade_bot/domain/orders/order_account_scope.dart';
 import 'package:trade_bot/domain/orders/order_lifecycle.dart';
+import 'package:trade_bot/presentation/operations/strategy_detail_screen.dart';
 import 'package:trade_bot/presentation/shell/nav_state.dart';
 import 'package:trade_bot/presentation/today/today_attention_card.dart';
 import 'package:trade_bot/presentation/today/today_execution_status.dart';
@@ -632,5 +633,66 @@ void main() {
       expect(tester.takeException(), isNull);
     }
     expect(calls, 0);
+  });
+  testWidgets('상세 화면을 보는 동안 우선순위 카드가 사라져도 복귀하면 하단 탐색을 복원한다', (tester) async {
+    final display = StateProvider<bool>((_) => true);
+    var requests = 0;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          accountDisplayProvider.overrideWithValue(
+            const AccountDisplay(AccountVisibility.live, _live),
+          ),
+          orderAccountScopeProvider.overrideWith((_) async => _live),
+          todayAttentionProvider.overrideWith(
+            (ref) => ref.watch(display)
+                ? [(reason: TodayCheck.automation, count: null)]
+                : [],
+          ),
+          dongpaAutomationProvider.overrideWith(
+            (_) => DongpaAutomationController(
+              OrderExecutionPolicyStore(() async {
+                requests++;
+                throw StateError('no policy');
+              }),
+              (_) async {
+                requests++;
+                throw StateError('no automation');
+              },
+            ),
+          ),
+          activeBrokerRepositoryProvider.overrideWith((_) async {
+            requests++;
+            throw StateError('no broker');
+          }),
+        ],
+        child: const MaterialApp(home: Scaffold(body: TodayAttentionCard())),
+      ),
+    );
+    final c = ProviderScope.containerOf(
+      tester.element(find.byType(TodayAttentionCard)),
+      listen: false,
+    );
+    for (final hide in [true, false]) {
+      c.read(display.notifier).state = true;
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('자동 운용 확인'));
+      await tester.pumpAndSettle();
+      expect(c.read(strategyDetailOpenProvider), isTrue);
+      final detail = tester.widget<StrategyDetailScreen>(
+        find.byType(StrategyDetailScreen),
+      );
+      expect(detail.focus, DongpaDetailPanel.automation);
+      if (hide) {
+        c.read(display.notifier).state = false;
+        await tester.pumpAndSettle();
+        expect(find.text('자동 운용 확인', skipOffstage: false), findsNothing);
+      }
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(c.read(strategyDetailOpenProvider), isFalse);
+      expect(tester.takeException(), isNull);
+      expect(requests, 0);
+    }
   });
 }

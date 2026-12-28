@@ -148,9 +148,14 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
-  for (final loading in [true, false]) {
+  for (final (loading, priority) in [
+    (true, false),
+    (false, false),
+    (true, true),
+    (false, true),
+  ]) {
     testWidgets(
-      'Today offers lazy training without an account or price state · loading $loading',
+      'Today offers lazy training without an account or price state · loading $loading priority $priority',
       (tester) async {
         final pending = Completer<DongpaState>();
         final controller = _Controller();
@@ -191,7 +196,11 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
         expect(created, 0);
         final reads = brokerReads;
-        final entry = find.byKey(const ValueKey('today-rehearsal'));
+        final entry = find.byKey(
+          ValueKey(
+            priority ? 'today-attention-open-disconnected' : 'today-rehearsal',
+          ),
+        );
         await tester.scrollUntilVisible(
           entry,
           200,

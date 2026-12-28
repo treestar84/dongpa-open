@@ -41,9 +41,10 @@ Future<void> openStrategyDetail(
   int initialSegment = 0,
   DongpaDetailPanel? focus,
 }) async {
-  if (ref.read(strategyDetailOpenProvider)) return;
+  final detailOpen = ref.read(strategyDetailOpenProvider.notifier);
+  if (detailOpen.state) return;
   final navigator = Navigator.of(context);
-  ref.read(strategyDetailOpenProvider.notifier).state = true;
+  detailOpen.state = true;
   final route = MaterialPageRoute<void>(
     builder: (_) => StrategyDetailScreen(
       strategyId: strategyId,
@@ -56,9 +57,9 @@ Future<void> openStrategyDetail(
     // Restore shell chrome after the reverse transition has removed the route.
     await route.completed;
   } finally {
-    if (context.mounted) {
-      ref.read(strategyDetailOpenProvider.notifier).state = false;
-    }
+    // The source may be a temporary alert that disappears while viewing
+    // the detail. Restore navigation whenever the owning shell still exists.
+    if (detailOpen.mounted) detailOpen.state = false;
   }
 }
 

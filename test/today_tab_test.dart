@@ -51,6 +51,7 @@ import 'package:trade_bot/providers/notification_provider.dart';
 import 'package:trade_bot/providers/orders_provider.dart';
 import 'package:trade_bot/providers/protection_provider.dart';
 import 'package:trade_bot/providers/session_provider.dart';
+import 'package:trade_bot/providers/today_attention_provider.dart';
 
 /// 세션 체크리스트 카드 테스트용 인메모리 저장소 — 실제 디스크(path_provider)
 /// 없이 체크 상태를 보관/토글한다.
@@ -653,6 +654,19 @@ Future<void> _openLiveTicket(WidgetTester tester) async {
   expect(find.byKey(const ValueKey('today-confirm-validity')), findsOneWidget);
 }
 
+// The trading-day checklist can push later tiles beyond ListView's cache.
+Future<void> _revealToday(WidgetTester tester, Finder target) async {
+  if (target.evaluate().isEmpty) {
+    await tester.scrollUntilVisible(
+      target,
+      280,
+      scrollable: find.byType(Scrollable).first,
+    );
+  }
+  await Scrollable.ensureVisible(tester.element(target), alignment: .4);
+  await tester.pumpAndSettle();
+}
+
 // Widget tests do not have the platform keychain for opaque account IDs.
 final _testAccountScope = orderAccountScopeProvider.overrideWith((ref) async {
   final config = await ref.watch(kisConfigProvider.future);
@@ -721,16 +735,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('선택 전략 · 동파법 SOXL'), findsOneWidget);
-    expect(find.byKey(const ValueKey('today-verify-strategy')), findsOneWidget);
+    final verification = find.byKey(const ValueKey('today-verify-strategy'));
+    await _revealToday(tester, verification);
+    expect(verification, findsOneWidget);
     expect(find.byKey(const ValueKey('today-soxl-price')), findsNothing);
     final reference = find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거');
-    await tester.scrollUntilVisible(
-      reference,
-      280,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await Scrollable.ensureVisible(tester.element(reference), alignment: .4);
-    await tester.pumpAndSettle();
+    await _revealToday(tester, reference);
     await tester.tap(reference);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('today-soxl-price')), findsOneWidget);
@@ -789,16 +799,7 @@ void main() {
     expect(find.text('보유수량'), findsNothing);
 
     final referenceTile = find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거');
-    await tester.scrollUntilVisible(
-      referenceTile,
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await Scrollable.ensureVisible(
-      tester.element(referenceTile),
-      alignment: .4,
-    );
-    await tester.pumpAndSettle();
+    await _revealToday(tester, referenceTile);
     await tester.tap(referenceTile);
     await tester.pumpAndSettle();
 
@@ -977,16 +978,7 @@ void main() {
     expect(find.text('거절'), findsWidgets);
 
     final referenceTile = find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거');
-    await tester.scrollUntilVisible(
-      referenceTile,
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await Scrollable.ensureVisible(
-      tester.element(referenceTile),
-      alignment: .4,
-    );
-    await tester.pumpAndSettle();
+    await _revealToday(tester, referenceTile);
     await tester.tap(referenceTile);
     await tester.pumpAndSettle();
 
@@ -994,7 +986,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('오늘의 주문'), findsOneWidget);
-    await tester.ensureVisible(find.text('운영 절차 확인'));
+    await _revealToday(tester, find.text('운영 절차 확인'));
     await tester.tap(find.text('운영 절차 확인'));
     await tester.pumpAndSettle();
     expect(find.text('운영 단계'), findsOneWidget);
@@ -1693,27 +1685,45 @@ void main() {
     expect(kisRepository.submitCount, 0);
   });
 
-  testWidgets('오늘에서 검증 화면을 열고 돌아와도 매수 조회나 제출이 없다', (tester) async {
-    final gateway = _LiveTicketGateway();
-    await _showLiveTicket(tester, gateway);
-    final entry = find.byKey(const ValueKey('today-verify-strategy'));
-    await tester.scrollUntilVisible(
-      entry,
-      250,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.ensureVisible(entry);
-    await tester.pumpAndSettle();
-    await tester.tap(entry);
-    await tester.pumpAndSettle();
-    expect(find.text('검증·시뮬레이션'), findsOneWidget);
-    expect(find.text('백테스트 랩'), findsOneWidget);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
-    expect(entry, findsOneWidget);
-    expect(gateway.orderableCount, 0);
-    expect(gateway.submitCount, 0);
-  });
+  for (final priority in [false, true]) {
+    testWidgets('오늘에서 검증 화면을 열고 돌아와도 매수 조회나 제출이 없다 · 우선 점검 $priority', (
+      tester,
+    ) async {
+      final gateway = _LiveTicketGateway();
+      await _showLiveTicket(
+        tester,
+        gateway,
+        overrides: [
+          if (priority)
+            todayAttentionProvider.overrideWithValue(const [
+              (reason: TodayCheck.price, count: null),
+            ]),
+        ],
+      );
+      final entry = find.byKey(
+        ValueKey(
+          priority ? 'today-attention-open-price' : 'today-verify-strategy',
+        ),
+      );
+      await tester.scrollUntilVisible(
+        entry,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(entry);
+      await tester.pumpAndSettle();
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      expect(find.text('검증·시뮬레이션'), findsOneWidget);
+      expect(find.text('백테스트 랩'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(entry, findsOneWidget);
+      expect(gateway.orderableCount, 0);
+      expect(gateway.submitCount, 0);
+      expect(gateway.cancelCount, 0);
+    });
+  }
 
   testWidgets('다른 전략만 계산됐을 때 누락된 전략을 알리고 실전 매수는 보류한다', (tester) async {
     final gateway = _LiveTicketGateway();
@@ -2317,7 +2327,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.ensureVisible(find.text('운영 절차 확인'));
+    await _revealToday(tester, find.text('운영 절차 확인'));
     await tester.tap(find.text('운영 절차 확인'));
     await tester.pumpAndSettle();
     expect(find.text('운영 단계'), findsOneWidget);
@@ -2326,12 +2336,9 @@ void main() {
     expect(find.text('계산된 주문 후보 없음'), findsOneWidget);
     expect(find.text('확인 필요 2개 · 검토 0개'), findsOneWidget);
 
-    await Scrollable.ensureVisible(
-      tester.element(find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거')),
-      alignment: .4,
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거'));
+    final detail = find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거');
+    await _revealToday(tester, detail);
+    await tester.tap(detail);
     await tester.pumpAndSettle();
     // 가격 상세는 참고에서 열고, 데이터 확인으로 이동할 수 있다.
     expect(

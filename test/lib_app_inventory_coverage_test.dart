@@ -69,9 +69,34 @@ const _inventory = [
     "title: '시즌\${summary.season} 요약'",
   ),
   _ExpectedSection(
-    'Current Flutter `TodayTab` section `오늘 체크리스트`',
+    'Today checklist entry point',
     'lib/presentation/today/today_tab.dart',
+    'const SessionChecklistCard()',
+  ),
+  _ExpectedSection(
+    'Today checklist',
+    'lib/presentation/today/session_checklist_card.dart',
     "title: '오늘 체크리스트'",
+  ),
+  _ExpectedSection(
+    'Today attention',
+    'lib/presentation/today/today_attention_card.dart',
+    "title: '먼저 확인'",
+  ),
+  _ExpectedSection(
+    'Today market schedule',
+    'lib/presentation/today/session_schedule_card.dart',
+    "ValueKey('today-session-schedule')",
+  ),
+  _ExpectedSection(
+    'Today simulated performance',
+    'lib/presentation/today/session_performance_card.dart',
+    "title: 'SOXL 모의 성과'",
+  ),
+  _ExpectedSection(
+    'Today offline rehearsal',
+    'lib/presentation/today/rehearsal_page.dart',
+    "title: const Text('15거래일 연습')",
   ),
   _ExpectedSection(
     'Current Flutter `DashboardTab` body',
