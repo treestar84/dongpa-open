@@ -388,4 +388,56 @@ void main() {
     expect(b.watchCount, 1);
     expect(b.chartCount, 1);
   });
+
+  test('열려 있던 첫 차트를 기다리며 기존 체결 구독만 한 번 다시 연다', () async {
+    final started = Completer<void>();
+    final bars = Completer<List<MarketChartBar>>();
+    final quotes = SampleQuotes([exampleRow(nas, 102)])
+      ..chart = (_, _) {
+        if (!started.isCompleted) started.complete();
+        return bars.future;
+      };
+    final feed = TapeFeed();
+    addTearDown(feed.dispose);
+    final c = ProviderContainer(
+      overrides: [
+        selectedMarketSymbolProvider.overrideWith((_) => nas),
+        marketQuoteRepositoryProvider.overrideWithValue(quotes),
+        marketRealtimeClientProvider.overrideWithValue(feed),
+      ],
+    );
+    addTearDown(c.dispose);
+    c.listen(
+      selectedMarketRealtimeEventsProvider,
+      (_, _) {},
+      fireImmediately: true,
+    );
+    final first = c.read(selectedMarketChartBarsProvider.future);
+    await started.future;
+    expect(quotes.chartCount, 1);
+    expect(feed.subscriptions, [nas]);
+    final refresh = c.read(marketRefreshProvider);
+    final a = refresh();
+    final b = refresh();
+    var done = false;
+    final joined = a.whenComplete(() => done = true);
+    await c.read(marketWatchSnapshotProvider.future);
+    await c.pump();
+    expect(identical(a, b), isTrue);
+    expect(done, isFalse);
+    expect(feed.subscriptions, [nas, nas]);
+    expect(c.exists(selectedMarketRealtimeTapeProvider), isFalse);
+    expect(quotes.watchCount, 1);
+    expect(quotes.chartCount, 1);
+    final day = sampleBar(3);
+    bars.complete([day]);
+    await joined;
+    expect((await first).single.time, day.time);
+    expect(
+      c.read(selectedMarketChartBarsProvider).requireValue.single.time,
+      day.time,
+    );
+    expect(quotes.chartCount, 1);
+    expect(done, isTrue);
+  });
 }

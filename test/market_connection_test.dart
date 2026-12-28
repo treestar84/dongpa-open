@@ -400,4 +400,64 @@ void main() {
       expect(c.read(selectedMarketQuoteProvider).requireValue?.price, 117);
     });
   }
+
+  test('키움 설정 읽기 실패 후 재시도 한 번으로 실제 의존 경로를 갱신한다', () async {
+    var attempts = 0;
+    final resume = Completer<void>();
+    final c = ProviderContainer(
+      overrides: [
+        kisClientProvider.overrideWith((_) async => null),
+        // Use the actual client and repository providers. The failure belongs
+        // to configuration storage, not a mock of the final price source.
+        kiwoomConfigProvider.overrideWith((_) async {
+          if (++attempts == 1) throw StateError(private);
+          await resume.future;
+          return null;
+        }),
+      ],
+    );
+    addTearDown(c.dispose);
+    final modes = <bool>[];
+    c.listen(
+      marketDataModeProvider,
+      (_, mode) => modes.add(mode.isDemo),
+      fireImmediately: true,
+    );
+    c.listen(selectedMarketQuoteProvider, (_, _) {}, fireImmediately: true);
+    await flush(c);
+    expect(c.read(selectedMarketQuoteProvider).hasError, isTrue);
+    expect(c.read(kiwoomClientProvider).hasError, isTrue);
+    expect(c.read(kiwoomRepositoryProvider).hasError, isTrue);
+    final held = c.read(marketQuoteRepositoryProvider)!;
+    final interval = c.read(selectedMarketChartIntervalProvider);
+    for (final query in [
+      () => held.getWatchQuotes([nas]),
+      () => held.getChartBars(nas, interval),
+      () => held.getIndicatorChartBars(nas),
+    ]) {
+      await expectLater(
+        query(),
+        throwsA(
+          isA<StateError>().having((e) => e.message, 'message', '시세 연결 확인 실패'),
+        ),
+      );
+    }
+    expect(attempts, 1);
+    final refresh = c.read(marketRefreshProvider);
+    final a = refresh();
+    final b = refresh();
+    await flush(c);
+    expect(identical(a, b), isTrue);
+    expect(attempts, 2);
+    expect(modes, isNot(contains(true)));
+    expect(c.read(selectedMarketQuoteProvider).valueOrNull, isNull);
+    expect(c.read(marketRealtimeIsDemoProvider), isFalse);
+    resume.complete();
+    await Future.wait([a, b]);
+    await flush(c);
+    expect(attempts, 2);
+    expect(c.read(kiwoomRepositoryProvider).requireValue, isNull);
+    expect(c.read(marketDataModeProvider).isDemo, isTrue);
+    expect(c.read(marketWatchSnapshotProvider).requireValue, isNotEmpty);
+  });
 }

@@ -241,4 +241,55 @@ void main() {
     expect(find.text('종목 비교 · 3/3'), findsOneWidget);
     expect(quotes.watchCount, 2);
   });
+
+  testWidgets('비교 중 거래량 0주와 미제공을 구별하고 한 종목만 해제할 수 있다', (t) async {
+    quotes.rows = [
+      exampleRow(nas, 112, volume: 0),
+      MarketWatchItem(
+        symbol: ams,
+        quote: MarketQuote.fromKisPriceStrings(
+          symbol: ams,
+          price: '99',
+          previousClose: '100',
+          changeRate: '-1',
+          volume: '',
+          fetchedAt: stamp,
+        ),
+      ),
+      exampleRow(stock, 102),
+    ];
+    final c = await mount(t);
+    await tap(t, key('compare-open'));
+    for (final id in ['DNASEX', 'DAMSEX', 'DNYSCOM']) {
+      await tap(t, key('compare-toggle-$id'));
+    }
+    expect(
+      find.descendant(
+        of: key('comparison-DNASEX'),
+        matching: find.text('거래량 0주'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: key('comparison-DAMSEX'),
+        matching: find.text('거래량 미확인'),
+      ),
+      findsOneWidget,
+    );
+    await tap(t, key('compare-toggle-DNASEX'));
+    expect(key('comparison-DNASEX'), findsNothing);
+    expect(key('comparison-DAMSEX'), findsOneWidget);
+    expect(key('comparison-DNYSCOM'), findsOneWidget);
+    expect(quotes.watchCount, 1);
+    quotes.rows = [];
+    c.invalidate(marketWatchSnapshotProvider);
+    await t.pumpAndSettle();
+    expect(key('comparison-DAMSEX'), findsNothing);
+    expect(key('comparison-DNYSCOM'), findsNothing);
+    expect(find.text('비교할 관심 종목이 없습니다.'), findsOneWidget);
+    expect(quotes.watchCount, 2);
+    await tap(t, key('compare-close'));
+    expect(t.takeException(), isNull);
+  });
 }
