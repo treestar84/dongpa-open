@@ -40,14 +40,25 @@ class KiwoomRepository implements BrokerAccountRepository {
       cashUsd: _number(usd.single, 'fc_entra'),
       cashKrw: _number(deposits.bodies.first, 'krw_entra'),
       totalEvalUsd: _number(summary, 'tot_evlt_amt', nonNegative: true),
+      reportedStockTotalUsd: _text(summary, 'tot_evlt_amt'),
       totalPurchaseUsd: _number(summary, 'tot_prch_amt', nonNegative: true),
       unrealizedPnlUsd: _number(summary, 'tot_pl_amt'),
       positions: balance.rows
           .map((r) {
             _usd(r);
+            final venue = _exchange(_text(r, 'stex_nm'));
             return Position(
+              report: PositionReport(
+                currency: 'USD',
+                exchange: venue,
+                qty: _text(r, 'poss_qty'),
+                orderableQty: _text(r, 'sell_alowq'),
+                avgPrice: _text(r, 'frgn_stk_book_uv'),
+                evalUsd: _text(r, 'evlt_amt'),
+                pnlUsd: _text(r, 'pl_amt'),
+              ),
               symbol: _text(r, 'stk_cd'),
-              exchange: _exchange(_text(r, 'stex_nm')),
+              exchange: venue,
               qty: _integer(r, 'poss_qty').toString(),
               orderableQty: _integer(r, 'sell_alowq').toString(),
               avgPrice: _number(r, 'frgn_stk_book_uv', nonNegative: true),

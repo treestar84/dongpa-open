@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:trade_bot/core/error.dart';
+import 'package:trade_bot/domain/account/holdings.dart';
 import 'package:trade_bot/data/kis/kis_client.dart';
 import 'package:trade_bot/data/kis/kis_endpoints.dart';
 import 'package:trade_bot/data/kis/kis_repository.dart';
@@ -15,6 +16,8 @@ void main() {
       {'crcy_cd': 'USD', 'frcr_dncl_amt_2': '0'},
     ],
     Object? assetError,
+    List<Map<String, dynamic>> positions = const [],
+    Map<String, dynamic> stockSummary = const {},
   }) {
     final c = _Client();
     when(() => c.isMock).thenReturn(mock);
@@ -36,9 +39,10 @@ void main() {
         rows: [],
         bodies: [
           {
-            'output1': [],
+            'output1': won ? [] : positions,
             'output2': won ? [] : currencies,
             'output3': {
+              if (!won) ...stockSummary,
               'tot_asst_amt': won ? '13000000' : '10000',
               'tot_dncl_amt': won ? '13000000' : '10000',
             },
@@ -64,6 +68,69 @@ void main() {
     });
     return c;
   }
+
+  test(
+    'only reported USD stock amounts and fields can prove allocation',
+    () async {
+      final row = {
+        'pdno': 'QQQ',
+        'ovrs_cblc_qty': '2',
+        'ord_psbl_qty': '0',
+        'ovrs_stck_evlu_amt': '100.00',
+        'frcr_evlu_pfls_amt': '-2.00',
+        'pchs_avg_pric': '51.00',
+        'tr_crcy_cd': 'USD',
+        'ovrs_excg_cd': 'NASD',
+      };
+      Future<Holdings> read({
+        String? omit,
+        Map<String, String> summary = const {'evlu_amt_smtl': '100.00'},
+        bool dropped = false,
+      }) async {
+        final balance = await KisRepository(
+          client: client(
+            mock: true,
+            positions: [
+              {...row}..remove(omit),
+              if (dropped) {'pdno': 'ABC'},
+            ],
+            stockSummary: summary,
+          ),
+        ).getBalance();
+        return Holdings(balance, current: true);
+      }
+
+      final list = await read();
+      expect(list.issue, isNull);
+      expect(list.rows.single.orderable, 0);
+      expect(list.rows.single.current, isNull);
+      expect(list.rows.single.profitPercent, closeTo(-1.96078, .0001));
+      final absent = await read(omit: 'ord_psbl_qty');
+      expect(absent.issue, isNull);
+      expect(absent.rows.single.hasOrderable, isFalse);
+      expect((await read(omit: 'tr_crcy_cd')).issue, AllocationIssue.currency);
+      expect(
+        (await read(omit: 'ovrs_excg_cd')).issue,
+        AllocationIssue.identity,
+      );
+      expect(
+        (await read(omit: 'ovrs_stck_evlu_amt')).issue,
+        AllocationIssue.amount,
+      );
+      expect(
+        (await read(omit: 'frcr_evlu_pfls_amt')).issue,
+        AllocationIssue.amount,
+      );
+      expect((await read(summary: {})).issue, AllocationIssue.total);
+      expect(
+        (await read(
+          summary: {'frcr_evlu_tota': '0', 'evlu_amt_smtl': '100'},
+        )).issue,
+        AllocationIssue.total,
+      );
+      expect((await read(dropped: true)).issue, AllocationIssue.total);
+    },
+  );
 
   test(
     'USD zero is authoritative even when integrated buying power is positive; missing currency fails closed',

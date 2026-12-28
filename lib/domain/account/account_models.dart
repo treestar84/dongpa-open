@@ -4,6 +4,7 @@ class AccountBalance {
     this.cashUsdVerified = true,
     this.usdKrwReferenceRate,
     required this.totalEvalUsd,
+    this.reportedStockTotalUsd,
     required this.unrealizedPnlUsd,
     required this.positions,
     this.cashKrw,
@@ -32,6 +33,10 @@ class AccountBalance {
   /// The USD row's reference rate for display, never a funding guarantee.
   final double? usdKrwReferenceRate;
   final double totalEvalUsd;
+
+  /// Display evidence only. Never populate this with a total derived from rows.
+  /// Preserves broker decimal precision before conversion to a double.
+  final String? reportedStockTotalUsd;
   final double unrealizedPnlUsd;
   final List<Position> positions;
   final double? cashKrw;
@@ -71,6 +76,23 @@ class AccountBalance {
   }
 }
 
+/// Source fields for the holdings display only. An absent field must not
+/// inherit a zero or a default market from the operational mapping.
+class PositionReport {
+  const PositionReport({
+    required this.exchange,
+    required this.currency,
+    required this.qty,
+    required this.orderableQty,
+    required this.avgPrice,
+    required this.evalUsd,
+    required this.pnlUsd,
+    this.currentPrice,
+  });
+  final String? exchange, currency, qty, orderableQty;
+  final String? avgPrice, evalUsd, pnlUsd, currentPrice;
+}
+
 class Position {
   const Position({
     required this.symbol,
@@ -86,6 +108,7 @@ class Position {
     this.evalKrw,
     this.pnlKrw,
     this.pnlPctOverride,
+    this.report,
   });
 
   final String symbol;
@@ -101,6 +124,7 @@ class Position {
   final double? evalKrw;
   final double? pnlKrw;
   final double? pnlPctOverride;
+  final PositionReport? report;
 
   double get pnlPct {
     final fromKis = pnlPctOverride;

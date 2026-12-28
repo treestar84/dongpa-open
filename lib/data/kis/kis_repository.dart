@@ -1,3 +1,4 @@
+import '../../core/broker_fields.dart';
 import '../../core/error.dart';
 import '../../domain/account/account_models.dart';
 import '../../domain/broker/broker_types.dart';
@@ -708,9 +709,20 @@ class KisRepository
             _requiredFiniteDouble(p.evalPnlAmount, 'KIS 평가손익($symbol)');
           }
           final wonPosition = wonPositionsBySymbol[symbol];
+          final venue = _presentExchangeCode(p);
           return Position(
             symbol: symbol,
-            exchange: _presentExchangeCode(p),
+            exchange: venue ?? ExchangeCode.nasd,
+            report: PositionReport(
+              exchange: venue,
+              currency: p.currency == '0' ? null : p.currency,
+              qty: p.reportedQty,
+              orderableQty: p.reportedOrderableQty,
+              avgPrice: p.averagePrice,
+              evalUsd: p.reportedForeignEvalAmount,
+              pnlUsd: p.reportedEvalPnlAmount,
+              currentPrice: p.reportedCurrentPrice,
+            ),
             qty: p.qty,
             avgPrice: _num(p.averagePrice),
             evalUsd: _num(p.foreignEvalAmount),
@@ -719,11 +731,11 @@ class KisRepository
             name: p.marketName.isEmpty || p.marketName == '0'
                 ? null
                 : p.marketName,
-            currentPrice: _nullableNum(p.currentPrice),
-            orderableQty: p.orderableQty == '0' ? null : p.orderableQty,
+            currentPrice: _nullableNum(p.reportedCurrentPrice),
+            orderableQty: p.reportedOrderableQty,
             evalKrw: _nullableNum(wonPosition?.foreignEvalAmount),
             pnlKrw: _nullableNum(wonPosition?.evalPnlAmount),
-            pnlPctOverride: _nullableNum(p.evalPnlRate),
+            pnlPctOverride: _nullableNum(p.reportedEvalPnlRate),
           );
         })
         .toList();
@@ -837,6 +849,15 @@ class KisRepository
       cashUsdVerified: usdCashRow != null || _requiredClient.isMock,
       usdKrwReferenceRate: _usdReferenceRate(foreign) ?? _usdReferenceRate(won),
       totalEvalUsd: totalEvalUsd,
+      // Do not certify a computed fallback or let a malformed, filtered-out
+      // quantity make the remaining rows appear complete.
+      reportedStockTotalUsd:
+          foreign.positions.every(
+            (p) => exactShares(p.reportedQty, allowZero: true) != null,
+          )
+          ? foreignSummary?.reportedForeignEvalTotal ??
+                foreignSummary?.reportedEvalAmountSum
+          : null,
       totalAssetsUsd: totalAssetsUsd,
       rpAmountKrw: assets?.rpAmountKrw,
       foreignRpAmountKrw: assets?.foreignRpAmountKrw,
@@ -893,7 +914,7 @@ class KisRepository
     return null;
   }
 
-  String _presentExchangeCode(KisPresentBalancePosition p) {
+  String? _presentExchangeCode(KisPresentBalancePosition p) {
     final direct = p.exchangeCode.trim().toUpperCase();
     if (direct.isNotEmpty && direct != '0') return direct;
     final linked = p.linkedExchangeCode.trim().toUpperCase();
@@ -902,7 +923,7 @@ class KisRepository
     if (market.contains('나스닥')) return ExchangeCode.nasd;
     if (market.contains('뉴욕')) return ExchangeCode.nyse;
     if (market.contains('아멕스')) return ExchangeCode.amex;
-    return ExchangeCode.nasd;
+    return null;
   }
 
   double _num(String? raw) => _nullableNum(raw) ?? 0;

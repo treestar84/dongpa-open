@@ -3,6 +3,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:trade_bot/data/kis/kis_client.dart';
 import 'package:trade_bot/data/kis/kis_endpoints.dart';
 import 'package:trade_bot/data/kis/kis_repository.dart';
+import 'package:trade_bot/domain/account/holdings.dart';
 
 class _MockKisClient extends Mock implements KisClient {}
 
@@ -42,6 +43,7 @@ void main() {
                   {
                     'pdno': 'SOXL',
                     'cblc_qty13': '10',
+                    'ord_psbl_qty1': '0',
                     'frcr_pchs_amt': '420.00',
                     'frcr_evlu_amt2': '470.00',
                     'evlu_pfls_amt2': '50.00',
@@ -97,6 +99,10 @@ void main() {
       expect(balance.totalAssets, 10070);
       expect(balance.cashUsd, 9500);
       expect(balance.totalEvalUsd, 480);
+      expect(balance.reportedStockTotalUsd, '480.00');
+      expect(Holdings(balance, current: true).issue, AllocationIssue.mismatch);
+      expect(balance.positions.single.orderableQty, '0');
+      expect(balance.positions.single.currentPrice, isNull);
       expect(balance.unrealizedPnlUsd, 60);
       expect(balance.totalAssetsKrw, 13000000);
       expect(balance.totalEvalKrw, 620000);

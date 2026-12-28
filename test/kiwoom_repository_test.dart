@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:trade_bot/core/error.dart';
+import 'package:trade_bot/domain/account/holdings.dart';
 import 'package:trade_bot/data/kiwoom/kiwoom_client.dart';
 import 'package:trade_bot/data/kiwoom/kiwoom_endpoints.dart';
 import 'package:trade_bot/data/kiwoom/kiwoom_repository.dart';
@@ -362,6 +363,11 @@ void main() {
       expect(b.cashUsd, 1000);
       expect(b.positions.single.qty, '6');
       expect(b.totalAssets, 1186);
+      expect(b.reportedStockTotalUsd, '186');
+      final holdings = Holdings(b, current: true);
+      expect(holdings.issue, isNull);
+      expect(holdings.share(holdings.rows.single), 1);
+      expect(holdings.rows.single.orderable, 6);
       paged('ust21110', [], summary: {'krw_entra': '50000'});
       await expectLater(repo.getBalance(), throwsA(isA<ParseError>()));
     },
