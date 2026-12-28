@@ -20,7 +20,6 @@ import '../../domain/dongpa/dongpa_data_health.dart';
 import '../../domain/dongpa/dongpa_execution_exception.dart';
 import '../../domain/dongpa/dongpa_types.dart';
 import '../../domain/strategy/kis_self_trade_guard.dart';
-import '../../domain/orders/session_timeline.dart';
 import '../../providers/breakout_provider.dart';
 import '../../providers/broker_provider.dart';
 import '../../providers/daytime_pre_approval_provider.dart';
@@ -36,6 +35,7 @@ import '../widgets/order_review_action.dart';
 import 'approval_ticket.dart';
 import 'today_execution_status.dart';
 import 'session_schedule_card.dart';
+import 'session_checklist_card.dart';
 import '../theme/colors.dart';
 import '../guide/guide_entry.dart';
 import '../operations/strategy_detail_screen.dart';
@@ -239,7 +239,7 @@ class _TodayBody extends ConsumerWidget {
           const _BigloopCoordinationCard(),
           TodayExecutionStatus(onRefresh: onRefresh),
           const _TodayBreakoutOrderCard(),
-          const _SessionChecklistCard(),
+          const SessionChecklistCard(),
           const _VerificationEntry(),
           PageStorage(
             bucket: PageStorageBucket(),
@@ -850,116 +850,6 @@ class _TodayBreakoutOrderRow extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-/// 오늘 세션 체크리스트(모듈 F) 카드. 휴장일이거나 아직 로드 전/실패면
-/// 리스트가 비어 카드 자체가 접힌다(ADR-0001: 빈 상태 문구 금지).
-class _SessionChecklistCard extends ConsumerWidget {
-  const _SessionChecklistCard();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final items = ref
-        .watch(sessionChecklistProvider)
-        .maybeWhen(
-          data: (value) => value,
-          orElse: () => const <SessionChecklistItem>[],
-        );
-    if (items.isEmpty) return const SizedBox.shrink();
-
-    final activeSlot = ref.watch(sessionCurrentSlotProvider);
-    final doneCount = items.where((item) => item.done).length;
-
-    return SectionCard(
-      key: const ValueKey('today-session-checklist-card'),
-      title: '오늘 체크리스트',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            '$doneCount / ${items.length} 완료',
-            style: const TextStyle(
-              color: AppColors.textSecondary,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 10),
-          for (var i = 0; i < items.length; i++) ...[
-            _SessionChecklistRow(
-              item: items[i],
-              isActiveSlot: items[i].slot == activeSlot,
-              onChanged: (done) =>
-                  toggleSessionChecklistItem(ref, items[i].id, done),
-            ),
-            if (i < items.length - 1) const SizedBox(height: 2),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _SessionChecklistRow extends StatelessWidget {
-  const _SessionChecklistRow({
-    required this.item,
-    required this.isActiveSlot,
-    required this.onChanged,
-  });
-
-  final SessionChecklistItem item;
-  final bool isActiveSlot;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      key: ValueKey('today-session-checklist-item-${item.id}'),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      decoration: BoxDecoration(
-        color: isActiveSlot
-            ? AppColors.accent.withValues(alpha: 0.08)
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        children: [
-          Checkbox(
-            value: item.done,
-            onChanged: (value) => onChanged(value ?? false),
-            activeColor: AppColors.statusOk,
-          ),
-          Expanded(
-            child: Text(
-              item.title,
-              style: TextStyle(
-                color: item.done ? AppColors.textMuted : AppColors.textPrimary,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                decoration: item.done ? TextDecoration.lineThrough : null,
-              ),
-            ),
-          ),
-          if (isActiveSlot)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: AppColors.accent,
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: const Text(
-                '지금',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
-        ],
-      ),
     );
   }
 }

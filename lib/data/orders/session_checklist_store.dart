@@ -1,24 +1,22 @@
-// 세션 체크리스트(모듈 F) 완료 상태 저장소.
-//
-// 거래일(yyyy-MM-dd)별로 완료된 항목 id 집합만 보관한다 — 저장된 날짜가
-// 조회 날짜와 다르면 그 날짜의 완료 상태는 없는 것으로 취급해 자동으로
-// 다음 거래일로 리셋된다(별도 정리 작업 불필요).
-
+import '../../core/date_format.dart';
+import '../../core/trading_date.dart';
 import '../persistence/json_store.dart';
 import '../persistence/paths.dart';
 
+/// Only the last ET date per account is retained. Legacy top-level data must
+/// survive adding scoped accounts, even when both use the same broker file.
 class SessionChecklistStore {
   const SessionChecklistStore({
     this.brokerScope,
     this.account,
     this.pathResolver,
+    this.isCurrent,
   });
 
   final Future<String> Function()? pathResolver;
-
   final Future<String?> Function()? account;
-
   final String? brokerScope;
+  final bool Function(String tradingDate)? isCurrent;
   static final Map<String, Future<void>> _writeLocks = {};
 
   Future<T> _serialized<T>(String path, Future<T> Function() operation) {
@@ -36,33 +34,77 @@ class SessionChecklistStore {
       pathResolver?.call() ??
       AppPaths.sessionChecklistFile(brokerScope: brokerScope);
 
-  /// [tradingDate](yyyy-MM-dd)에 완료 표시된 항목 id 집합. 저장된 날짜가
-  /// 다르면(또는 파일이 없으면) 빈 집합 — 새 거래일은 항상 미완료로 시작한다.
-  Future<Set<String>> loadDone(String tradingDate) async {
-    final document = await JsonStore.read(await _filePath());
-    final key = await account?.call() ?? 'unconfigured';
-    final raw = account == null
-        ? document
-        : (document?['accounts'] as Map?)?[key] as Map?;
-    if (raw == null) return const {};
-    if (raw['date'] != tradingDate) return const {};
-    final ids =
-        (raw['done'] as List<dynamic>?)?.whereType<String>() ??
-        const <String>[];
-    return ids.toSet();
+  static Future<Map<String, dynamic>> _read(String path) async =>
+      await JsonStore.readParsedStrict(path, (json) => json) ?? {};
+
+  static void _validateDate(String date) {
+    if (dateDash(parseTradingDate(date.replaceAll('-', ''))) != date) {
+      throw const FormatException('점검 날짜를 확인하세요.');
+    }
   }
 
-  /// [tradingDate]의 [itemId] 완료 여부를 [done]으로 갱신한다. 저장된 날짜가
-  /// [tradingDate]와 다르면 이전 상태를 버리고 새로 시작한다.
+  void _check(String date) {
+    _validateDate(date);
+    if (isCurrent?.call(date) == false) {
+      throw StateError('계좌나 미국 거래일이 바뀌었습니다.');
+    }
+  }
+
+  /// A bad entry must not erase healthy sibling accounts or become an empty
+  /// document on retry. Keep a valid JSON object intact for manual recovery.
+  Map<String, dynamic>? _entry(Map<String, dynamic> document, String key) {
+    Map<String, dynamic> row;
+    if (account == null) {
+      if (!document.containsKey('date') && !document.containsKey('done')) {
+        return null;
+      }
+      row = document;
+    } else {
+      if (!document.containsKey('accounts')) return null;
+      final accounts = document['accounts'];
+      if (accounts is! Map<String, dynamic>) {
+        throw const FormatException('계좌별 점검 목록이 손상되었습니다.');
+      }
+      if (!accounts.containsKey(key)) return null;
+      final entry = accounts[key];
+      if (entry is! Map<String, dynamic>) {
+        throw const FormatException('점검 기록이 손상되었습니다.');
+      }
+      row = entry;
+    }
+    final date = row['date'];
+    final ids = row['done'];
+    if (date is! String ||
+        ids is! List ||
+        ids.any((id) => id is! String || id.isEmpty)) {
+      throw const FormatException('점검 내역이 손상되었습니다.');
+    }
+    _validateDate(date);
+    return row;
+  }
+
+  Future<Set<String>> loadDone(String tradingDate) async {
+    _check(tradingDate);
+    final key = await account?.call() ?? 'unconfigured';
+    final row = _entry(await _read(await _filePath()), key);
+    _check(tradingDate);
+    if (row == null || row['date'] != tradingDate) return const {};
+    return Set<String>.from(row['done'] as List);
+  }
+
   Future<void> setDone(String tradingDate, String itemId, bool done) async {
+    _check(tradingDate);
+    if (itemId.isEmpty) throw ArgumentError.value(itemId, 'itemId');
+    final key = await account?.call() ?? 'unconfigured';
     final path = await _filePath();
     return _serialized(path, () async {
-      final document = await JsonStore.read(path) ?? {};
-      final accounts = Map<String, dynamic>.from(
-        document['accounts'] as Map? ?? {},
-      );
-      final key = await account?.call() ?? 'unconfigured';
-      final current = account == null ? document : accounts[key] as Map?;
+      _check(tradingDate);
+      final document = await _read(path);
+      final current = _entry(document, key);
+      if (current != null &&
+          (current['date'] as String).compareTo(tradingDate) > 0) {
+        throw StateError('더 최근 날짜의 점검 기록이 있습니다.');
+      }
       final updated = current?['date'] == tradingDate
           ? Set<String>.from(current!['done'] as List)
           : <String>{};
@@ -71,14 +113,17 @@ class SessionChecklistStore {
       } else {
         updated.remove(itemId);
       }
-      final entry = {'date': tradingDate, 'done': updated.toList()};
-      accounts[key] = entry;
-      await JsonStore.write(
-        path,
-        account == null
-            ? {...document, ...entry}
-            : {...document, 'accounts': accounts},
-      );
+      final entry = {
+        ...?current,
+        'date': tradingDate,
+        'done': updated.toList(),
+      };
+      if (account != null) {
+        final accounts = document['accounts'] as Map<String, dynamic>? ?? {};
+        document['accounts'] = {...accounts, key: entry};
+      }
+      _check(tradingDate);
+      await JsonStore.write(path, account == null ? entry : document);
     });
   }
 }

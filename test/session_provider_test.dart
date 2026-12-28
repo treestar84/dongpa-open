@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
+import 'package:trade_bot/domain/broker/broker_types.dart';
+import 'package:trade_bot/domain/orders/order_account_scope.dart';
 import 'package:trade_bot/providers/dongpa_provider.dart';
 import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:trade_bot/providers/session_provider.dart';
@@ -112,7 +114,94 @@ void main() {
     expect(items.every((item) => !item.done), isTrue);
   });
 
-  test('toggleSessionChecklistItem으로 체크하면 재조회에도 유지된다', () async {
+  test(
+    'resolved account and broker generations do not share pending writes or completed items',
+    () async {
+      final current = StateProvider<String?>((_) => 'first');
+      final container = ProviderContainer(
+        overrides: [
+          orderClockProvider.overrideWithValue(
+            () => DateTime.utc(2026, 6, 9, 13),
+          ),
+          confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          orderAccountScopeProvider.overrideWith((ref) async {
+            final id = ref.watch(current);
+            if (id == null) return null;
+            return OrderAccountScope(
+              broker: BrokerId.kis,
+              accountId: id,
+              environment: 'live',
+            );
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      final listener = container.listen(sessionChecklistProvider, (_, _) {});
+      addTearDown(listener.close);
+      await container.read(sessionChecklistProvider.future);
+      final first = container.read(sessionChecklistStoreProvider);
+      await first.setDone('2026-06-09', 'data_freshness_check', true);
+      container.read(current.notifier).state = 'second';
+      final second = await container.read(sessionChecklistProvider.future);
+      expect(second.any((item) => item.done), isFalse);
+      await expectLater(
+        first.setDone('2026-06-09', 'order_candidate_check', true),
+        throwsStateError,
+      );
+      await container
+          .read(sessionChecklistStoreProvider)
+          .setDone('2026-06-09', 'order_candidate_check', true);
+      container.read(current.notifier).state = null;
+      expect(
+        (await container.read(
+          sessionChecklistProvider.future,
+        )).any((item) => item.done),
+        isFalse,
+      );
+      container.read(current.notifier).state = 'first';
+      final reloaded = await container.read(sessionChecklistProvider.future);
+      expect(reloaded.where((i) => i.done).map((i) => i.id), [
+        'data_freshness_check',
+      ]);
+    },
+  );
+
+  test(
+    'a mismatched or failed scope never falls back to the offline key',
+    () async {
+      for (final fail in [true, false]) {
+        final container = ProviderContainer(
+          overrides: [
+            orderClockProvider.overrideWithValue(
+              () => DateTime.utc(2026, 6, 9, 13),
+            ),
+            confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+            orderAccountScopeProvider.overrideWith((_) async {
+              if (fail) throw StateError('scope not readable');
+              return const OrderAccountScope(
+                broker: BrokerId.kiwoom,
+                accountId: 'other',
+                environment: 'live',
+              );
+            }),
+          ],
+        );
+        addTearDown(container.dispose);
+        await expectLater(
+          container.read(sessionChecklistProvider.future),
+          throwsA(isA<Object>()),
+        );
+        final store = container.read(sessionChecklistStoreProvider);
+        await expectLater(
+          store.setDone('2026-06-09', 'wrong', true),
+          throwsA(isA<Object>()),
+        );
+        expect(tempDir.listSync(recursive: true).whereType<File>(), isEmpty);
+      }
+    },
+  );
+
+  test('수동으로 체크하면 재조회에도 유지된다', () async {
     final container = ProviderContainer(
       overrides: [
         orderClockProvider.overrideWithValue(

@@ -39,13 +39,40 @@ final sessionCurrentSlotProvider = Provider<SessionSlot?>(
 
 String sessionDateKey(DateTime date) => dateDash(date);
 
+/// A completed null scope is the offline user. A pending/failed identity
+/// lookup must never select that user's key or a default broker file.
+final sessionIdentityProvider =
+    FutureProvider<({BrokerId broker, String? accountKey})>((ref) async {
+      final selected = ref.watch(selectedBrokerProvider);
+      final (broker, scope) = await (
+        ref.watch(confirmedBrokerProvider.future),
+        ref.watch(orderAccountScopeProvider.future),
+      ).wait;
+      if (broker != selected ||
+          (scope != null &&
+              (scope.broker != broker ||
+                  scope.accountId.trim().isEmpty ||
+                  !const {'live', 'mock'}.contains(scope.environment)))) {
+        throw StateError('계좌 변경을 확인 중입니다.');
+      }
+      return (broker: broker, accountKey: scope?.key);
+    });
+
 final sessionChecklistStoreProvider = Provider<SessionChecklistStore>((ref) {
-  final broker = ref.watch(confirmedBrokerProvider.future);
-  final scope = ref.watch(orderAccountScopeProvider.future);
+  final identity = ref.watch(sessionIdentityProvider.future);
+  final clock = ref.watch(orderClockProvider);
+  var active = true;
+  ref.onDispose(() => active = false);
   return SessionChecklistStore(
-    pathResolver: () async =>
-        AppPaths.sessionChecklistFile(brokerScope: (await broker).storageKey),
-    account: () async => (await scope)?.key,
+    pathResolver: () async => AppPaths.sessionChecklistFile(
+      brokerScope: (await identity).broker.storageKey,
+    ),
+    account: () async => (await identity).accountKey,
+    isCurrent: (key) {
+      if (!active) return false;
+      final now = toEt(clock().toUtc());
+      return dateDash(now) == key && sessionDay(now) == SessionDay.trading;
+    },
   );
 });
 
@@ -73,19 +100,6 @@ final sessionChecklistProvider =
         tradingDate,
       ).map((item) => item.copyWith(done: doneIds.contains(item.id))).toList();
     });
-
-/// 체크리스트 항목의 수동 완료 상태를 토글하고 [sessionChecklistProvider]를
-/// 다시 계산한다.
-Future<void> toggleSessionChecklistItem(
-  WidgetRef ref,
-  String itemId,
-  bool done,
-) async {
-  final tradingDate = ref.read(sessionTradingDateProvider);
-  final store = ref.read(sessionChecklistStoreProvider);
-  await store.setDone(sessionDateKey(tradingDate), itemId, done);
-  ref.invalidate(sessionChecklistProvider);
-}
 
 /// dongpaState 로드가 성공할 때마다 오늘 자 [DailyPerformance]를 upsert한다
 /// (같은 날짜 키라 여러 번 호출해도 멱등). 계산 로직에는 개입하지 않고,
