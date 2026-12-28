@@ -23,28 +23,57 @@ Future<void> showMarketComparison(BuildContext context) {
   );
 }
 
-class _CompareSheet extends ConsumerStatefulWidget {
-  const _CompareSheet();
+/// One app session, independent of sheet lifetime and watchlist filters.
+/// Keep identifiers only. Prune on completed, unfiltered snapshots; a
+/// loading or failed response has no authority to remove a selection.
+final marketComparisonProvider =
+    NotifierProvider<MarketComparison, Set<MarketListing>>(
+      MarketComparison.new,
+    );
+
+class MarketComparison extends Notifier<Set<MarketListing>> {
   @override
-  ConsumerState<_CompareSheet> createState() => _CompareState();
+  Set<MarketListing> build() {
+    ref.listen(sortedMarketWatchRowsProvider, (_, next) {
+      if (next.isLoading || next.hasError) return;
+      final keys = next.requireValue.map((item) => item.symbol.listing).toSet();
+      final kept = state.intersection(keys);
+      if (kept.length != state.length) state = Set.unmodifiable(kept);
+    });
+    return const {};
+  }
+
+  void select(MarketListing key, bool selected) {
+    final rows = ref.read(sortedMarketWatchRowsProvider);
+    if (rows.isLoading || rows.hasError) return;
+    final available = rows.requireValue
+        .where((r) => r.symbol.hasListing)
+        .map((r) => r.symbol.listing)
+        .toSet();
+    final next = state.intersection(available);
+    if (selected) {
+      if (next.length < 3 && available.contains(key)) next.add(key);
+    } else {
+      next.remove(key);
+    }
+    state = Set.unmodifiable(next);
+  }
+
+  void clear() => state = const {};
 }
 
-class _CompareState extends ConsumerState<_CompareSheet> {
-  final _selection = <MarketListing>{};
-
+class _CompareSheet extends ConsumerWidget {
+  const _CompareSheet();
   @override
-  Widget build(BuildContext context) {
-    // Retain identifiers only. Prices and membership always come from the
-    // current unfiltered snapshot, including after a reload.
-    ref.listen(sortedMarketWatchRowsProvider, (_, next) {
-      if (next.hasValue && !next.isLoading && !next.hasError) {
-        _selection.retainAll(
-          next.requireValue.map((row) => row.symbol.listing),
-        );
-      }
-    });
+  Widget build(BuildContext context, WidgetRef ref) {
     final rows = ref.watch(sortedMarketWatchRowsProvider);
     final source = ref.watch(marketDataModeProvider);
+    final stored = ref.watch(marketComparisonProvider);
+    final keys = rows.valueOrNull?.map((row) => row.symbol.listing).toSet();
+    final selection = keys == null
+        ? <MarketListing>{}
+        : stored.intersection(keys);
+    final control = ref.read(marketComparisonProvider.notifier);
     return Column(
       children: [
         Padding(
@@ -53,7 +82,7 @@ class _CompareState extends ConsumerState<_CompareSheet> {
             children: [
               Expanded(
                 child: Text(
-                  '종목 비교 · ${_selection.length}/3',
+                  '종목 비교 · ${selection.length}/3',
                   style: const TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.w800,
@@ -63,9 +92,7 @@ class _CompareState extends ConsumerState<_CompareSheet> {
               IconButton(
                 key: const ValueKey('market-compare-reset'),
                 tooltip: '비교 선택 초기화',
-                onPressed: _selection.isEmpty
-                    ? null
-                    : () => setState(_selection.clear),
+                onPressed: stored.isEmpty ? null : control.clear,
                 icon: const Icon(Icons.restart_alt),
               ),
               IconButton(
@@ -88,7 +115,7 @@ class _CompareState extends ConsumerState<_CompareSheet> {
             ),
             data: (all) {
               final byKey = {for (final row in all) row.symbol.listing: row};
-              final chosen = [for (final id in _selection) ?byKey[id]];
+              final chosen = [for (final id in selection) ?byKey[id]];
               return SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 22),
                 child: Column(
@@ -119,24 +146,15 @@ class _CompareState extends ConsumerState<_CompareSheet> {
                               '${row.symbol.normalizedSymbol} · ${row.symbol.quoteExchangeCode}',
                             ),
                             tooltip: row.symbol.name,
-                            selected: _selection.contains(row.symbol.listing),
+                            selected: selection.contains(row.symbol.listing),
                             materialTapTargetSize: MaterialTapTargetSize.padded,
                             onSelected:
                                 !row.symbol.hasListing ||
-                                    (_selection.length >= 3 &&
-                                        !_selection.contains(
-                                          row.symbol.listing,
-                                        ))
+                                    (selection.length >= 3 &&
+                                        !selection.contains(row.symbol.listing))
                                 ? null
-                                : (yes) => setState(() {
-                                    if (yes) {
-                                      if (_selection.length < 3) {
-                                        _selection.add(row.symbol.listing);
-                                      }
-                                    } else {
-                                      _selection.remove(row.symbol.listing);
-                                    }
-                                  }),
+                                : (yes) =>
+                                      control.select(row.symbol.listing, yes),
                           ),
                       ],
                     ),

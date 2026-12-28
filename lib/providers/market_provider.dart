@@ -17,10 +17,14 @@ final class MarketDataMode {
     required this.isDemo,
     required this.label,
     this.supportsDailyBars = true,
+    this.checking = false,
+    this.failed = false,
   });
 
   final bool isDemo;
   final bool supportsDailyBars;
+  final bool checking;
+  final bool failed;
   final String label;
 }
 
@@ -236,6 +240,8 @@ final marketDataModeProvider = Provider<MarketDataMode>((ref) {
     return MarketDataMode(
       isDemo: false,
       label: repository.waiting ? '연결 확인 중' : '연결 확인 실패',
+      checking: repository.waiting,
+      failed: !repository.waiting,
       supportsDailyBars: false,
     );
   }
@@ -264,8 +270,11 @@ final selectedMarketChartIntervalProvider = StateProvider<MarketChartInterval>(
 final marketWatchSnapshotProvider = FutureProvider<List<MarketWatchItem>>((
   ref,
 ) async {
+  var retired = false;
+  ref.onDispose(() => retired = true);
   final repository = await ref.watch(resolvedMarketSourceProvider.future);
-  if (repository == null) return _demoWatchItems();
+  if (retired) return const [];
+  if (repository == null) return List.unmodifiable(_demoWatchItems());
   return List.unmodifiable(
     await repository.getWatchQuotes(defaultMarketSymbols),
   );
@@ -308,8 +317,10 @@ final selectedMarketChartBarsProvider = FutureProvider<List<MarketChartBar>>((
 ) async {
   final symbol = ref.watch(selectedMarketSymbolProvider);
   final interval = ref.watch(selectedMarketChartIntervalProvider);
+  var retired = false;
+  ref.onDispose(() => retired = true);
   final repository = await ref.watch(resolvedMarketSourceProvider.future);
-  if (repository == null) return const [];
+  if (retired || repository == null) return const [];
   final bars = await repository.getChartBars(symbol, interval);
   final sorted = repository.verifyBars(
     bars,
@@ -323,13 +334,16 @@ final selectedMarketChartBarsProvider = FutureProvider<List<MarketChartBar>>((
 final selectedMarketDetailSnapshotProvider =
     FutureProvider<MarketDetailSnapshot>((ref) async {
       final symbol = ref.watch(selectedMarketSymbolProvider);
-      final demo = ref.watch(marketDataModeProvider).isDemo;
-      // Capture both dependencies before awaiting, including failures.
-      final (rows, chartBars) = await (
+      // The pre-resolution header is never evidence of the actual source.
+      final (source, rows, chartBars) = await (
+        ref.watch(resolvedMarketSourceProvider.future),
         ref.watch(marketWatchSnapshotProvider.future),
         ref.watch(selectedMarketChartBarsProvider.future),
       ).wait;
-      final row = marketRowFor(verifiedMarketRows(rows, demo: demo), symbol);
+      final row = marketRowFor(
+        verifiedMarketRows(rows, demo: source == null),
+        symbol,
+      );
       if (row != null) {
         return MarketDetailSnapshot(
           symbol: row.symbol,
@@ -356,12 +370,15 @@ final selectedMarketDetailSnapshotProvider =
 /// are restarted, not awaited. Older requests cannot clear a newer flight.
 final marketRefreshProvider = Provider<Future<void> Function()>((ref) {
   Future<void>? running;
-  (MarketQuoteRepository?, MarketListing, MarketChartInterval) target() => (
-    ref.read(marketQuoteRepositoryProvider),
+  // The resolution future identifies the same source before and after a
+  // successful connection. A placeholder repository only exists while waiting.
+  (Future<MarketQuoteRepository?>, MarketListing, MarketChartInterval)
+  target() => (
+    ref.read(resolvedMarketSourceProvider.future),
     ref.read(selectedMarketSymbolProvider).listing,
     ref.read(selectedMarketChartIntervalProvider),
   );
-  var scope = target();
+  late var scope = target();
 
   Future<void> refresh() async {
     final source = ref.read(marketQuoteRepositoryProvider);
@@ -388,8 +405,18 @@ final marketRefreshProvider = Provider<Future<void> Function()>((ref) {
     if (ref.exists(selectedMarketRealtimeTapeProvider)) {
       ref.invalidate(selectedMarketRealtimeTapeProvider);
     }
-    final quotes = ref.refresh(marketWatchSnapshotProvider.future);
-    final chart = ref.refresh(selectedMarketChartBarsProvider.future);
+    // A source reload can already have started either read. Join it rather
+    // than issuing a second request for the same unfinished response.
+    final quotes =
+        ref.exists(marketWatchSnapshotProvider) &&
+            ref.read(marketWatchSnapshotProvider).isLoading
+        ? ref.read(marketWatchSnapshotProvider.future)
+        : ref.refresh(marketWatchSnapshotProvider.future);
+    final chart =
+        ref.exists(selectedMarketChartBarsProvider) &&
+            ref.read(selectedMarketChartBarsProvider).isLoading
+        ? ref.read(selectedMarketChartBarsProvider.future)
+        : ref.refresh(selectedMarketChartBarsProvider.future);
     try {
       await (quotes, chart).wait;
     } catch (_) {

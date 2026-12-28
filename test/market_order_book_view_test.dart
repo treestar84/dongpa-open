@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:trade_bot/presentation/market/market_current_view.dart';
+import 'package:trade_bot/presentation/market/market_trades_view.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trade_bot/data/kis/kis_realtime_client.dart';
@@ -124,4 +126,72 @@ void main() {
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
   });
+  testWidgets('전일 종가·미확인 거래량·호가 차이와 시험용 데모 표지를 서로 구별한다', (t) async {
+    final injected = FixtureMarketRealtimeClient(
+      ticksBySymbol: {},
+      depthBySymbol: {
+        'EX': [ask, bid],
+      },
+    );
+    addTearDown(injected.dispose);
+    final quote = MarketQuote.fromKisPriceStrings(
+      symbol: nas,
+      price: '44.25',
+      previousClose: '44.00',
+      changeRate: '0.57',
+      volume: '',
+      fetchedAt: stamp,
+    );
+    await t.pumpWidget(
+      ProviderScope(
+        overrides: [
+          marketQuoteRepositoryProvider.overrideWithValue(
+            SampleQuotes([MarketWatchItem(symbol: nas, quote: quote)]),
+          ),
+          selectedMarketSymbolProvider.overrideWith((_) => nas),
+          marketRealtimeClientProvider.overrideWithValue(injected),
+        ],
+        child: const MaterialApp(home: Scaffold(body: CurrentView())),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('전일 종가 44 USD'), findsOneWidget);
+    expect(find.text('거래량 미확인'), findsOneWidget);
+    expect(find.textContaining('2026.06.03 22:30:00 KST'), findsOneWidget);
+    expect(find.text('데모 데이터'), findsOneWidget);
+    expect(find.textContaining('0.1 USD'), findsOneWidget);
+    expect(find.text('표시 잔량 합계 · 매도 180주 · 매수 240주'), findsOneWidget);
+    expect(find.text('거래량 0주'), findsNothing);
+  });
+
+  for (final state in ['대기', '실패', '미지원']) {
+    testWidgets('체결 화면에서 조회처 $state 상태를 구별한다', (t) async {
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            marketQuoteRepositoryProvider.overrideWithValue(SampleQuotes([])),
+            marketDataModeProvider.overrideWithValue(
+              MarketDataMode(
+                isDemo: false,
+                label: '시험 조회처',
+                checking: state == '대기',
+                failed: state == '실패',
+              ),
+            ),
+          ],
+          child: const MaterialApp(home: Scaffold(body: TradesView())),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(
+        find.text(switch (state) {
+          '대기' => '시세 연결 확인 중',
+          '실패' => '시세 연결 확인 실패 · 다시 시도',
+          _ => '이 조회처는 실시간 체결을 제공하지 않습니다.',
+        }),
+        findsOneWidget,
+      );
+      expect(find.text('데모 데이터'), findsNothing);
+    });
+  }
 }

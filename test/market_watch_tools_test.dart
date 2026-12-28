@@ -211,4 +211,34 @@ void main() {
     expect(raw.first.symbol, missing);
     expect(repo.watchCount, 1);
   });
+  testWidgets('닫은 뒤 필터를 바꿔도 비교가 유지되며 없는 종목은 선택 수에서도 제거된다', (t) async {
+    final c = await mount(t);
+    await tap(t, key('compare-open'));
+    for (final id in ['DNASEX', 'DAMSEX', 'DNYSCOM']) {
+      await tap(t, key('compare-toggle-$id'));
+    }
+    await tap(t, key('compare-close'));
+    await t.enterText(search, '기술');
+    await t.pumpAndSettle();
+    expect(find.text(ams.name), findsNothing);
+    await tap(t, key('compare-open'));
+    expect(find.text('종목 비교 · 3/3'), findsOneWidget);
+    expect(key('comparison-DAMSEX'), findsOneWidget);
+    expect(key('comparison-DNYSCOM'), findsOneWidget);
+    await tap(t, key('compare-close'));
+    quotes.rows = [
+      exampleRow(nas, 99),
+      exampleRow(stock, 111),
+      exampleRow(missing, 88),
+    ];
+    c.invalidate(marketWatchSnapshotProvider);
+    await t.pumpAndSettle();
+    await tap(t, key('compare-open'));
+    expect(find.text('종목 비교 · 2/3'), findsOneWidget);
+    expect(key('comparison-DAMSEX'), findsNothing);
+    expect(key('comparison-DNYSCOM'), findsOneWidget);
+    await tap(t, key('compare-toggle-DAMSNIL'));
+    expect(find.text('종목 비교 · 3/3'), findsOneWidget);
+    expect(quotes.watchCount, 2);
+  });
 }

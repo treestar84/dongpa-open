@@ -36,6 +36,7 @@ class CurrentView extends ConsumerWidget {
         data.direction != MarketPriceDirection.unavailable;
     return ListView(
       key: ValueKey(selected.listing),
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.only(bottom: 18),
       children: [
         if (known)

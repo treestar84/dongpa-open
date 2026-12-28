@@ -34,6 +34,9 @@ class _WatchViewState extends ConsumerState<WatchView> {
     final rows = ref.watch(sortedMarketWatchRowsProvider);
     final selected = ref.watch(selectedMarketSymbolProvider);
     final pins = ref.watch(marketPinsProvider);
+    final comparing = ref.watch(
+      marketComparisonProvider.select((keys) => keys.length),
+    );
     return AsyncValueView<List<MarketWatchItem>>(
       value: rows,
       onRetry: () => ref.read(marketRefreshProvider)(),
@@ -94,7 +97,9 @@ class _WatchViewState extends ConsumerState<WatchView> {
                           ),
                           onPressed: () => showMarketComparison(context),
                           icon: const Icon(Icons.compare_arrows_rounded),
-                          label: const Text('종목 비교'),
+                          label: Text(
+                            comparing == 0 ? '종목 비교' : '종목 비교 · $comparing',
+                          ),
                         ),
                       ],
                     ),

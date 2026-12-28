@@ -21,6 +21,17 @@ class TradesView extends ConsumerWidget {
     final client = ref.watch(marketRealtimeClientProvider);
     final symbol = ref.watch(selectedMarketSymbolProvider);
     final demo = ref.watch(marketRealtimeIsDemoProvider);
+    final mode = ref.watch(marketDataModeProvider);
+    if (mode.checking) return const EmptyMarketData(message: '시세 연결 확인 중');
+    if (mode.failed) {
+      return Center(
+        child: TextButton.icon(
+          onPressed: () => ref.read(marketRefreshProvider)(),
+          icon: const Icon(Icons.refresh),
+          label: const Text('시세 연결 확인 실패 · 다시 시도'),
+        ),
+      );
+    }
     if (value.isLoading) return const EmptyMarketData(message: '체결 수신 대기 중');
     if (client is UnavailableMarketRealtimeClient) {
       return const EmptyMarketData(message: '이 조회처는 실시간 체결을 제공하지 않습니다.');

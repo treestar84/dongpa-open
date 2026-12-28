@@ -14,7 +14,8 @@ import 'package:trade_bot/providers/market_provider.dart';
 import 'support/market_samples.dart';
 
 class _Prices extends KiwoomRepository {
-  _Prices(this.price, {this.mismatch = false});
+  _Prices(this.price, {this.mismatch = false, this.waitFor});
+  final Future<void>? waitFor;
   final double price;
   final bool mismatch;
   int calls = 0;
@@ -24,6 +25,7 @@ class _Prices extends KiwoomRepository {
     required String exchange,
   }) async {
     calls++;
+    if (waitFor != null) await waitFor;
     return CurrentPrice(
       symbol: mismatch ? 'OTHER' : symbol,
       price: price,
@@ -341,4 +343,61 @@ void main() {
     expect(c.read(selectedMarketQuoteProvider).valueOrNull, isNull);
     expect(c.read(marketDataModeProvider).isDemo, isFalse);
   });
+  testWidgets('첫 프레임 전에 미설정 확인이 완료되면 첫 상세 조회부터 데모로 일치한다', (t) async {
+    final kis = Completer<KisClient?>();
+    final other = Completer<KiwoomRepository?>();
+    final c = ProviderContainer(
+      overrides: [
+        kisClientProvider.overrideWith((_) => kis.future),
+        kiwoomRepositoryProvider.overrideWith((_) => other.future),
+      ],
+    );
+    addTearDown(c.dispose);
+    final first = c.read(selectedMarketDetailSnapshotProvider.future);
+    expect(c.read(marketDataModeProvider).isDemo, isFalse);
+    kis.complete(null);
+    other.complete(null);
+    final detail = await first;
+    expect(detail.status, MarketDataStatus.demo);
+    expect(detail.quote?.price, 44.2);
+    expect(c.read(marketDataModeProvider).isDemo, isTrue);
+    // Drain the scheduler only after checking the first response.
+    await t.pump(const Duration(milliseconds: 1));
+  });
+
+  for (final failed in [true, false]) {
+    test('조회처 확인 직후 아직 가격을 기다리는 중이면 중복 갱신을 결합한다 · 복구 $failed', () async {
+      final hold = Completer<void>();
+      final source = _Prices(117, waitFor: hold.future);
+      final ready = Completer<KiwoomRepository?>();
+      var attempts = 0;
+      final c = ProviderContainer(
+        overrides: [
+          kisClientProvider.overrideWith((_) async => null),
+          kiwoomRepositoryProvider.overrideWith((_) async {
+            if (failed && attempts++ == 0) throw StateError(private);
+            return ready.future;
+          }),
+        ],
+      );
+      addTearDown(c.dispose);
+      c.listen(selectedMarketQuoteProvider, (_, _) {}, fireImmediately: true);
+      await flush(c);
+      expect(c.read(selectedMarketQuoteProvider).hasError, failed);
+      final refresh = c.read(marketRefreshProvider);
+      final a = refresh();
+      ready.complete(source);
+      await flush(c);
+      expect(c.read(marketDataModeProvider).label, contains('키움'));
+      expect(source.calls, 1);
+      final b = refresh();
+      final joined = identical(a, b);
+      await flush(c);
+      hold.complete();
+      await Future.wait([a, b]);
+      expect(joined, isTrue);
+      expect(source.calls, 24);
+      expect(c.read(selectedMarketQuoteProvider).requireValue?.price, 117);
+    });
+  }
 }
