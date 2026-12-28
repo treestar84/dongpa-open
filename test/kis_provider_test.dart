@@ -27,6 +27,7 @@ class _NetworkFailingKisRepository extends KisRepository {
   int balanceCalls = 0;
   int pendingCalls = 0;
   int filledCalls = 0;
+  (String, String)? window;
   int rateCalls = 0;
 
   @override
@@ -56,12 +57,40 @@ class _NetworkFailingKisRepository extends KisRepository {
     required String toDate,
   }) async {
     filledCalls++;
+    window = (fromDate, toDate);
     return const [];
   }
 }
 
 void main() {
   setUpAll(tz.initializeTimeZones);
+  test(
+    'partial fill recovery uses 30 inclusive ET dates across both DST changes',
+    () async {
+      final repo = _NetworkFailingKisRepository(failAt: 'none');
+      for (final (now, from, to) in [
+        (DateTime.utc(2026, 3, 9, 3, 59), '20260207', '20260308'),
+        (DateTime.utc(2026, 3, 9, 4), '20260208', '20260309'),
+        (DateTime.utc(2026, 11, 2, 4, 59), '20261003', '20261101'),
+        (DateTime.utc(2026, 11, 2, 5), '20261004', '20261102'),
+      ]) {
+        final cache = AccountSectionHistory(clock: () => now);
+        final basis = AccountSnapshot(
+          environment: 'mock',
+          fetchedAt: now.add(const Duration(minutes: 1)),
+          balance: repo.balance,
+          pendingOrders: [],
+          filledOrders: [],
+        );
+        cache.remember(basis);
+        await cache.refresh(AccountQueryPart.fills, repo, basis);
+        expect(repo.window, (from, to));
+        expect(cache.last(AccountQueryPart.fills)!.fetchedAt, now);
+      }
+      expect(repo.filledCalls, 4);
+      expect(repo.balanceCalls + repo.pendingCalls, 0);
+    },
+  );
 
   test('부분 조회 실패는 마지막 정상 잔고를 지우지 않고 개별 재조회는 다른 항목을 호출하지 않는다', () async {
     final cache = AccountSectionHistory();

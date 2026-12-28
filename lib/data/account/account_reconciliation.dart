@@ -1,5 +1,8 @@
 import '../../domain/account/account_models.dart';
-import '../../core/trading_date.dart';
+import '../../core/broker_fields.dart';
+import '../../domain/account/account_evidence.dart';
+import '../../domain/account/account_fill_window.dart';
+import '../../domain/account/operating_evidence.dart';
 import '../../domain/dongpa/dongpa_types.dart';
 import '../../domain/dongpa/dongpa_operating_state.dart';
 import '../../domain/orders/order_lifecycle.dart';
@@ -18,6 +21,7 @@ class DongpaAccountReconciliation {
     this.executionReviewRequired = false,
     this.assetsCompared = true,
     this.basisAsOf,
+    this.evidence,
   });
 
   final int localHoldingQty;
@@ -32,6 +36,7 @@ class DongpaAccountReconciliation {
   final bool executionReviewRequired;
   final bool assetsCompared;
   final String? basisAsOf;
+  final OperatingEvidence? evidence;
 
   bool get holdingQtyMatched =>
       holdingComparisonAvailable && holdingQtyDiff == 0;
@@ -135,75 +140,75 @@ DongpaAccountReconciliation reconcileDongpaOperatingAccount({
             }.contains(o.phase),
       )
       .toList();
-  final unmatched = [...pending];
-  var matched = 0;
-  for (final order in submitted) {
-    final matches = unmatched
-        .where(
-          (p) =>
-              order.orderNo != null &&
-              p.orderNo == order.orderNo &&
-              p.tradingDate == order.tradingDate &&
-              p.exchange == order.exchange &&
-              p.side == order.side.name &&
-              _strictQty(p.qty) == order.qty &&
-              p.price.isFinite &&
-              (p.price - order.price).abs() < 0.000001,
-        )
-        .toList();
-    if (matches.length == 1 &&
-        _strictQty(matches.single.remainingQty) != null &&
-        _strictQty(matches.single.remainingQty)! > 0 &&
-        _strictQty(matches.single.remainingQty)! <= order.qty) {
-      matched++;
-      unmatched.remove(matches.single);
+  final window = AccountFillWindow.at(snapshot.fetchedAt);
+  final groups = compareOperatingReceipts(submitted, pending, window);
+  final basis = brokerDate(state.asOf);
+  var unknownDates = 0, newer = 0;
+  for (final fill in snapshot.filledOrders) {
+    if (fill.symbol.trim().toUpperCase() != 'SOXL') continue;
+    final date = brokerDate(fill.tradingDate);
+    if (date == null || date.isAfter(window.last)) {
+      unknownDates++;
+    } else if (basis != null && date.isAfter(basis)) {
+      newer++;
     }
   }
-  final newerFills = snapshot.filledOrders
-      .where(
-        (f) =>
-            f.symbol.trim().toUpperCase() == 'SOXL' &&
-            (f.tradingDate == null || f.tradingDate!.compareTo(state.asOf) > 0),
-      )
-      .toList();
-  final basisDate = parseTradingDate(state.asOf);
-  final observedDate = DateTime.utc(
-    snapshot.fetchedAt.year,
-    snapshot.fetchedAt.month,
-    snapshot.fetchedAt.day,
+
+  final lots = sumShares(
+    state.lots.map((lot) => lot.qty <= 0 ? null : lot.qty),
   );
-  final tooOld = basisDate.isBefore(
-    observedDate.subtract(const Duration(days: 29)),
+  final outside = sumShares([state.outsideQty]);
+  final expected = sumShares([lots, outside]);
+  final account = sumShares(
+    snapshot.balance.positions
+        .where((p) => p.symbol.trim().toUpperCase() == 'SOXL')
+        .map((p) => exactShares(p.qty, allowZero: true)),
   );
-  final review =
-      newerFills.isNotEmpty ||
-      tooOld ||
-      basisDate.isAfter(observedDate) ||
-      submitted.any((o) => o.phase == OrderPhase.partiallyFilled);
-  final qtys = snapshot.balance.positions
-      .where((p) => p.symbol.trim().toUpperCase() == 'SOXL')
-      .map((p) => _strictQty(p.qty))
-      .toList();
-  final accountQty = qtys.fold<int>(0, (sum, qty) => sum + (qty ?? 0));
-  final expected = state.holdingQty + state.outsideQty;
+  final review = <OperatingReview>{
+    if (snapshot.environment != 'real' || !isCompleteAccountSnapshot(snapshot))
+      OperatingReview.incomplete,
+    if (basis == null)
+      OperatingReview.invalidCheckpoint
+    else if (basis.isAfter(window.last))
+      OperatingReview.futureCheckpoint
+    else if (!window.includes(basis))
+      OperatingReview.outsideWindow,
+    if (unknownDates > 0) OperatingReview.unknownFillDate,
+    if (newer > 0) OperatingReview.laterFill,
+    if (account == null || expected == null) OperatingReview.invalidHoldings,
+    if (pending.any((order) {
+      final remaining = exactShares(order.remainingQty);
+      final original = exactShares(order.qty);
+      return remaining != null && original != null && remaining < original;
+    }))
+      OperatingReview.reducedRemaining,
+    if (submitted.any((o) => o.phase == OrderPhase.partiallyFilled))
+      OperatingReview.partialJournal,
+  };
   return DongpaAccountReconciliation(
-    localHoldingQty: expected,
-    accountHoldingQty: accountQty,
-    holdingQtyDiff: accountQty - expected,
+    localHoldingQty: expected ?? 0,
+    accountHoldingQty: account ?? 0,
+    holdingQtyDiff: account == null || expected == null
+        ? 0
+        : account - expected,
     localOrderCount: submitted.length,
     accountPendingOrderCount: pending.length,
-    matchedOrderCount: matched,
+    matchedOrderCount: groups.where((group) => group.identified).length,
     pendingOrderDiff: pending.length - submitted.length,
     assetDiff: 0,
     assetsCompared: false,
-    basisAsOf: state.asOf,
-    holdingComparisonAvailable: !review && qtys.every((q) => q != null),
-    executionReviewRequired: review || qtys.any((q) => q == null),
+    basisAsOf: basis == null ? null : state.asOf,
+    holdingComparisonAvailable: review.isEmpty,
+    executionReviewRequired: review.isNotEmpty,
+    evidence: OperatingEvidence(
+      window: window,
+      lotQty: lots,
+      outsideQty: outside,
+      brokerQty: account,
+      laterFillCount: newer,
+      unknownDateCount: unknownDates,
+      review: review,
+      receipts: groups,
+    ),
   );
-}
-
-int? _strictQty(String raw) {
-  final n = double.tryParse(raw);
-  if (n == null || !n.isFinite || n < 0 || n != n.roundToDouble()) return null;
-  return n.toInt();
 }

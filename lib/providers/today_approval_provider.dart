@@ -150,7 +150,8 @@ final todayLiveHoldProvider = Provider.autoDispose<ReviewHold?>((ref) {
   final account = ref.watch(accountSnapshotProvider);
   final snapshot = account.asData?.value;
   if (account.isLoading) return checking;
-  if (snapshot == null ||
+  if (account.hasError ||
+      snapshot == null ||
       snapshot.environment != 'real' ||
       !isCompleteAccountSnapshot(snapshot)) {
     return (
@@ -180,6 +181,9 @@ final todayLiveHoldProvider = Provider.autoDispose<ReviewHold?>((ref) {
   }
   final reconciliation = ref.watch(dongpaAccountReconciliationProvider);
   if (reconciliation.isLoading) return checking;
+  if (reconciliation.hasError) {
+    return (reason: '대사 자료를 다시 확인하세요.', action: ReviewAction.ledger);
+  }
   final review = reconciliation.asData?.value;
   if (review != null &&
       review.basisAsOf != dateCompact(prices.expectedLastTradingDay)) {

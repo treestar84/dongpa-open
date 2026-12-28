@@ -131,6 +131,7 @@ Map<String, dynamic> trackedOrderToJson(TrackedOrder o) => {
   'price': o.price,
   'createdAt': o.createdAt.toIso8601String(),
   'tradingDate': o.tradingDate,
+  if (!o.hasRecordedTradingDate) 'tradingDateInferred': true,
   if (o.orderNo != null) 'orderNo': o.orderNo,
   if (o.isReservation) 'isReservation': true,
   if (o.reservationReceiptDate != null)
@@ -167,6 +168,8 @@ TrackedOrder trackedOrderFromJson(Map<String, dynamic> json) {
           : '');
   if (id is! String ||
       id.isEmpty ||
+      (json.containsKey('tradingDateInferred') &&
+          json['tradingDateInferred'] is! bool) ||
       method is! String ||
       method.isEmpty ||
       !const {'buy', 'sell'}.contains(side) ||
@@ -208,6 +211,8 @@ TrackedOrder trackedOrderFromJson(Map<String, dynamic> json) {
     price: price.toDouble(),
     createdAt: createdAt,
     tradingDate: tradingDate,
+    tradingDateInferred:
+        json['tradingDate'] == null || json['tradingDateInferred'] == true,
     orderNo: json['orderNo'] as String?,
     isReservation: isReservation,
     reservationReceiptDate: receiptDate as String?,

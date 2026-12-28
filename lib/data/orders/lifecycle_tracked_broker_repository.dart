@@ -238,7 +238,9 @@ class LifecycleTrackedBrokerRepository
       symbol: symbol,
       exchange: exchange,
       strategyId: strategyId,
-      tradingDate: reservationTradingDate,
+      tradingDate: reservationRequest == null
+          ? dateCompact(now)
+          : reservationTradingDate,
       isReservation: reservationRequest != null,
     ).transition(OrderPhase.validated, now);
     // TIF 게이트: LOC/MOC는 마감 동시호가 컷오프 이전에만 접수된다.

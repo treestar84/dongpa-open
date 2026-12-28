@@ -1,6 +1,7 @@
 // 주문 생명주기 상태머신 및 마감 동시호가(LOC/MOC) 제출 시각 판정 도메인 모델.
 // 도메인 레이어만: 실제 브로커 제출/알림 배선은 이 파일의 책임이 아니다.
 
+import '../../core/broker_fields.dart';
 import '../nyse/nyse_calendar_store.dart';
 import '../broker/broker_types.dart';
 import 'reservation_submission.dart';
@@ -95,10 +96,12 @@ class TrackedOrder {
     this.exchange,
     this.strategyId,
     String? tradingDate,
+    bool tradingDateInferred = false,
     this.isReservation = false,
     this.reservationReceiptDate,
     this.reservationReceiptNo,
-  }) : _tradingDate = tradingDate;
+  }) : _tradingDate = tradingDate,
+       hasRecordedTradingDate = tradingDate != null && !tradingDateInferred;
 
   final String id;
   final OrderPhase phase;
@@ -119,8 +122,10 @@ class TrackedOrder {
   /// A reservation can have a confirmed reservation receipt before execution.
   bool get awaitingReceipt =>
       phase == OrderPhase.submitted &&
-      (orderNo?.isEmpty ?? true) &&
-      (reservationReceiptNo?.isEmpty ?? true);
+      !hasBrokerIdentifier(orderNo) &&
+      !(isReservation &&
+          hasBrokerIdentifier(reservationReceiptNo) &&
+          brokerDate(reservationReceiptDate) != null);
   final String? reservationReceiptDate;
   final String? reservationReceiptNo;
 
@@ -135,6 +140,12 @@ class TrackedOrder {
   /// 추정 매칭하지 않는다(다른 식별 필드와 동일한 원칙).
   final String? strategyId;
   final String? _tradingDate;
+
+  /// A legacy display date is not an exchange receipt. Carry its provenance
+  /// through transitions so a save/reload cannot turn it into trading evidence.
+  final bool hasRecordedTradingDate;
+  String? get recordedTradingDate =>
+      hasRecordedTradingDate ? _tradingDate : null;
 
   /// Exchange wall date is stored independently of the timestamp's UTC offset.
   String get tradingDate =>
@@ -164,6 +175,7 @@ class TrackedOrder {
       exchange: exchange,
       strategyId: strategyId,
       tradingDate: tradingDate,
+      tradingDateInferred: !hasRecordedTradingDate,
       history: [
         ...history,
         PhaseTransition(from: phase, to: to, at: at, note: note),
@@ -189,6 +201,7 @@ class TrackedOrder {
     exchange: exchange,
     strategyId: strategyId,
     tradingDate: tradingDate,
+    tradingDateInferred: !hasRecordedTradingDate,
     history: history,
   );
 
@@ -209,6 +222,7 @@ class TrackedOrder {
       exchange: exchange,
       strategyId: strategyId,
       tradingDate: tradingDate,
+      tradingDateInferred: !hasRecordedTradingDate,
       isReservation: true,
       reservationReceiptDate: receipt.date,
       reservationReceiptNo: receipt.number,
@@ -234,6 +248,7 @@ class TrackedOrder {
     exchange: exchange,
     strategyId: strategyId,
     tradingDate: tradingDate,
+    tradingDateInferred: !hasRecordedTradingDate,
     history: [
       ...history,
       PhaseTransition(from: phase, to: phase, at: at, note: note),

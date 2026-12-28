@@ -6,7 +6,6 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-import '../core/date_format.dart';
 import '../core/time.dart';
 import '../core/error.dart';
 import '../data/backup/backup_service.dart';
@@ -17,6 +16,7 @@ import '../data/kis/mock_submit_history_store.dart';
 import '../data/kis/kis_repository.dart';
 import '../data/repositories/config_repository.dart';
 import '../domain/account/account_evidence.dart';
+import '../domain/account/account_fill_window.dart';
 import '../domain/account/account_models.dart';
 import '../data/kiwoom/kiwoom_endpoints.dart';
 import '../domain/broker/broker_types.dart';
@@ -189,10 +189,9 @@ Future<AccountSnapshot?> _buildAccountSnapshot({
   final repo = await repoLoader();
   if (repo == null) return null;
 
-  final et = toEt(now);
-  final date = DateTime.utc(et.year, et.month, et.day);
-  final toDate = dateCompact(date);
-  final fromDate = dateCompact(date.subtract(const Duration(days: 29)));
+  final window = AccountFillWindow.at(now);
+  final toDate = window.toDate;
+  final fromDate = window.fromDate;
 
   final errors = <String>[];
 
