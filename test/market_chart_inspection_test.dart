@@ -114,6 +114,11 @@ void main() {
     }
     await tap(t, key('bar-latest'));
     expect(find.text('2025-01-07 · USD'), findsOneWidget);
+    await t.enterText(key('bar-date'), '20250104');
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await t.pumpAndSettle();
+    expect(find.text('2025-01-04 · USD'), findsOneWidget);
+    expect(t.testTextInput.isVisible, isFalse);
     await tap(t, key('chart-sheet-close'));
     expect(quotes.chartCount, 1);
     expect(quotes.watchCount, 1);

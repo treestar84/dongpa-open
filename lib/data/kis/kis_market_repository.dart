@@ -134,6 +134,7 @@ final class KisMarketRepository {
   Future<List<MarketChartBar>> getDailyChartBars(
     MarketSymbol symbol, {
     required int minimumBars,
+    bool allowAlternate = true,
   }) async {
     if (minimumBars <= 0) return const [];
     final bars = <MarketChartBar>[];
@@ -144,12 +145,12 @@ final class KisMarketRepository {
         symbol,
         MarketChartInterval.oneDay,
         endDate: endDate,
-        fixedExchange: venue,
+        fixedExchange: allowAlternate ? venue : symbol.quoteExchangeCode,
       );
       if (pageBars.isEmpty) break;
-      // The next request ends strictly before the preceding page. An
-      // overlapping or forward-moving response is not a valid continuation.
-      if (venue != null && pageBars.last.time.isAfter(endDate)) {
+      // Only continuations have a UTC trading-day boundary. The initial
+      // request uses a local calendar date, possibly ahead of UTC.
+      if (page > 0 && pageBars.last.time.isAfter(endDate)) {
         throw const FormatException('일봉 범위가 겹칩니다.');
       }
       venue ??= pageBars.first.source!.exchange;
@@ -160,7 +161,7 @@ final class KisMarketRepository {
       bars,
       symbol: symbol,
       interval: MarketChartInterval.oneDay,
-      allowAlternate: true,
+      allowAlternate: allowAlternate,
     );
   }
 

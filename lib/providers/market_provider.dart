@@ -40,6 +40,21 @@ abstract interface class MarketQuoteRepository {
 }
 
 extension MarketChartChecks on MarketQuoteRepository {
+  /// Macro inputs need only one page. They can never use a fallback venue,
+  /// so skip those requests before entering the shared rate-limited queue.
+  Future<List<MarketChartBar>> getMacroDailyBars(MarketSymbol symbol) async {
+    const interval = MarketChartInterval.oneDay;
+    final bars = await switch (this) {
+      _LiveMarketQuoteRepository live => live._repository.getDailyChartBars(
+        symbol,
+        minimumBars: 1,
+        allowAlternate: false,
+      ),
+      _ => getChartBars(symbol, interval),
+    };
+    return verifyBars(bars, symbol, interval);
+  }
+
   List<MarketChartBar> verifyBars(
     List<MarketChartBar> bars,
     MarketSymbol symbol,
@@ -475,7 +490,11 @@ final class _LiveMarketQuoteRepository implements MarketQuoteRepository {
 
   @override
   Future<List<MarketChartBar>> getIndicatorChartBars(MarketSymbol symbol) {
-    return _repository.getDailyChartBars(symbol, minimumBars: 320);
+    return _repository.getDailyChartBars(
+      symbol,
+      minimumBars: 320,
+      allowAlternate: false,
+    );
   }
 }
 

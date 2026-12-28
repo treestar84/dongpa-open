@@ -1,7 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:timezone/data/latest.dart' as zones;
+import 'package:timezone/timezone.dart' as tz;
 import 'package:trade_bot/core/error.dart';
 import 'package:trade_bot/data/kis/kis_market_repository.dart';
+import 'package:trade_bot/domain/indicators/indicator_models.dart';
 import 'package:trade_bot/domain/macro/macro_models.dart';
 import 'package:trade_bot/domain/market/market_bars.dart';
 import 'package:trade_bot/domain/market/market_models.dart';
@@ -35,8 +38,9 @@ MarketChartBar _bar(int n, {MarketChartSource? source, DateTime? time}) =>
     );
 
 class _Tagged extends SampleQuotes {
-  _Tagged(this.swapped) : super([]);
+  _Tagged(this.swapped, {this.emptyBenchmark = false}) : super([]);
   final Set<String> swapped;
+  final bool emptyBenchmark;
   final calls = <String>[];
   @override
   Future<List<MarketChartBar>> getChartBars(
@@ -44,6 +48,7 @@ class _Tagged extends SampleQuotes {
     MarketChartInterval interval,
   ) async {
     calls.add(symbol.normalizedSymbol);
+    if (emptyBenchmark && symbol.normalizedSymbol == 'QQQ') return const [];
     final alternate = symbol.quoteExchangeCode == 'NAS' ? 'AMS' : 'NAS';
     final meta = origin(
       symbol,
@@ -95,6 +100,54 @@ Map<String, dynamic> _page(List<int> days) => {
 };
 
 void main() {
+  setUpAll(zones.initializeTimeZones);
+  for (final allowAlternate in [true, false]) {
+    for (final minimumBars in [1, 320]) {
+      test(
+        '서울 오전 첫 페이지는 현지 날짜로 조회한다 · 대체 $allowAlternate, $minimumBars봉',
+        () async {
+          final now = tz.TZDateTime(
+            tz.getLocation('Asia/Seoul'),
+            2026,
+            2,
+            25,
+            8,
+          );
+          final api = _Pages([
+            _page([24, 25]),
+            _page([22, 23]),
+            _page([]),
+          ]);
+          final repo = KisMarketRepository(
+            client: api,
+            now: () => now,
+            rateLimiter: FixedIntervalMarketRateLimiter(
+              interval: Duration.zero,
+            ),
+          );
+          final bars = await repo.getDailyChartBars(
+            nas,
+            minimumBars: minimumBars,
+            allowAlternate: allowAlternate,
+          );
+          expect(bars.last.time, DateTime.utc(2026, 2, 25));
+          expect(bars.last.time.isAfter(now), isTrue);
+          expect(
+            bars.map((b) => b.time.day),
+            minimumBars == 1 ? [24, 25] : [22, 23, 24, 25],
+          );
+          expect(api.parameters.map((p) => p['EXCD']), everyElement('NAS'));
+          expect(
+            api.parameters.map((p) => p['BYMD']),
+            minimumBars == 1
+                ? ['20260225']
+                : ['20260225', '20260223', '20260221'],
+          );
+        },
+      );
+    }
+  }
+
   test('첫 페이지 대체 거래소가 후속 페이지까지 고정되고 빈 페이지에서 종료한다', () async {
     final api = _Pages([
       _page([]),
@@ -141,17 +194,26 @@ void main() {
     [22, 25],
     [13, 26],
   ]) {
-    test('조회한 이전 페이지가 잘못된 날짜를 반환하면 모든 일봉을 보류한다 · $days', () async {
-      final api = _Pages([
-        _page([24, 25]),
-        _page(days),
-      ]);
-      await expectLater(
-        api.repo.getDailyChartBars(nas, minimumBars: 4),
-        throwsFormatException,
+    for (final allowAlternate in [true, false]) {
+      test(
+        '조회한 이전 페이지가 잘못된 날짜를 반환하면 모든 일봉을 보류한다 · $days, 대체 $allowAlternate',
+        () async {
+          final api = _Pages([
+            _page([24, 25]),
+            _page(days),
+          ]);
+          await expectLater(
+            api.repo.getDailyChartBars(
+              nas,
+              minimumBars: 4,
+              allowAlternate: allowAlternate,
+            ),
+            throwsFormatException,
+          );
+          expect(api.parameters, hasLength(2));
+        },
       );
-      expect(api.parameters, hasLength(2));
-    });
+    }
   }
 
   for (final (why, reply) in <(String, Map<String, dynamic>)>[
@@ -311,6 +373,28 @@ void main() {
       throwsFormatException,
     );
     expect(repo.calls, ['EX', 'EX']);
+  });
+  test('주 거래소의 비교 일봉이 비면 자료 부족을 표시하고 단독 지표는 유지한다', () async {
+    final repo = _Tagged({}, emptyBenchmark: true);
+    final c = scope(repo);
+    final result = await c.read(selectedMarketPairProvider.future);
+    expect(result!.benchmarkFailed, isFalse);
+    expect(result.benchmarkBars, isEmpty);
+    final statuses = await c.read(selectedIndicatorStatusesProvider.future);
+    expect(
+      statuses
+          .singleWhere((s) => s.family == IndicatorFamily.macd)
+          .availability,
+      IndicatorAvailability.available,
+    );
+    expect(
+      statuses
+          .singleWhere((s) => s.family == IndicatorFamily.relativeStrength)
+          .availability,
+      IndicatorAvailability.unavailable,
+    );
+    expect(statuses.first.dataContext!.benchmarkAsOf, isNull);
+    expect(repo.calls, ['EX', 'QQQ']);
   });
   test('비교 대상을 대체 조회하면 절대 지표는 유지하고 상대 비교는 보류한다', () async {
     final c = scope(_Tagged({'QQQ'}));

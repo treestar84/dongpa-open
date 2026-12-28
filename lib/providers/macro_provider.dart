@@ -198,11 +198,7 @@ Future<Map<String, List<MarketChartBar>>> _macroEtfBars(Ref ref) async {
     symbols.map((symbol) async {
       final List<MarketChartBar> bars;
       try {
-        bars = repository.verifyBars(
-          await repository.getChartBars(symbol, MarketChartInterval.oneDay),
-          symbol,
-          MarketChartInterval.oneDay,
-        );
+        bars = await repository.getMacroDailyBars(symbol);
       } catch (_) {
         return MapEntry(symbol.normalizedSymbol, const <MarketChartBar>[]);
       }
