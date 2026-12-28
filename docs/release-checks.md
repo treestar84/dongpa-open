@@ -93,6 +93,12 @@ ORG_GRADLE_PROJECT_offlineQa=true flutter test --no-pub -d "$device" integration
 ORG_GRADLE_PROJECT_offlineQa=true flutter test --no-pub -d "$device" integration_test/backtest_lab_test.dart
 ```
 
+[시장 시세 시나리오](../integration_test/market_quotes_test.dart)는 동일 티커의 두 거래소가 섞이지 않는지 세 종목 비교와 검색, 별표, 현재가에서 확인합니다. 합성 호가와 체결을 공급해 최근 200건의 합계, 일시 정지와 재연결을 확인합니다. 차트에서는 날짜 탐색과 동시 새로고침을 확인합니다. 마지막 출력에서 `MARKET_QA daily=44 panels=2 refresh=1 http=0`과 시험 통과 여부를 확인하세요. 이 시나리오는 실제 증권사 체결·호가 서비스를 검사하지 않습니다.
+
+```sh
+ORG_GRADLE_PROJECT_offlineQa=true flutter test --no-pub -d "$device" integration_test/market_quotes_test.dart
+```
+
 ## 공개본 점검
 
 - 소스, 테스트, 문서, 이미지와 빌드 도구만 포함합니다. 개인 환경 설정, 계좌 백업, 서명 키, 기기 원장, 원본 시세 응답은 배포하지 않습니다.

@@ -20,6 +20,7 @@ import 'package:trade_bot/domain/config/notification_settings.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
 import 'package:trade_bot/providers/dongpa_provider.dart';
 import 'package:trade_bot/providers/kis_provider.dart';
+import 'package:trade_bot/providers/kiwoom_provider.dart';
 import 'package:trade_bot/providers/notification_provider.dart';
 
 class _FakeNotificationScheduler extends DongpaNotificationScheduler {
@@ -158,6 +159,10 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          // Resolve both unconfigured sources without platform storage.
+          // Demo prices are only eligible once both checks finish.
+          kisConfigProvider.overrideWith((_) async => null),
+          kiwoomConfigProvider.overrideWith((_) async => null),
           securitySettingsProvider.overrideWith(
             (ref) async => SecuritySettings.defaults,
           ),
@@ -174,6 +179,7 @@ void main() {
     final bottomNav = tester.widget<NavigationBar>(find.byType(NavigationBar));
     expect(bottomNav.selectedIndex, 1);
     expect(find.text('시세'), findsWidgets);
+    expect(find.text('데모 시세'), findsWidgets);
     expect(find.text('SOXL'), findsWidgets);
   });
 
