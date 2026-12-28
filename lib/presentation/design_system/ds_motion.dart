@@ -26,11 +26,17 @@ class DsReveal extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => AnimatedSize(
-    duration: DsMotion.duration(context, DsMotion.reveal),
-    reverseDuration: DsMotion.duration(context, DsMotion.response),
-    curve: DsMotion.curve,
-    alignment: Alignment.topCenter,
-    child: visible ? child : const SizedBox(width: double.infinity),
-  );
+  Widget build(BuildContext context) {
+    final content = visible ? child : const SizedBox(width: double.infinity);
+    // A zero-duration AnimatedSize can invalidate itself during layout when
+    // asynchronous details change height. Skip its render object entirely.
+    if (DsMotion.reduced(context)) return content;
+    return AnimatedSize(
+      duration: DsMotion.reveal,
+      reverseDuration: DsMotion.response,
+      curve: DsMotion.curve,
+      alignment: Alignment.topCenter,
+      child: content,
+    );
+  }
 }

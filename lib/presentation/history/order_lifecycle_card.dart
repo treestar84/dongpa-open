@@ -583,7 +583,7 @@ class _OrderRow extends StatelessWidget {
 /// 접이식 의사결정 타임라인. 접힘(기본)은 "N단계 · 총 소요 X초" 한 줄, 펼치면
 /// 전이별 트리 커넥터(├/└) + 시각(HH:mm:ss) + 상태 아이콘 + 노트. 대사 관련
 /// 노트([대사판정]/[결과불명])는 경고 톤으로 구분한다.
-class _DecisionTimeline extends ConsumerStatefulWidget {
+class _DecisionTimeline extends StatefulWidget {
   const _DecisionTimeline({
     required this.order,
     required this.initiallyExpanded,
@@ -593,10 +593,10 @@ class _DecisionTimeline extends ConsumerStatefulWidget {
   final TrackedOrder order;
 
   @override
-  ConsumerState<_DecisionTimeline> createState() => _DecisionTimelineState();
+  State<_DecisionTimeline> createState() => _DecisionTimelineState();
 }
 
-class _DecisionTimelineState extends ConsumerState<_DecisionTimeline> {
+class _DecisionTimelineState extends State<_DecisionTimeline> {
   late bool _expanded = widget.initiallyExpanded;
 
   @override
@@ -628,51 +628,50 @@ class _DecisionTimelineState extends ConsumerState<_DecisionTimeline> {
             ),
           ),
         ),
-        AnimatedSize(
-          duration: DsMotion.duration(context, DsMotion.reveal),
-          alignment: Alignment.topLeft,
-          child: !_expanded
-              ? const SizedBox(width: double.infinity)
-              : Padding(
-                  padding: const EdgeInsets.only(top: 6, left: 2),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      ref
-                          .watch(orderPlanSourceProvider(widget.order.id))
-                          .when(
-                            loading: () => const Text('주문 근거 조회 중…'),
-                            error: (_, _) => const Text('저장된 주문 근거 조회 실패'),
-                            data: (source) {
-                              if (source == null) {
-                                return const Text('연결된 원장 계획 없음');
-                              }
-                              final line = source.line;
-                              final reason = line.side == 'buy'
-                                  ? '회차 분할 매수'
-                                  : line.method == 'MOC'
-                                  ? '손절 예정일 도래'
-                                  : '보유 회차 목표가 매도';
-                              final mode = source.mode == DongpaMode.safe
-                                  ? '안전'
-                                  : '공세';
-                              return Text(
-                                '계획 근거 · $reason · $mode 모드 · 전일 종가 USD ${source.previousClose.toStringAsFixed(2)}\n'
-                                '${line.side == 'sell' ? '원매수 거래일' : '계획 거래일'} ${displayTradingDate(line.id.split(':').last)} (미국)',
-                              );
-                            },
-                          ),
-                      for (var i = 0; i < history.length; i++)
-                        _DecisionStep(
-                          transition: history[i],
-                          awaitingReceipt:
-                              widget.order.awaitingReceipt &&
-                              history[i].to == OrderPhase.submitted,
-                          isLast: i == history.length - 1,
-                        ),
-                    ],
-                  ),
-                ),
+        DsReveal(
+          visible: _expanded,
+          child: Consumer(
+            builder: (context, ref, _) => Padding(
+              padding: const EdgeInsets.only(top: 6, left: 2),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ref
+                      .watch(orderPlanSourceProvider(widget.order.id))
+                      .when(
+                        loading: () => const Text('주문 근거 조회 중…'),
+                        error: (_, _) => const Text('저장된 주문 근거 조회 실패'),
+                        data: (source) {
+                          if (source == null) {
+                            return const Text('연결된 원장 계획 없음');
+                          }
+                          final line = source.line;
+                          final reason = line.side == 'buy'
+                              ? '회차 분할 매수'
+                              : line.method == 'MOC'
+                              ? '손절 예정일 도래'
+                              : '보유 회차 목표가 매도';
+                          final mode = source.mode == DongpaMode.safe
+                              ? '안전'
+                              : '공세';
+                          return Text(
+                            '계획 근거 · $reason · $mode 모드 · 전일 종가 USD ${source.previousClose.toStringAsFixed(2)}\n'
+                            '${line.side == 'sell' ? '원매수 거래일' : '계획 거래일'} ${displayTradingDate(line.id.split(':').last)} (미국)',
+                          );
+                        },
+                      ),
+                  for (var i = 0; i < history.length; i++)
+                    _DecisionStep(
+                      transition: history[i],
+                      awaitingReceipt:
+                          widget.order.awaitingReceipt &&
+                          history[i].to == OrderPhase.submitted,
+                      isLast: i == history.length - 1,
+                    ),
+                ],
+              ),
+            ),
+          ),
         ),
       ],
     );

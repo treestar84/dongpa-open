@@ -92,6 +92,30 @@ Future<void> _pump(
 }
 
 void main() {
+  for (final reduced in [true, false]) {
+    testWidgets('주문 근거 비동기 로딩과 접근성 설정 변경 · 모션 해제 $reduced', (tester) async {
+      final dispatcher = tester.platformDispatcher;
+      addTearDown(dispatcher.clearAccessibilityFeaturesTestValue);
+      dispatcher.accessibilityFeaturesTestValue = FakeAccessibilityFeatures(
+        disableAnimations: reduced,
+        accessibleNavigation: !reduced,
+      );
+      await _pump(tester, [_tracked(phase: OrderPhase.filled)]);
+      final toggle = find.byKey(const ValueKey('decision-timeline-ord-filled'));
+      expect(find.textContaining('회차 분할 매수'), findsNothing);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('회차 분할 매수'), findsOneWidget);
+      dispatcher.clearAccessibilityFeaturesTestValue();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('회차 분할 매수'), findsOneWidget);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('회차 분할 매수'), findsNothing);
+    });
+  }
+
   testWidgets(
     'daily audit shows only the requested US date and Dongpa strategy',
     (t) async {
