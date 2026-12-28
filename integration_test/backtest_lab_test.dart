@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -6,14 +7,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:timezone/data/latest.dart' as tz;
 import 'package:trade_bot/core/date_format.dart';
+import 'package:trade_bot/core/error.dart';
 import 'package:trade_bot/core/time.dart';
 import 'package:trade_bot/core/trading_date.dart';
 import 'package:trade_bot/data/backtest/backtest_data_preflight.dart';
 import 'package:trade_bot/data/backtest/backtest_price_service.dart';
 import 'package:trade_bot/data/backtest/backtest_run_history_store.dart';
 import 'package:trade_bot/data/backtest/us_equity_calendar.dart';
+import 'package:trade_bot/data/persistence/paths.dart';
+import 'package:trade_bot/domain/backtest/backtest_timeline.dart';
 import 'package:trade_bot/domain/breakout/breakout_config.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_config.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
@@ -24,24 +29,14 @@ import 'package:trade_bot/providers/breakout_provider.dart';
 import 'package:trade_bot/providers/dongpa_provider.dart';
 import 'package:trade_bot/providers/regime_provider.dart';
 
+import '../test/support/fake_path_provider.dart';
+
 class _NoHttp extends HttpOverrides {
+  int attempts = 0;
   @override
-  HttpClient createHttpClient(SecurityContext? context) =>
-      throw StateError('Backtest QA is offline');
-}
-
-class _History extends BacktestRunHistoryStore {
-  final entries = <BacktestRunHistoryEntry>[];
-  @override
-  Future<List<BacktestRunHistoryEntry>> load() async => [...entries];
-
-  @override
-  Future<List<BacktestRunHistoryEntry>> append(
-    BacktestRunHistoryEntry entry, {
-    int limit = BacktestRunHistoryStore.maxEntries,
-  }) async {
-    entries.add(entry);
-    return load();
+  HttpClient createHttpClient(SecurityContext? context) {
+    attempts++;
+    throw StateError('Backtest QA is offline');
   }
 }
 
@@ -75,11 +70,24 @@ DongpaPriceData _prices() {
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   tz.initializeTimeZones();
-  HttpOverrides.global = _NoHttp();
+  final originalHttp = HttpOverrides.current;
+  final offline = _NoHttp();
+  HttpOverrides.global = offline;
+  tearDownAll(() => HttpOverrides.global = originalHttp);
   testWidgets('Inspect a synthetic price path and recompute costs on device', (
     t,
   ) async {
-    final history = _History();
+    var requests = 0;
+    final scratch = await Directory.systemTemp.createTemp('lab-qa-');
+    final originalPaths = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = FakePathProviderPlatform(scratch);
+    addTearDown(() async {
+      PathProviderPlatform.instance = originalPaths;
+      await scratch.delete(recursive: true);
+    });
+    const history = BacktestRunHistoryStore();
+    final file = File(await AppPaths.backtestRunHistoryFile());
+    expect(file.parent.absolute.path, scratch.absolute.path);
     await t.pumpWidget(
       ProviderScope(
         overrides: [
@@ -93,9 +101,10 @@ void main() {
           backtestRunHistoryStoreProvider.overrideWithValue(history),
           backtestPriceServiceProvider.overrideWithValue(
             BacktestPriceService(
-              client: MockClient(
-                (_) async => throw StateError('Unexpected price request'),
-              ),
+              client: MockClient((_) async {
+                requests++;
+                throw StateError('Unexpected price request');
+              }),
             ),
           ),
         ],
@@ -119,6 +128,7 @@ void main() {
     }
 
     Future<void> show(Finder finder, double align) async {
+      expect(finder, findsOneWidget);
       await Scrollable.ensureVisible(t.element(finder), alignment: align);
       await settle();
     }
@@ -126,6 +136,22 @@ void main() {
     Future<void> tap(Finder finder) async {
       await show(finder, .5);
       await t.tap(finder);
+      await settle();
+    }
+
+    Finder control(String name) => find.byKey(ValueKey(name));
+    Future<void> waitFor(Finder finder, {bool visible = true}) async {
+      for (var i = 0; i < 120 && finder.evaluate().isNotEmpty != visible; i++) {
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      await settle();
+      expect(finder, visible ? findsOneWidget : findsNothing);
+    }
+
+    Future<void> enter(Finder field, String value) async {
+      await show(field, .3);
+      await t.enterText(field, value);
+      FocusManager.instance.primaryFocus?.unfocus();
       await settle();
     }
 
@@ -145,19 +171,141 @@ void main() {
     await show(key('run-button'), .92);
     await frame('24-input');
     await tap(key('run-button'));
-    expect(key('result-basis'), findsOneWidget);
+    await waitFor(key('result-basis'));
     expect(key('benchmark-unavailable'), findsNothing);
-    expect(history.entries, hasLength(1));
+    expect(key('cash-statement'), findsOneWidget);
+    final scope = ProviderScope.containerOf(
+      t.element(find.byType(BacktestLabCard)),
+      listen: false,
+    );
+    final base = scope.read(backtestLabResultProvider)!;
+    final trades = base.series.trades;
+    final timeline = BacktestTimeline(base);
+    expect((await history.load()).single.executedAt.isUtc, isTrue);
+    final firstBytes = await file.readAsBytes();
+    debugPrint(
+      'LAB_QA baseline days=${timeline.days.length} '
+      'episodes=${timeline.episodes.length} trades=${trades.length}',
+    );
     await tap(key('stress-button'));
-    for (var i = 0; i < 50 && key('stress-result').evaluate().isEmpty; i++) {
-      await t.pump(const Duration(milliseconds: 100));
-    }
-    expect(key('stress-result'), findsOneWidget);
-    expect(history.entries, hasLength(1));
+    await waitFor(key('stress-result'));
+    await tap(key('stress-all'));
+    await waitFor(key('stress-result-50'));
+    expect(find.text('완료 4 / 4'), findsOneWidget);
+    expect(scope.read(backtestLabResultProvider), same(base));
+    expect(await file.readAsBytes(), orderedEquals(firstBytes));
     await show(key('result-basis'), .025);
     await frame('25-result');
     await show(key('equity-chart'), .18);
     await frame('26-drawdown');
+
+    await tap(find.text('기간별 성과와 낙폭'));
+    await tap(control('lab-period-previous'));
+    await tap(find.text('연도별'));
+    await tap(find.text('낙폭 구간'));
+    final episode = timeline.episodes[timeline.deepestIndex!];
+    // Compare every peak/trough pair independently of the timeline's linear
+    // scan. The performance path includes the initial balance as point zero.
+    final path = base.performanceSeries.equity;
+    var depth = 0.0;
+    var trough = 0;
+    for (var i = 1; i < path.length; i++) {
+      for (var j = 0; j < i; j++) {
+        final loss = 1 - path[i].equity / path[j].equity;
+        if (loss > depth) {
+          depth = loss;
+          trough = i;
+        }
+      }
+    }
+    expect(episode.depth, closeTo(depth, 1e-12));
+    final day = dateDash(path[trough].date);
+    expect(dateDash(timeline.days[episode.troughIndex].date), day);
+    await tap(find.text('저점 거래일 보기'));
+    expect(
+      find.descendant(of: key('timeline'), matching: find.text(day)),
+      findsOneWidget,
+    );
+    await tap(find.text('기간별 성과와 낙폭'));
+    debugPrint('LAB_QA four trials unchanged, trough=$day');
+
+    await tap(find.text('트레이드 목록'));
+    expect(trades, hasLength(greaterThan(20)));
+    await tap(control('lab-trade-page-next'));
+    final first = trades.first;
+    await enter(
+      control('lab-trade-query'),
+      '${first.tag} ${dateCompact(first.entryDate)} ${first.qty}주',
+    );
+    await tap(find.textContaining('#1 · ${first.tag}'));
+    expect(find.text('진입 단가'), findsOneWidget);
+    await tap(find.text('트레이드 목록'));
+    await tap(find.text('범위 다시 점검하기'));
+    await enter(key('slippage-field'), '7');
+    await tap(key('run-button'));
+    await waitFor(key('preflight'));
+    await tap(key('run-button'));
+    await waitFor(key('result-basis'));
+    final records = await history.load();
+    expect(records, hasLength(2));
+    final recent = records.first;
+    final oldest = records.last;
+    expect(recent.executedAt.isAfter(oldest.executedAt), isTrue);
+    await tap(find.text('실행 기록'));
+    Finder row(String id) => key('history-row-$id');
+    Finder box(String id) =>
+        find.descendant(of: row(id), matching: find.byType(Checkbox));
+    final query = control('lab-history-query');
+    await waitFor(find.text('전체 2건 중 2건 표시'));
+    await enter(query, oldest.id);
+    expect(find.text('전체 2건 중 1건 표시'), findsOneWidget);
+    expect(row(recent.id), findsNothing);
+    await tap(box(oldest.id));
+    await tap(find.byTooltip('기록 검색 지우기'));
+    expect(t.widget<TextField>(query).controller!.text, isEmpty);
+    await waitFor(find.text('전체 2건 중 2건 표시'));
+    expect(t.widget<Checkbox>(box(oldest.id)).value, isTrue);
+    await tap(box(recent.id));
+    await tap(key('history-compare-button'));
+    expect(key('compare-dialog'), findsOneWidget);
+    expect(key('comparison-warning'), findsNothing);
+    await tap(find.text('닫기'));
+    debugPrint('LAB_QA trade lookup and two saved cost variants compared');
+
+    final bytes = await file.readAsBytes();
+    final rows = jsonDecode(utf8.decode(bytes)) as List;
+    final damaged = jsonEncode([
+      ...rows,
+      {'id': 'damaged'},
+    ]);
+    await file.writeAsString(damaged, flush: true);
+    final reload = control('lab-history-reload');
+    final readonly = control('lab-history-readonly');
+    final remove = key('history-delete-${oldest.id}');
+    await tap(reload);
+    await waitFor(readonly);
+    expect(t.widget<IconButton>(remove).onPressed, isNull);
+    await expectLater(
+      history.delete(oldest.id, expected: oldest),
+      throwsA(isA<StorageError>()),
+    );
+    expect(await file.readAsString(), damaged);
+    await file.writeAsString('[{', flush: true);
+    await tap(reload);
+    await waitFor(remove, visible: false);
+    expect(await File('${file.path}.corrupt').readAsString(), '[{');
+    await tap(reload);
+    expect(readonly, findsOneWidget);
+    expect(await file.exists(), isFalse);
+    await file.writeAsBytes(bytes, flush: true);
+    await tap(reload);
+    await waitFor(readonly, visible: false);
+    await tap(remove);
+    await waitFor(row(oldest.id), visible: false);
+    expect((await history.load()).single.id, recent.id);
+    expect(requests, 0);
+    expect(offline.attempts, 0);
+    debugPrint('LAB_QA readonly, quarantine, restore, one deletion, HTTP=0');
     expect(t.takeException(), isNull);
     await t.pumpWidget(const SizedBox.shrink());
   });
