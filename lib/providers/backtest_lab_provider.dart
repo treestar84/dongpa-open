@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/time.dart';
 import '../core/trading_date.dart';
 import '../data/backtest/backtest_price_cache.dart';
+import '../data/backtest/backtest_price_inputs.dart';
 import '../data/backtest/backtest_data_preflight.dart';
 import '../data/backtest/backtest_input_digest.dart';
 import '../data/backtest/backtest_price_service.dart';
@@ -38,34 +39,9 @@ import '../domain/dongpa/dongpa_types.dart';
 import '../domain/dongpa_v2/dongpa_v2_config.dart';
 import '../domain/dongpa_v2/dongpa_v2_types.dart';
 
-DateTime? _parseDate(String value) {
-  if (value.length != 10) return null;
-  final parts = value.split('-');
-  if (parts.length != 3) return null;
-  final y = int.tryParse(parts[0]);
-  final m = int.tryParse(parts[1]);
-  final d = int.tryParse(parts[2]);
-  if (y == null || m == null || d == null) return null;
-  final parsed = DateTime(y, m, d);
-  if (parsed.year != y || parsed.month != m || parsed.day != d) return null;
-  return parsed;
-}
-
-List<(DateTime, double)> _toDatedPrices(List<(String, double)> raw) {
-  final out = <(DateTime, double)>[];
-  for (var index = 0; index < raw.length; index++) {
-    final row = raw[index];
-    final date = _parseDate(row.$1);
-    if (date == null) {
-      throw FormatException(
-        '가격 데이터의 날짜 형식이 잘못되었습니다 '
-        '(index=$index, value=${row.$1}).',
-      );
-    }
-    out.add((date, row.$2));
-  }
-  out.sort((a, b) => a.$1.compareTo(b.$1));
-  return out;
+final class BacktestV2SignalError extends StateError {
+  BacktestV2SignalError()
+    : super('V2 주간 지표를 확인할 수 없습니다. QQQ 시세와 준비 기간을 점검하세요.');
 }
 
 String _dateLabel(DateTime value) =>
@@ -74,23 +50,13 @@ String _dateLabel(DateTime value) =>
     '${value.day.toString().padLeft(2, '0')}';
 
 List<(DateTime, DateTime, double)> _resolveDongpaV2WeeklyRsi(
-  DongpaPriceData priceData,
+  BacktestPriceInputs input,
   DateTime asOfDate,
 ) {
-  final qqq = <DongpaV2PriceBar>[];
-  for (var index = 0; index < priceData.rsiPrices.length; index++) {
-    final (rawDate, close) = priceData.rsiPrices[index];
-    final date = _parseDate(rawDate);
-    if (date == null) {
-      throw FormatException(
-        'QQQ 종가 날짜 형식이 잘못되었습니다 '
-        '(index=$index, value=$rawDate).',
-      );
-    }
-    if (!date.isAfter(asOfDate)) {
-      qqq.add(DongpaV2PriceBar(date: date, close: close));
-    }
-  }
+  final qqq = [
+    for (final (date, close) in input.qqq)
+      if (!date.isAfter(asOfDate)) DongpaV2PriceBar(date: date, close: close),
+  ];
   final weeks = dongpaV2WeeklyCloses(qqq);
   final values = dongpaV2SmaRsi14(weeks.map((week) => week.$3).toList());
   final computed = <(DateTime, DateTime, double)>[
@@ -98,20 +64,11 @@ List<(DateTime, DateTime, double)> _resolveDongpaV2WeeklyRsi(
       if (!values[index].isNaN)
         (weeks[index].$1, weeks[index].$2, values[index]),
   ];
-  if (priceData.weeklyRsiValues.isNotEmpty) {
-    final result = <(DateTime, DateTime, double)>[];
-    for (var index = 0; index < priceData.weeklyRsiValues.length; index++) {
-      final (rawStart, rawEnd, rsi) = priceData.weeklyRsiValues[index];
-      final start = _parseDate(rawStart);
-      final end = _parseDate(rawEnd);
-      if (start == null || end == null) {
-        throw FormatException(
-          'QQQ 주간 RSI 날짜 형식이 잘못되었습니다 '
-          '(index=$index, start=$rawStart, end=$rawEnd).',
-        );
-      }
-      if (!end.isAfter(asOfDate)) result.add((start, end, rsi));
-    }
+  if (input.weeklyRsi.isNotEmpty) {
+    final result = [
+      for (final row in input.weeklyRsi)
+        if (!row.$2.isAfter(asOfDate)) row,
+    ];
     // 저장된 주간 RSI가 현재 완성 주기 기준이면, 과거 수·목요일
     // 컷오프의 부분 주간 신호가 없다. 이 경우만 컷오프까지의
     // raw QQQ로 해당 주를 복원해 미래 금요일 종가 참조를 막는다.
@@ -394,11 +351,15 @@ class BacktestLabRunner {
     final lastKnownClose = fetched == null || fetched.isAfter(now)
         ? completed
         : latestCompletedBacktestSession(toEt(fetched));
-    final raw = _toDatedPrices(resolved.prices);
+    final input = BacktestPriceInputs(
+      strategy: scenario.strategy,
+      prices: resolved.prices,
+      signals: dongpaPriceData,
+    );
     // Never let a partial candle become final just because a cached file
     // happens to be opened after the bell. Keep future rows for rejection.
     final today = normalizeBacktestDate(now);
-    final allPrices = raw
+    final allPrices = input.prices
         .where(
           (bar) => bar.$1.isAfter(today) || !bar.$1.isAfter(lastKnownClose),
         )
@@ -438,7 +399,7 @@ class BacktestLabRunner {
               1;
 
     final inputIssues = <BacktestDataIssue>[
-      if (raw.length != allPrices.length)
+      if (input.prices.length != allPrices.length)
         const BacktestDataIssue(
           code: 'UNFINISHED_SESSION_EXCLUDED',
           severity: BacktestIssueSeverity.warning,
@@ -452,9 +413,9 @@ class BacktestLabRunner {
         ),
     ];
     if ((isDongpa || isDongpaV2) && dongpaPriceData.weeklyRsiValues.isEmpty) {
-      final signals = _toDatedPrices(
-        dongpaPriceData.rsiPrices,
-      ).where((row) => !row.$1.isAfter(signalCutoff)).toList();
+      final signals = input.qqq
+          .where((row) => !row.$1.isAfter(signalCutoff))
+          .toList();
       final invalid =
           signals.isEmpty ||
           signals.last.$1 != signalCutoff ||
@@ -538,7 +499,7 @@ class BacktestLabRunner {
         )
         .toList(growable: false);
     final v2WeeklyRsi = isDongpaV2
-        ? _resolveDongpaV2WeeklyRsi(dongpaPriceData, simulationEnd)
+        ? _resolveDongpaV2WeeklyRsi(input, simulationEnd)
         : const <(DateTime, DateTime, double)>[];
     final v2ConfiguredStart =
         isDongpaV2 && scenario.startDate.isBefore(baseDongpaV2.startDate)
@@ -564,7 +525,7 @@ class BacktestLabRunner {
           )
         : null;
     if (isDongpaV2 && v2WeeklyRsi.isEmpty) {
-      throw StateError('V2 QQQ 주간 RSI 입력을 만들 수 없습니다.');
+      throw BacktestV2SignalError();
     }
     if (isDongpaV2 && coverage.canExecute) {
       try {
@@ -577,8 +538,8 @@ class BacktestLabRunner {
           startDate: scenario.startDate,
           suppliedWeeklyRsi: v2WeeklyRsi,
         );
-      } catch (error) {
-        throw StateError('V2 모드 입력 검증 실패: $error');
+      } on StateError {
+        throw BacktestV2SignalError();
       }
     }
     final initialCapital = switch (scenario.strategy) {

@@ -120,6 +120,171 @@ void main() {
   final dongpaConfig = _dongpaConfig(dates.first);
   final breakoutConfig = _breakoutConfig(dates.first);
 
+  group('직접 전달한 입력 검증', () {
+    final runner = _runnerWithFailingService();
+    Future<PreparedBacktestRun> prepare(
+      DongpaPriceData input, {
+      BacktestStrategy kind = BacktestStrategy.dongpa,
+      DateTime? cutoff,
+    }) => runner.prepare(
+      scenario: BacktestScenario(
+        strategy: kind,
+        startDate: dates[50],
+        endDate: cutoff ?? dates[220],
+      ),
+      dongpaBaseConfig: dongpaConfig,
+      dongpaV2BaseSettings: _dongpaV2Settings(dates.first),
+      breakoutBaseConfig: breakoutConfig,
+      dongpaPriceData: input,
+    );
+    const sentinel = 'synthetic-private-field';
+    final guarded = throwsA(
+      isA<FormatException>()
+          .having((e) => e.source, 'source', isNull)
+          .having((e) => e.toString(), 'message', isNot(contains(sentinel))),
+    );
+    for (final raw in [
+      '0000-01-01',
+      '2022-01-+3',
+      '2022-+1-03',
+      '2022-01- 3',
+      '2021-02-29',
+      '2022-02-30',
+      '2022-01-03T00:00:00Z',
+      sentinel,
+    ]) {
+      test('일봉 날짜의 부호·공백·자동 보정과 예외 원문을 거부한다 · $raw', () async {
+        final data = priceData.copyWith(
+          prices: [
+            (raw, priceData.prices.first.$2),
+            ...priceData.prices.skip(1),
+          ],
+        );
+        await expectLater(prepare(data), guarded);
+      });
+    }
+    for (final kind in [BacktestStrategy.dongpa, BacktestStrategy.dongpaV2]) {
+      test('${kind.name} · QQQ 일봉과 주별 날짜·구간·지표를 검증한다', () async {
+        for (final raw in ['2022-01-+3', sentinel]) {
+          final broken = priceData.copyWith(
+            rsiPrices: [(raw, 100), ...priceData.rsiPrices.skip(1)],
+          );
+          await expectLater(prepare(broken, kind: kind), guarded);
+        }
+        const valid = ('2022-01-03', '2022-01-07', 50.0);
+        for (final invalid in [
+          (sentinel, '2022-01-14', 42.0),
+          ('2022-01-10', sentinel, 42.0),
+          ('2022-02-29', '2022-03-04', 42.0),
+          ('2022-01-10', '2022-01-0+', 42.0),
+          ('2022-01-10', '2022-01-09', 42.0),
+          ('2022-01-10', '2022-01-14', double.nan),
+          ('2022-01-10', '2022-01-14', double.infinity),
+          ('2022-01-10', '2022-01-14', -0.01),
+          ('2022-01-10', '2022-01-14', 100.01),
+          ('2022-01-07', '2022-01-14', 43.0),
+          ('2022-01-04', '2022-01-07', 43.0),
+          ('2022-01-03', '2022-01-06', 43.0),
+        ]) {
+          final broken = priceData.copyWith(weeklyRsiValues: [valid, invalid]);
+          await expectLater(
+            prepare(broken, kind: kind),
+            guarded,
+            reason: '${kind.name} accepted invalid weekly input',
+          );
+        }
+      });
+    }
+    test('V2는 주별 자료가 있는 주중 실행에서도 QQQ 일봉 전체를 먼저 검사한다', () async {
+      final wed = dates
+          .skip(210)
+          .firstWhere((d) => d.weekday == DateTime.wednesday);
+      final signals = priceData.rsiPrices;
+      final bars = priceData.prices;
+      const supplied = [('2022-01-03', '2022-01-07', 55.0)];
+      for (final raw in [
+        for (final price in [0.0, -1.0, double.nan, double.infinity])
+          [(signals.first.$1, price), ...signals.skip(1)],
+        [signals.first, ...signals],
+        [signals[1], signals.first, ...signals.skip(2)],
+        [...signals, ('synthetic-private-field', 1.0)],
+        [('0000-01-01', 10.0), ...signals],
+      ]) {
+        final input = priceData.copyWith(
+          rsiPrices: raw,
+          weeklyRsiValues: supplied,
+        );
+        await expectLater(
+          prepare(input, kind: BacktestStrategy.dongpaV2, cutoff: wed),
+          guarded,
+        );
+      }
+      expect(priceData.prices, same(bars));
+      expect(priceData.rsiPrices, same(signals));
+    });
+    test('정렬·기간 절단 전에 중복, 역순, 잘못된 종가를 거부한다', () async {
+      final bars = priceData.prices;
+      for (final raw in [
+        for (final price in [0.0, -0.01, double.nan, double.infinity])
+          [...bars.take(bars.length - 1), (bars.last.$1, price)],
+        [bars.first, ...bars],
+        [bars[1], bars.first, ...bars.skip(2)],
+      ]) {
+        for (final kind in BacktestStrategy.values) {
+          await expectLater(
+            prepare(priceData.copyWith(prices: raw), kind: kind),
+            guarded,
+          );
+        }
+      }
+    });
+    test('V2의 준비 기간이 모자라면 내부 엔진 오류와 원시 날짜를 전달하지 않는다', () async {
+      final complete = priceData.copyWith(
+        weeklyRsiValues: const [('2022-09-19', '2022-09-23', 42.0)],
+        rsiPrices: const [],
+      );
+      await expectLater(
+        prepare(complete, kind: BacktestStrategy.dongpaV2),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'safe message',
+            allOf(
+              contains('V2'),
+              isNot(contains('Bad state')),
+              isNot(contains('2022-')),
+            ),
+          ),
+        ),
+      );
+    });
+    test('QQQ 시세를 쓰지 않는 돌파의 계산은 영향받지 않는다', () async {
+      final unused = priceData.copyWith(
+        rsiPrices: const [(sentinel, 1.0)],
+        weeklyRsiValues: const [(sentinel, sentinel, double.nan)],
+      );
+      final normal = await prepare(priceData, kind: BacktestStrategy.breakout);
+      final other = await prepare(unused, kind: BacktestStrategy.breakout);
+      expect(other.canExecute, isTrue);
+      expect(
+        other.provenance.marketDataSha256,
+        normal.provenance.marketDataSha256,
+      );
+    });
+    test('과거·윤일·하루짜리 주간과 RSI 양 끝값은 그대로 계산한다', () async {
+      final old = priceData.copyWith(
+        weeklyRsiValues: const [
+          ('1999-12-31', '1999-12-31', 0.0),
+          ('2000-02-29', '2000-02-29', 100.0),
+        ],
+      );
+      // The sparse signal history does not cover the requested interval.
+      // It is well formed, so it reaches the separate coverage check.
+      final result = await prepare(old);
+      expect(result.canExecute, isFalse);
+      expect(result.coverage.issues.any((i) => i.isBlocking), isTrue);
+    });
+  });
   test('V1은 종가를 미리 보지 않고 지정가와 비용 전액을 낼 수 있는 매수만 계산한다', () async {
     final input = dates.take(6).toList();
     final bars = [

@@ -9,6 +9,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/testing.dart';
+import 'package:timezone/data/latest.dart' as tz;
 import 'package:trade_bot/core/date_format.dart';
 import 'package:trade_bot/data/backtest/backtest_price_cache.dart';
 import 'package:trade_bot/data/backtest/backtest_price_service.dart';
@@ -268,6 +270,37 @@ BacktestRunHistoryEntry _historyEntry({
   benchmark: _benchmark,
 );
 
+class _FailsOnce extends _FakeBacktestLabRunner {
+  _FailsOnce(this.error, {required this.atPreparation}) : super(_fakeResult());
+  final bool atPreparation;
+  Object? error;
+
+  void _failOnce() {
+    final e = error;
+    error = null;
+    if (e != null) throw e;
+  }
+
+  @override
+  Future<PreparedBacktestRun> prepare({
+    required BacktestScenario scenario,
+    required DongpaConfig dongpaBaseConfig,
+    required BreakoutConfig breakoutBaseConfig,
+    required DongpaPriceData dongpaPriceData,
+    DongpaV2Settings? dongpaV2BaseSettings,
+    DateTime Function()? clock,
+  }) async {
+    if (atPreparation) _failOnce();
+    return _preparedFor(scenario);
+  }
+
+  @override
+  Future<BacktestRunResult> execute(PreparedBacktestRun prepared) async {
+    if (!atPreparation) _failOnce();
+    return super.execute(prepared);
+  }
+}
+
 class _FakeBacktestLabRunner extends BacktestLabRunner {
   _FakeBacktestLabRunner(this.result, {this.stale = false})
     : super(
@@ -482,6 +515,88 @@ Future<void> _pumpCard(
 }
 
 void main() {
+  group('직접 전달한 입력 검증', () {
+    Future<void> run(WidgetTester t) async {
+      final button = find.byKey(const ValueKey('backtest-lab-run-button'));
+      await t.ensureVisible(button);
+      await t.tap(button);
+      await t.pumpAndSettle();
+    }
+
+    testWidgets('시세 날짜 원문을 숨기고 해당 행을 안내한다', (t) async {
+      tz.initializeTimeZones();
+      final store = _InMemoryHistoryStore();
+      final input = _priceData.copyWith(
+        prices: const [('2022-01-03', 100), ('SYNTHETIC-PRIVATE', 101)],
+      );
+      await _pumpCard(
+        t,
+        overrides: [
+          dongpaPriceDataProvider.overrideWith((_) async => input),
+          backtestRunHistoryStoreProvider.overrideWithValue(store),
+          backtestPriceServiceProvider.overrideWithValue(
+            BacktestPriceService(
+              client: MockClient(
+                (_) async => throw StateError('Unexpected network request'),
+              ),
+            ),
+          ),
+        ],
+      );
+      await run(t);
+      expect(find.textContaining('SYNTHETIC-PRIVATE'), findsNothing);
+      expect(find.textContaining('일봉 2번째 행'), findsOneWidget);
+      expect(find.textContaining('시세를 다시 불러오고'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('backtest-lab-preflight')),
+        findsNothing,
+      );
+      expect(store.entries, isEmpty);
+      final cost = find.byKey(const ValueKey('backtest-lab-slippage-field'));
+      await t.enterText(cost, '5');
+      await t.pumpAndSettle();
+      expect(find.textContaining('일봉 2번째 행'), findsNothing);
+    });
+    for (final atPreparation in [true, false]) {
+      for (final error in [
+        const FormatException('SYNTHETIC-PRIVATE'),
+        StateError('SYNTHETIC-PRIVATE'),
+      ]) {
+        testWidgets(
+          '임의 예외를 가리고 재시도한다 · 준비 $atPreparation · ${error.runtimeType}',
+          (t) async {
+            final runner = _FailsOnce(error, atPreparation: atPreparation);
+            final store = _InMemoryHistoryStore();
+            await _pumpCard(
+              t,
+              overrides: _providerOverrides(
+                runner: runner,
+                historyStore: store,
+              ),
+            );
+            if (!atPreparation) await run(t);
+            await run(t);
+            expect(find.textContaining('SYNTHETIC-PRIVATE'), findsNothing);
+            expect(find.textContaining('다시 시도하세요'), findsOneWidget);
+            expect(
+              find.byKey(const ValueKey('backtest-lab-result-basis')),
+              findsNothing,
+            );
+            expect(store.entries, isEmpty);
+            if (atPreparation) await run(t);
+            await run(t);
+            expect(find.textContaining('다시 시도하세요'), findsNothing);
+            expect(
+              find.byKey(const ValueKey('backtest-lab-result-basis')),
+              findsOneWidget,
+            );
+            expect(store.entries, hasLength(1));
+          },
+        );
+      }
+    }
+  });
+
   testWidgets('카드 렌더 → 시나리오 행 표시', (tester) async {
     await _pumpCard(tester);
 

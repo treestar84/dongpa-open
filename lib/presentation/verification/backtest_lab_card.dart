@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/date_format.dart';
 import '../../core/record_search.dart';
 import '../../data/backtest/backtest_history_comparison.dart';
+import '../../data/backtest/backtest_price_inputs.dart';
 import '../../data/backtest/backtest_run_history_store.dart';
 import '../../domain/backtest/backtest_engine_version.dart';
 import '../../domain/backtest/backtest_result_review.dart';
@@ -61,6 +62,30 @@ class BacktestLabCard extends StatelessWidget {
       ),
     );
   }
+}
+
+enum _FormProblem implements Exception {
+  symbol('종목 기호를 확인하세요. 예) SOXL 또는 BRK-B'),
+  cost('편도 추가 비용은 0~1,000bp 사이의 숫자로 입력하세요.');
+
+  const _FormProblem(this.message);
+  final String message;
+}
+
+String _sourceNotice(BacktestInputError error) {
+  final source = switch (error.sourceKind) {
+    BacktestInputSource.price => '일봉',
+    BacktestInputSource.qqq => 'QQQ 일봉',
+    BacktestInputSource.weeklyRsi => 'QQQ 주간 RSI',
+  };
+  final issue = switch (error.issue) {
+    BacktestInputIssue.date => '날짜를 확인할 수 없습니다.',
+    BacktestInputIssue.close => '종가를 확인할 수 없습니다.',
+    BacktestInputIssue.order => '날짜가 앞선 행과 같거나 더 이릅니다.',
+    BacktestInputIssue.interval => '기간이 역순이거나 다른 기간과 겹칩니다.',
+    BacktestInputIssue.rsi => '지표가 0~100 범위를 벗어났습니다.',
+  };
+  return '$source ${error.row}번째 행의 $issue 시세를 다시 불러오고 범위를 점검하세요.';
 }
 
 class _BacktestLabPanel extends ConsumerStatefulWidget {
@@ -144,7 +169,7 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
   BacktestScenario _buildScenario() {
     final symbol = _symbol;
     if (!validBacktestSymbol(symbol)) {
-      throw const FormatException('종목 기호를 확인하세요. 예) SOXL 또는 BRK-B');
+      throw _FormProblem.symbol;
     }
     final text = _slippageCtrl.text.trim();
     final extraCost = double.tryParse(text);
@@ -152,7 +177,7 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
         !RegExp(r'^(?:\d+(?:\.\d*)?|\.\d+)$').hasMatch(text) ||
         !extraCost.isFinite ||
         extraCost > 1000) {
-      throw const FormatException('편도 추가 비용은 0~1,000bp 사이의 숫자로 입력하세요.');
+      throw _FormProblem.cost;
     }
     return BacktestScenario(
       strategy: switch (_strategyIndex) {
@@ -241,7 +266,8 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
   Future<void> _prepareOrExecute() async {
     if (_running || _calibratingCost) return;
     final inputRevision = _inputRevision;
-    if (_prepared == null) {
+    final preparing = _prepared == null;
+    if (preparing) {
       ref.read(backtestLabResultProvider.notifier).state = null;
     }
     setState(() {
@@ -315,16 +341,18 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
       }
       await _recordPreparedHistory(prepared, result);
       if (mounted) HapticFeedback.mediumImpact();
-    } on FormatException catch (e) {
-      if (mounted && isLatest()) setState(() => _message = e.message);
-    } on StateError catch (e) {
-      if (mounted && isLatest()) setState(() => _message = e.message);
-    } catch (_) {
-      if (mounted && isLatest()) {
-        setState(
-          () => _message = '백테스트를 완료하지 못했습니다. 종목·기간·시세 연결을 확인하고 다시 시도하세요.',
-        );
-      }
+    } catch (error) {
+      if (!mounted || !isLatest() || inputRevision != _inputRevision) return;
+      // A provider or simulator can throw a FormatException or StateError
+      // containing a source field or file path. Only display known notices.
+      final message = switch (error) {
+        _FormProblem() => error.message,
+        BacktestInputError() => _sourceNotice(error),
+        BacktestV2SignalError() => error.message,
+        _ when preparing => '자료를 준비하지 못했습니다. 종목·기간·시세를 확인하고 다시 시도하세요.',
+        _ => '백테스트를 완료하지 못했습니다. 설정과 계산 범위를 확인하고 다시 시도하세요.',
+      };
+      setState(() => _message = message);
     } finally {
       if (mounted) setState(() => _running = false);
     }
