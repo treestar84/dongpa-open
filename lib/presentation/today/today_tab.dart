@@ -36,6 +36,7 @@ import 'approval_ticket.dart';
 import 'today_execution_status.dart';
 import 'session_schedule_card.dart';
 import 'session_checklist_card.dart';
+import 'session_performance_card.dart';
 import '../theme/colors.dart';
 import '../guide/guide_entry.dart';
 import '../operations/strategy_detail_screen.dart';
@@ -90,8 +91,7 @@ class _TodayTabState extends ConsumerState<TodayTab> {
         .maybeWhen(data: (status) => status, orElse: () => null);
     final orderSession = ref.watch(usEquityOrderSessionProvider);
     final isMarketClosedDate = ref.watch(usEquityMarketClosedDateProvider);
-    // dongpaState 로드가 성공할 때마다 오늘 자 Performance 스냅샷을 멱등하게
-    // 기록한다(모듈 F) — 값은 쓰지 않고 부수효과만 트리거한다.
+    // Keep the scoped recording alive even if its status card is off screen.
     ref.watch(sessionPerformanceAutoRecordProvider);
     // 결과불명 주문 자동 해소(모듈 F 델타) — 계좌 스냅샷 로드 시 1회 트리거,
     // 값은 쓰지 않고 부수효과(감사 노트 기록)만 트리거한다.
@@ -102,6 +102,8 @@ class _TodayTabState extends ConsumerState<TodayTab> {
           const GuideHomeHeading(),
           const SessionScheduleCard(),
           TodayExecutionStatus(onRefresh: _refresh),
+          const SessionChecklistCard(),
+          const SessionPerformanceCard(),
           const _VerificationEntry(),
           AsyncValueView<DongpaState>(
             value: state,
@@ -240,6 +242,7 @@ class _TodayBody extends ConsumerWidget {
           TodayExecutionStatus(onRefresh: onRefresh),
           const _TodayBreakoutOrderCard(),
           const SessionChecklistCard(),
+          const SessionPerformanceCard(),
           const _VerificationEntry(),
           PageStorage(
             bucket: PageStorageBucket(),

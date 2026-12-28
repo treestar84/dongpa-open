@@ -1,4 +1,3 @@
-import '../../core/date_format.dart';
 import '../../core/trading_date.dart';
 import '../persistence/json_store.dart';
 import '../persistence/paths.dart';
@@ -37,14 +36,8 @@ class SessionChecklistStore {
   static Future<Map<String, dynamic>> _read(String path) async =>
       await JsonStore.readParsedStrict(path, (json) => json) ?? {};
 
-  static void _validateDate(String date) {
-    if (dateDash(parseTradingDate(date.replaceAll('-', ''))) != date) {
-      throw const FormatException('점검 날짜를 확인하세요.');
-    }
-  }
-
   void _check(String date) {
-    _validateDate(date);
+    parseDashedTradingDate(date);
     if (isCurrent?.call(date) == false) {
       throw StateError('계좌나 미국 거래일이 바뀌었습니다.');
     }
@@ -79,7 +72,7 @@ class SessionChecklistStore {
         ids.any((id) => id is! String || id.isEmpty)) {
       throw const FormatException('점검 내역이 손상되었습니다.');
     }
-    _validateDate(date);
+    parseDashedTradingDate(date);
     return row;
   }
 
@@ -92,7 +85,25 @@ class SessionChecklistStore {
     return Set<String>.from(row['done'] as List);
   }
 
-  Future<void> setDone(String tradingDate, String itemId, bool done) async {
+  Future<void> setDone(String tradingDate, String itemId, bool done) =>
+      _update(tradingDate, itemId, done);
+
+  Future<void> markPerformance(
+    String tradingDate, {
+    required bool Function() stillCurrent,
+  }) => _update(
+    tradingDate,
+    'performance_snapshot',
+    true,
+    stillCurrent: stillCurrent,
+  );
+
+  Future<void> _update(
+    String tradingDate,
+    String itemId,
+    bool done, {
+    bool Function()? stillCurrent,
+  }) async {
     _check(tradingDate);
     if (itemId.isEmpty) throw ArgumentError.value(itemId, 'itemId');
     final key = await account?.call() ?? 'unconfigured';
@@ -123,6 +134,9 @@ class SessionChecklistStore {
         document['accounts'] = {...accounts, key: entry};
       }
       _check(tradingDate);
+      if (stillCurrent?.call() == false) {
+        throw StateError('계산 근거가 바뀌었습니다.');
+      }
       await JsonStore.write(path, account == null ? entry : document);
     });
   }

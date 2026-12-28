@@ -192,7 +192,7 @@ void main() {
         orderClockProvider.overrideWithValue(() => now),
         strategyRunStatesProvider.overrideWith((_) async => []),
         paperSettleOnEntryProvider.overrideWith((_) async => 0),
-        sessionPerformanceAutoRecordProvider.overrideWith((_) async {}),
+        sessionPerformanceAutoRecordProvider.overrideWith((_) async => null),
         trackedOrdersProvider.overrideWith((_) async => orders),
         orderPlanSourceProvider.overrideWith(
           (_, id) async => id != 'ux-pending'

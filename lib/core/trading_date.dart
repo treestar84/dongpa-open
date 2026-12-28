@@ -16,6 +16,14 @@ DateTime parseTradingDate(String value) {
   return date;
 }
 
+/// Canonical date-only JSON keys must not normalize into a different day.
+DateTime parseDashedTradingDate(String value) {
+  if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) {
+    throw const FormatException('거래일은 YYYY-MM-DD 형식이어야 합니다.');
+  }
+  return parseTradingDate(value.replaceAll('-', ''));
+}
+
 /// Shifts a date label at midnight. A local civil day can span 23 or 25 hours.
 /// Keep the input's UTC/local representation for date-keyed maps.
 DateTime shiftCivilDate(DateTime date, int days) => date.isUtc

@@ -1,19 +1,32 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:timezone/data/latest_all.dart' as tz;
+import 'package:trade_bot/core/time.dart';
+import 'package:trade_bot/data/orders/session_checklist_store.dart';
+import 'package:trade_bot/data/performance/daily_performance_store.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
 import 'package:trade_bot/domain/broker/broker_types.dart';
 import 'package:trade_bot/domain/orders/order_account_scope.dart';
+import 'package:trade_bot/domain/performance/daily_performance.dart';
+import 'package:trade_bot/domain/performance/session_performance.dart';
 import 'package:trade_bot/providers/dongpa_provider.dart';
 import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:trade_bot/providers/session_provider.dart';
 
 import 'support/fake_path_provider.dart';
 
-DongpaState _state({double totalAssets = 10030}) {
+DongpaState _state({
+  double totalAssets = 10030,
+  String? priceDate = '2026-06-08',
+  String asOfDate = '2026-06-09',
+  double cashBalance = 9000,
+  int holdingQty = 10,
+  double realized = 500,
+}) {
   const mobileSummary = DongpaMobileSummary(
     season: 1,
     buyCount: 1,
@@ -30,9 +43,10 @@ DongpaState _state({double totalAssets = 10030}) {
     prices: const [],
     currentMode: 'SF',
     currentCapital: 10000,
-    totalRealizedPnl: 500,
-    holdingQty: 10,
-    cashBalance: 9000,
+    lastPriceDate: priceDate,
+    totalRealizedPnl: realized,
+    holdingQty: holdingQty,
+    cashBalance: cashBalance,
     totalAssets: totalAssets,
     boardSummary: const DongpaBoardSummary(
       assetPnlRate: 0.1,
@@ -44,7 +58,7 @@ DongpaState _state({double totalAssets = 10030}) {
     ),
     mobileSummary: mobileSummary,
     mobileView: DongpaMobileView(
-      asOfDate: '2026-06-09',
+      asOfDate: asOfDate,
       previousTradingDate: '2026-06-08',
       season: 1,
       tradingDay: 1,
@@ -64,6 +78,67 @@ DongpaState _state({double totalAssets = 10030}) {
     mergedOrderLines: const [],
     weekModes: const [],
   );
+}
+
+class _RecordingStore extends DailyPerformanceStore {
+  int writes = 0;
+  bool reject = false;
+  Completer<void>? barrier;
+  final entered = Completer<void>();
+  final finished = Completer<void>();
+
+  @override
+  Future<DailyPerformance?> recordSession(
+    DailyPerformance entry, {
+    required bool Function() stillCurrent,
+  }) async {
+    writes++;
+    if (!entered.isCompleted) entered.complete();
+    try {
+      await barrier?.future;
+      if (reject) throw StateError('synthetic write failure');
+      return await super.recordSession(entry, stillCurrent: stillCurrent);
+    } finally {
+      if (!finished.isCompleted) finished.complete();
+    }
+  }
+}
+
+class _Checklist extends SessionChecklistStore {
+  int marks = 0;
+  bool reject = false;
+  @override
+  Future<void> markPerformance(
+    String tradingDate, {
+    required bool Function() stillCurrent,
+  }) async {
+    marks++;
+    if (reject) throw StateError('synthetic mark failure');
+    return super.markPerformance(tradingDate, stillCurrent: stillCurrent);
+  }
+}
+
+ProviderContainer _recording(
+  _RecordingStore store,
+  _Checklist checklist, {
+  DateTime Function()? clock,
+  DongpaState Function()? state,
+}) {
+  final container = ProviderContainer(
+    overrides: [
+      orderClockProvider.overrideWithValue(
+        clock ?? () => DateTime.utc(2026, 6, 9, 13),
+      ),
+      dailyPerformanceStoreProvider.overrideWithValue(store),
+      sessionChecklistStoreProvider.overrideWithValue(checklist),
+      sessionIdentityProvider.overrideWith(
+        (_) async => (broker: BrokerId.kis, accountKey: 'scope'),
+      ),
+      dongpaStateProvider.overrideWith((_) async => state?.call() ?? _state()),
+    ],
+  );
+  container.listen(sessionPerformanceAutoRecordProvider, (_, _) {});
+  return container;
 }
 
 void main() {
@@ -235,8 +310,42 @@ void main() {
       );
       addTearDown(container.dispose);
 
-      await container.read(sessionPerformanceAutoRecordProvider.future);
-      container.invalidate(sessionChecklistProvider);
+      final checklist = container.listen(sessionChecklistProvider, (_, _) {});
+      addTearDown(checklist.close);
+      expect(
+        (await container.read(
+          sessionChecklistProvider.future,
+        )).any((i) => i.done),
+        isFalse,
+      );
+      final history = container.listen(
+        dailyPerformanceHistoryProvider,
+        (_, _) {},
+      );
+      addTearDown(history.close);
+      expect(
+        await container.read(dailyPerformanceHistoryProvider.future),
+        isEmpty,
+      );
+      final watching = container.listen(
+        sessionPerformanceAutoRecordProvider,
+        (_, _) {},
+      );
+      addTearDown(watching.close);
+      final result = await container.read(
+        sessionPerformanceAutoRecordProvider.future,
+      );
+      expect(
+        result?.status,
+        PerformanceStatus.saved,
+        reason: result?.reason.toString(),
+      );
+      expect(result?.entry?.priceDate, '2026-06-08');
+      expect(result?.entry?.phase, PerformancePhase.beforeClose);
+      final series = await container.read(
+        dailyPerformanceHistoryProvider.future,
+      );
+      expect(series.single.date, '2026-06-09');
 
       final items = await container.read(sessionChecklistProvider.future);
       final snapshotItem = items.firstWhere(
@@ -269,13 +378,272 @@ void main() {
       );
       addTearDown(container.dispose);
 
+      final watching = container.listen(
+        sessionPerformanceAutoRecordProvider,
+        (_, _) {},
+      );
+      addTearDown(watching.close);
       await container.read(sessionPerformanceAutoRecordProvider.future);
-      container.invalidate(sessionPerformanceAutoRecordProvider);
+      container.invalidate(sessionPerformanceWriteProvider);
       await container.read(sessionPerformanceAutoRecordProvider.future);
 
       final store = container.read(dailyPerformanceStoreProvider);
       final entries = await store.loadAll();
       expect(entries, hasLength(1));
+    },
+  );
+  test(
+    'basis distinguishes early close, ordinary close and calendar boundaries',
+    () {
+      final before = performanceBasis(DateTime(2026, 11, 27, 12, 59, 59));
+      expect(before?.priceDate, '2026-11-25');
+      expect(before?.phase, PerformancePhase.beforeClose);
+      final after = performanceBasis(DateTime(2026, 11, 27, 13));
+      expect(after?.priceDate, '2026-11-27');
+      expect(after?.phase, PerformancePhase.afterClose);
+      expect(
+        performanceBasis(DateTime(2026, 6, 9, 15, 59, 59))?.priceDate,
+        '2026-06-08',
+      );
+      expect(
+        performanceBasis(DateTime(2026, 6, 9, 16))?.priceDate,
+        '2026-06-09',
+      );
+      expect(performanceBasis(DateTime(2024, 1, 2, 9)), isNull);
+      expect(
+        performanceBasis(DateTime(2024, 1, 2, 16))?.priceDate,
+        '2024-01-02',
+      );
+      expect(performanceBasis(DateTime(2029, 1, 2, 9)), isNull);
+      expect(performanceBasis(toEt(DateTime.utc(2026, 12, 28, 1))), isNull);
+      expect(
+        performanceBasis(toEt(DateTime.utc(2026, 6, 12, 23)))?.priceDate,
+        '2026-06-12',
+      );
+    },
+  );
+
+  test(
+    'only the exact calculation day, price basis and bounded finite amounts are eligible',
+    () {
+      final basis = performanceBasis(DateTime(2026, 6, 9, 10));
+      for (final price in [
+        null,
+        '2026-06-05',
+        '2026-06-09',
+        '2026-06-10',
+        '20260608',
+      ]) {
+        expect(
+          assessPerformance(_state(priceDate: price), basis).hold,
+          PerformanceHold.price,
+        );
+      }
+      expect(assessPerformance(_state(), null).hold, PerformanceHold.calendar);
+      expect(
+        assessPerformance(_state(asOfDate: '2026-06-08'), basis).hold,
+        PerformanceHold.calculation,
+      );
+      expect(
+        assessPerformance(
+          _state(),
+          performanceBasis(DateTime(2026, 6, 9, 16)),
+        ).hold,
+        PerformanceHold.price,
+      );
+      for (final state in [
+        _state(totalAssets: 0),
+        _state(totalAssets: -1),
+        _state(totalAssets: double.nan),
+        _state(cashBalance: double.infinity),
+        _state(cashBalance: -1),
+        _state(holdingQty: -1),
+        _state(realized: double.negativeInfinity),
+      ]) {
+        expect(assessPerformance(state, basis).hold, PerformanceHold.figures);
+      }
+      final valid = assessPerformance(
+        _state(holdingQty: 0, cashBalance: 0, realized: -1),
+        basis,
+      );
+      expect(valid.entry?.realizedPnlToDate, -1);
+    },
+  );
+
+  test(
+    'weekend, closed markets and uncovered dates never touch either file',
+    () async {
+      for (final now in [
+        DateTime.utc(2026, 6, 13, 14),
+        DateTime.utc(2026, 12, 25, 15),
+        DateTime.utc(2029, 1, 2, 15),
+      ]) {
+        final store = _RecordingStore(), checklist = _Checklist();
+        final container = _recording(store, checklist, clock: () => now);
+        final result = await container.read(
+          sessionPerformanceAutoRecordProvider.future,
+        );
+        expect(result, isNull);
+        expect(store.writes, 0);
+        expect(checklist.marks, 0);
+        container.dispose();
+      }
+      expect(tempDir.listSync(recursive: true).whereType<File>(), isEmpty);
+    },
+  );
+
+  test(
+    'save failure skips checklist and only succeeds after a fresh write',
+    () async {
+      final store = _RecordingStore()..reject = true;
+      final checklist = _Checklist();
+      final c = _recording(store, checklist);
+      addTearDown(c.dispose);
+      expect(
+        (await c.read(sessionPerformanceAutoRecordProvider.future))?.status,
+        PerformanceStatus.saveFailed,
+      );
+      expect(checklist.marks, 0);
+      store.reject = false;
+      c.invalidate(sessionPerformanceWriteProvider);
+      expect(
+        (await c.read(sessionPerformanceAutoRecordProvider.future))?.status,
+        PerformanceStatus.saved,
+      );
+      expect(store.writes, 2);
+      expect(checklist.marks, 1);
+    },
+  );
+
+  test(
+    'failed mark retries only that step with matching durable proof',
+    () async {
+      final store = _RecordingStore(), checklist = _Checklist()..reject = true;
+      final c = _recording(store, checklist);
+      addTearDown(c.dispose);
+      expect(
+        (await c.read(sessionPerformanceAutoRecordProvider.future))?.status,
+        PerformanceStatus.checklistFailed,
+      );
+      expect(await checklist.loadDone('2026-06-09'), isEmpty);
+      expect((await store.loadAll()).single.priceDate, '2026-06-08');
+      checklist.reject = false;
+      c.invalidate(sessionPerformanceAutoRecordProvider);
+      expect(
+        (await c.read(sessionPerformanceAutoRecordProvider.future))?.status,
+        PerformanceStatus.saved,
+      );
+      expect(store.writes, 1);
+      expect(checklist.marks, 2);
+      expect(await checklist.loadDone('2026-06-09'), {'performance_snapshot'});
+    },
+  );
+
+  test('changed stored evidence blocks a pending mark retry', () async {
+    final store = _RecordingStore(), checklist = _Checklist()..reject = true;
+    final c = _recording(store, checklist);
+    addTearDown(c.dispose);
+    final partial = await c.read(sessionPerformanceAutoRecordProvider.future);
+    expect(partial?.status, PerformanceStatus.checklistFailed);
+    await store.upsert(partial!.entry!.copyWith(totalAssets: 777));
+    checklist.reject = false;
+    c.invalidate(sessionPerformanceAutoRecordProvider);
+    expect(
+      (await c.read(sessionPerformanceAutoRecordProvider.future))?.reason,
+      PerformanceHold.sessionChanged,
+    );
+    expect(store.writes, 1);
+    expect(checklist.marks, 1);
+    expect(await checklist.loadDone('2026-06-09'), isEmpty);
+  });
+
+  test('same-day presentation ticks never replay either stage', () async {
+    var now = DateTime.utc(2026, 6, 9, 13);
+    final store = _RecordingStore(), checklist = _Checklist();
+    var runs = 0;
+    final c = _recording(
+      store,
+      checklist,
+      clock: () => now,
+      state: () {
+        runs++;
+        return _state();
+      },
+    );
+    addTearDown(c.dispose);
+    await c.read(sessionPerformanceAutoRecordProvider.future);
+    for (var i = 0; i < 60; i++) {
+      now = now.add(const Duration(minutes: 1));
+      c.invalidate(sessionNowEtProvider);
+      await c.pump();
+      await c.read(sessionPerformanceAutoRecordProvider.future);
+    }
+    expect([store.writes, checklist.marks, runs], [1, 1, 1]);
+  });
+
+  for (final transition in ['close', 'new day', 'dispose']) {
+    test('a delayed commit is discarded on $transition', () async {
+      var now = DateTime.utc(2026, 6, 9, 19, 59, 59);
+      final store = _RecordingStore()..barrier = Completer();
+      final checklist = _Checklist();
+      final container = _recording(store, checklist, clock: () => now);
+      await store.entered.future;
+      if (transition == 'dispose') {
+        container.dispose();
+      } else {
+        now = transition == 'close'
+            ? DateTime.utc(2026, 6, 9, 20)
+            : DateTime.utc(2026, 6, 10, 4);
+      }
+      store.barrier!.complete();
+      await store.finished.future;
+      if (transition != 'dispose') {
+        final result = await container.read(
+          sessionPerformanceAutoRecordProvider.future,
+        );
+        expect(result?.reason, PerformanceHold.sessionChanged);
+        container.dispose();
+      }
+      expect(await store.loadAll(), isEmpty);
+      expect(checklist.marks, 0);
+    });
+  }
+
+  test(
+    'a switched account cancels an in-flight record without marking either scope',
+    () async {
+      final current = StateProvider<String>((_) => 'A');
+      final store = _RecordingStore()..barrier = Completer();
+      final c = ProviderContainer(
+        overrides: [
+          orderClockProvider.overrideWithValue(
+            () => DateTime.utc(2026, 6, 9, 13),
+          ),
+          dailyPerformanceStoreProvider.overrideWithValue(store),
+          sessionIdentityProvider.overrideWith(
+            (ref) async =>
+                (broker: BrokerId.kis, accountKey: ref.watch(current)),
+          ),
+          dongpaStateProvider.overrideWith(
+            (ref) async => _state(
+              priceDate: ref.watch(current) == 'A' ? '2026-06-08' : null,
+            ),
+          ),
+        ],
+      );
+      addTearDown(c.dispose);
+      c.listen(sessionPerformanceAutoRecordProvider, (_, _) {});
+      await store.entered.future;
+      c.read(current.notifier).state = 'B';
+      await c.pump();
+      store.barrier!.complete();
+      await store.finished.future;
+      expect(
+        (await c.read(sessionPerformanceAutoRecordProvider.future))?.reason,
+        PerformanceHold.price,
+      );
+      expect(await store.loadAll(), isEmpty);
+      expect(tempDir.listSync(recursive: true).whereType<File>(), isEmpty);
     },
   );
 }

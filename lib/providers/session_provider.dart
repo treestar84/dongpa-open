@@ -11,6 +11,7 @@ import '../data/performance/daily_performance_store.dart';
 import '../domain/broker/broker_types.dart';
 import '../domain/orders/session_timeline.dart';
 import '../domain/performance/daily_performance.dart';
+import '../domain/performance/session_performance.dart';
 import 'broker_provider.dart';
 import 'dongpa_provider.dart';
 
@@ -76,10 +77,25 @@ final sessionChecklistStoreProvider = Provider<SessionChecklistStore>((ref) {
   );
 });
 
+/// History is broker-scoped, independent of account checkmarks. Do not read
+/// the default broker's file while selection restoration is in progress.
 final dailyPerformanceStoreProvider = Provider<DailyPerformanceStore>((ref) {
-  final brokerScope = ref.watch(selectedBrokerProvider).storageKey;
-  return DailyPerformanceStore(brokerScope: brokerScope);
+  final selected = ref.watch(selectedBrokerProvider);
+  final confirmed = ref.watch(confirmedBrokerProvider.future);
+  return DailyPerformanceStore(
+    brokerScope: selected.storageKey,
+    pathResolver: () async {
+      final broker = await confirmed;
+      if (broker != selected) throw StateError('증권사 선택을 확인 중입니다.');
+      return AppPaths.dailyPerformanceFile(brokerScope: broker.storageKey);
+    },
+  );
 });
+
+final dailyPerformanceHistoryProvider =
+    FutureProvider.autoDispose<List<DailyPerformance>>(
+      (ref) => ref.watch(dailyPerformanceStoreProvider).loadAll(),
+    );
 
 /// 오늘(거래일) 체크리스트. 휴장일이면 빈 리스트를 반환한다 — 호출측(UI)은
 /// 빈 리스트를 카드 자체 미표시 신호로 취급한다(ADR-0001: 빈 상태 문구 금지).
@@ -101,42 +117,111 @@ final sessionChecklistProvider =
       ).map((item) => item.copyWith(done: doneIds.contains(item.id))).toList();
     });
 
-/// dongpaState 로드가 성공할 때마다 오늘 자 [DailyPerformance]를 upsert한다
-/// (같은 날짜 키라 여러 번 호출해도 멱등). 계산 로직에는 개입하지 않고,
-/// 이미 계산된 하루치 결과를 그대로 받아 적재만 한다 — Today 탭에서
-/// `ref.watch`하는 것으로 배선한다.
-final sessionPerformanceAutoRecordProvider = FutureProvider.autoDispose<void>((
-  ref,
-) async {
-  if (!ref.watch(sessionIsTradingDayProvider)) return;
-  final checklist = ref.watch(sessionChecklistStoreProvider);
-  final state = await ref.watch(dongpaStateProvider.future);
-  final dateKey = sessionDateKey(ref.watch(sessionTradingDateProvider));
-  final store = ref.watch(dailyPerformanceStoreProvider);
+/// Stage 1 never watches the checklist. Retrying a failed checkmark must
+/// not update the simulation, rewrite the record or invalidate itself.
+final sessionPerformanceWriteProvider =
+    FutureProvider.autoDispose<PerformanceResult?>((ref) async {
+      final date = ref.watch(sessionTradingDateProvider);
+      if (sessionDay(date) != SessionDay.trading) return null;
+      final clock = ref.watch(orderClockProvider);
+      final store = ref.watch(dailyPerformanceStoreProvider);
+      final state = ref.watch(dongpaStateProvider.future);
+      final identity = ref.watch(sessionIdentityProvider.future);
+      var active = true;
+      ref.onDispose(() => active = false);
 
-  final history = await store.loadAll();
-  final priorPeak = history.isEmpty
-      ? state.totalAssets
-      : history.map((e) => e.totalAssets).reduce((a, b) => a > b ? a : b);
-  final peak = priorPeak > state.totalAssets ? priorPeak : state.totalAssets;
-  final drawdownRate = peak > 0 ? (state.totalAssets - peak) / peak : 0.0;
+      try {
+        final (snapshot, scope) = await (state, identity).wait;
+        final now = toEt(clock().toUtc());
+        if (!active ||
+            dateDash(now) != dateDash(date) ||
+            (store.brokerScope != null &&
+                store.brokerScope != scope.broker.storageKey)) {
+          return const PerformanceResult.deferred(
+            PerformanceHold.sessionChanged,
+          );
+        }
+        final basis = performanceBasis(now);
+        final input = assessPerformance(snapshot, basis);
+        if (input.entry == null) return PerformanceResult.deferred(input.hold!);
+        bool stillCurrent() =>
+            active && performanceBasis(toEt(clock().toUtc())) == basis;
+        try {
+          final saved = await store.recordSession(
+            input.entry!,
+            stillCurrent: stillCurrent,
+          );
+          if (active && saved != null) {
+            ref.invalidate(dailyPerformanceHistoryProvider);
+          }
+          if (!stillCurrent()) {
+            return const PerformanceResult.deferred(
+              PerformanceHold.sessionChanged,
+            );
+          }
+          if (saved == null) {
+            return const PerformanceResult.deferred(
+              PerformanceHold.strongerRecord,
+            );
+          }
+          return PerformanceResult.saved(saved);
+        } catch (_) {
+          return const PerformanceResult.saveFailed();
+        }
+      } catch (_) {
+        return const PerformanceResult.deferred(PerformanceHold.source);
+      }
+    });
 
-  // 성과 스냅샷 적재는 부작용(멱등 upsert)이라, 실패해도 조용히 삼키지 않고
-  // 로깅만 남긴다 — Today 탭 렌더는 이 기록에 의존하지 않는다.
-  try {
-    await store.upsert(
-      DailyPerformance(
-        date: dateKey,
-        totalAssets: state.totalAssets,
-        cashBalance: state.cashBalance,
-        holdingQty: state.holdingQty,
-        realizedPnlToDate: state.totalRealizedPnl,
-        unrealizedPnl: state.mobileSummary.unrealizedPnl,
-        drawdownRate: drawdownRate,
-      ),
-    );
-    await checklist.setDone(dateKey, 'performance_snapshot', true);
-  } catch (e, st) {
-    debugPrint('sessionPerformanceAutoRecordProvider: 성과 스냅샷 적재 실패 — $e\n$st');
-  }
-});
+/// Stage 2 is scoped to the active account. Re-check the durable record before
+/// marking the item, including on a retry after partial success.
+final sessionPerformanceAutoRecordProvider =
+    FutureProvider.autoDispose<PerformanceResult?>((ref) async {
+      if (!ref.watch(sessionIsTradingDayProvider)) return null;
+      final clock = ref.watch(orderClockProvider);
+      final store = ref.watch(dailyPerformanceStoreProvider);
+      final checklist = ref.watch(sessionChecklistStoreProvider);
+      var active = true;
+      ref.onDispose(() => active = false);
+      // Support a one-shot read of .future as well as the screen subscription.
+      // A detached screen releases the link and normal disposal still cancels
+      // both stages on invalidation, account changes and container disposal.
+      final pending = ref.keepAlive();
+      ref.onCancel(pending.close);
+      try {
+        final result = await ref.watch(sessionPerformanceWriteProvider.future);
+        final saved = result?.entry;
+        if (!active || saved == null) return result;
+        bool stillCurrent() {
+          if (!active) return false;
+          final basis = performanceBasis(toEt(clock().toUtc()));
+          return basis != null &&
+              basis.date == saved.date &&
+              basis.priceDate == saved.priceDate &&
+              basis.phase == saved.phase;
+        }
+
+        try {
+          final present = (await store.loadAll()).any(
+            (row) =>
+                row.date == saved.date &&
+                mapEquals(row.toJson(), saved.toJson()),
+          );
+          if (!present || !stillCurrent()) {
+            return const PerformanceResult.deferred(
+              PerformanceHold.sessionChanged,
+            );
+          }
+          await checklist.markPerformance(
+            saved.date,
+            stillCurrent: stillCurrent,
+          );
+          if (active) ref.invalidate(sessionChecklistProvider);
+          return result;
+        } catch (_) {
+          return PerformanceResult.checklistFailed(saved);
+        }
+      } finally {
+        pending.close();
+      }
+    });

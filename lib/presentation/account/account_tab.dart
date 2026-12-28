@@ -20,6 +20,7 @@ import '../../providers/broker_provider.dart';
 import '../../providers/kis_funding_provider.dart';
 import '../../domain/broker/broker_types.dart';
 import '../shell/nav_state.dart';
+import '../widgets/performance_evidence.dart';
 import '../operations/pending_order_cancel_section.dart';
 import '../operations/strategy_detail_screen.dart' show openStrategyDetail;
 import '../theme/colors.dart';
@@ -1057,27 +1058,49 @@ class _MonthlyPnlHeatmapCard extends ConsumerWidget {
       title: '동파 전략 계산 손익 캘린더',
       padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
       child: history.when(
+        skipLoadingOnRefresh: false,
+        skipLoadingOnReload: false,
+        skipError: false,
         data: (rows) {
           final dailyPnl = dailyPnlFromHistory(rows);
-          if (dailyPnl.isEmpty) {
-            return const SizedBox(
-              height: 96,
-              child: Center(
-                child: Text(
-                  '손익 기록 없음',
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 13),
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (rows.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    performanceEvidenceLabel(rows.last),
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 13,
+                    ),
+                  ),
                 ),
-              ),
-            );
-          }
-          return MonthlyPnlHeatmap(
-            key: const ValueKey('account-monthly-pnl-heatmap'),
-            dailyPnl: dailyPnl,
-            formatPnl: (v) => _formatSignedUsdForCurrency(
-              v,
-              currency,
-              usdKrwRate: usdKrwRate,
-            ),
+              if (dailyPnl.isEmpty)
+                const SizedBox(
+                  height: 96,
+                  child: Center(
+                    child: Text(
+                      '손익 기록 없음',
+                      style: TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                )
+              else
+                MonthlyPnlHeatmap(
+                  key: const ValueKey('account-monthly-pnl-heatmap'),
+                  dailyPnl: dailyPnl,
+                  formatPnl: (v) => _formatSignedUsdForCurrency(
+                    v,
+                    currency,
+                    usdKrwRate: usdKrwRate,
+                  ),
+                ),
+            ],
           );
         },
         loading: () => const SizedBox(
@@ -1090,14 +1113,14 @@ class _MonthlyPnlHeatmapCard extends ConsumerWidget {
             ),
           ),
         ),
-        error: (_, _) => const SizedBox(
-          height: 96,
-          child: Center(
-            child: Text(
-              '불러오는 중…',
-              style: TextStyle(color: AppColors.textMuted, fontSize: 13),
+        error: (_, _) => Column(
+          children: [
+            const Text('모의 성과 기록을 읽지 못했습니다.'),
+            TextButton(
+              onPressed: () => ref.invalidate(dailyPerformanceHistoryProvider),
+              child: const Text('성과 다시 읽기'),
             ),
-          ),
+          ],
         ),
       ),
     );

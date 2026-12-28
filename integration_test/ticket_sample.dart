@@ -157,7 +157,7 @@ List<Override> sampleTicketOverrides({
       availableCashUsd: ref.watch(sampleBudgetProvider),
     ),
   ),
-  sessionPerformanceAutoRecordProvider.overrideWith((_) async {}),
+  sessionPerformanceAutoRecordProvider.overrideWith((_) async => null),
   trackedOrdersProvider.overrideWith((_) async => orders),
   unknownOrderResolutionProvider.overrideWith((_) async {}),
   strategyRunStatesProvider.overrideWith(

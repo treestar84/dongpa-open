@@ -105,7 +105,7 @@ void main() {
         brokerObservationProvider.overrideWith((_) async => null),
         haltTrippedProvider.overrideWith((_) async => true),
         paperSettleOnEntryProvider.overrideWith((_) async => 0),
-        sessionPerformanceAutoRecordProvider.overrideWith((_) async {}),
+        sessionPerformanceAutoRecordProvider.overrideWith((_) async => null),
         unknownOrderResolutionProvider.overrideWith((_) async {}),
       ],
     );

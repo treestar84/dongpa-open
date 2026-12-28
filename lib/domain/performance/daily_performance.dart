@@ -5,10 +5,16 @@
 /// 모델이다.
 library;
 
-/// 하루치 계좌 스냅샷 한 건.
+/// Missing metadata belongs to a legacy row. It is never inferred from the
+/// trading date alone.
+enum PerformancePhase { beforeClose, afterClose }
+
+/// 하루치 증권사별 SOXL 모의 성과 기록.
 class DailyPerformance {
   const DailyPerformance({
     required this.date,
+    this.priceDate,
+    this.phase,
     required this.totalAssets,
     required this.cashBalance,
     required this.holdingQty,
@@ -19,6 +25,19 @@ class DailyPerformance {
 
   /// yyyy-MM-dd. 하루에 한 건만 존재해야 하며 [date]가 upsert 키다.
   final String date;
+  final String? priceDate;
+  final PerformancePhase? phase;
+
+  bool get hasValidFigures =>
+      totalAssets.isFinite &&
+      totalAssets > 0 &&
+      cashBalance.isFinite &&
+      cashBalance >= 0 &&
+      holdingQty >= 0 &&
+      realizedPnlToDate.isFinite &&
+      unrealizedPnl.isFinite &&
+      drawdownRate.isFinite;
+
   final double totalAssets;
   final double cashBalance;
   final int holdingQty;
@@ -30,6 +49,8 @@ class DailyPerformance {
 
   DailyPerformance copyWith({
     String? date,
+    String? priceDate,
+    PerformancePhase? phase,
     double? totalAssets,
     double? cashBalance,
     int? holdingQty,
@@ -39,6 +60,8 @@ class DailyPerformance {
   }) {
     return DailyPerformance(
       date: date ?? this.date,
+      priceDate: priceDate ?? this.priceDate,
+      phase: phase ?? this.phase,
       totalAssets: totalAssets ?? this.totalAssets,
       cashBalance: cashBalance ?? this.cashBalance,
       holdingQty: holdingQty ?? this.holdingQty,
@@ -51,6 +74,10 @@ class DailyPerformance {
   factory DailyPerformance.fromJson(Map<String, dynamic> json) {
     return DailyPerformance(
       date: json['date'] as String? ?? '',
+      priceDate: json['priceDate'] as String?,
+      phase: json['phase'] == null
+          ? null
+          : PerformancePhase.values.byName(json['phase'] as String),
       totalAssets: (json['totalAssets'] as num?)?.toDouble() ?? 0,
       cashBalance: (json['cashBalance'] as num?)?.toDouble() ?? 0,
       holdingQty: (json['holdingQty'] as num?)?.toInt() ?? 0,
@@ -62,6 +89,8 @@ class DailyPerformance {
 
   Map<String, dynamic> toJson() => {
     'date': date,
+    if (priceDate != null) 'priceDate': priceDate,
+    if (phase != null) 'phase': phase!.name,
     'totalAssets': totalAssets,
     'cashBalance': cashBalance,
     'holdingQty': holdingQty,

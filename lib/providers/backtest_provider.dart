@@ -7,10 +7,9 @@ import '../domain/dongpa/dongpa_sell_logic.dart';
 import '../domain/nyse/nyse_calendar_store.dart';
 import '../domain/backtest/backtest_stats.dart';
 import '../domain/dongpa/dongpa_types.dart';
-import '../domain/performance/daily_performance.dart';
 import 'dongpa_provider.dart';
 import 'regime_provider.dart';
-import 'session_provider.dart';
+export 'session_provider.dart' show dailyPerformanceHistoryProvider;
 
 DateTime? _parseDate(String value) {
   final datePart = value.length >= 10 ? value.substring(0, 10) : value;
@@ -79,11 +78,3 @@ final dongpaBacktestStatsProvider = FutureProvider.autoDispose<BacktestStats>((
   );
   return computeStatsFromSeries(series, totalBars: rows.length);
 });
-
-/// 일별 성과 스냅샷 전체(날짜 오름차순). 성과 통계 모달의 최근 추이에 쓴다.
-/// 저장소 provider([dailyPerformanceStoreProvider])는 session_provider가 단일
-/// 정의를 소유한다 — 여기서 재정의하지 않고 공유한다.
-final dailyPerformanceHistoryProvider =
-    FutureProvider.autoDispose<List<DailyPerformance>>((ref) async {
-      return ref.watch(dailyPerformanceStoreProvider).loadAll();
-    });
