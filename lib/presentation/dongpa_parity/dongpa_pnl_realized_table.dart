@@ -39,7 +39,8 @@ class _DongpaPnlSummaryAndRealizedTableState
             ),
             _PnlMetric(
               label: '승패',
-              text: '${summary.winCount}승 ${summary.lossCount}패',
+              text:
+                  '${summary.winCount}승 ${summary.flatCount}무 ${summary.lossCount}패',
             ),
             _PnlMetric(label: '거래 횟수', text: '${summary.tradeCount}회'),
           ],
@@ -55,7 +56,7 @@ class _DongpaPnlSummaryAndRealizedTableState
         ),
         const SizedBox(height: 8),
         Text(
-          '표시 ${realized.length}건 / 전체 ${allRealized.length}건',
+          '표시 ${realized.length}건 / 전체 ${allRealized.length}건 · 체결가 USD',
           style: const TextStyle(color: AppColors.textMuted, fontSize: 11),
         ),
         const SizedBox(height: 8),
@@ -185,6 +186,7 @@ class _PnlMetric extends StatelessWidget {
   }
 }
 
-String _money(double? value) => value == null ? '-' : formatUsd(value);
+String _money(double? value) =>
+    value == null || !value.isFinite ? '-' : formatUsd(value);
 
 String _signed(double value) => formatSignedUsd(value);

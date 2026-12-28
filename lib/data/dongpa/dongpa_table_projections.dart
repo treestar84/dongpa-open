@@ -1,3 +1,5 @@
+import 'package:decimal/decimal.dart';
+
 import '../../domain/dongpa/dongpa_types.dart';
 
 class DongpaDailyPriceRow {
@@ -32,6 +34,7 @@ class DongpaPnlSummaryProjection {
   final int winCount;
   final int lossCount;
 
+  int get flatCount => tradeCount - winCount - lossCount;
   double get winRate => tradeCount == 0 ? 0 : winCount / tradeCount * 100;
 }
 
@@ -75,14 +78,18 @@ List<DongpaDailyPriceRow> buildDailyPriceRows(DongpaPriceData priceData) {
 DongpaPnlSummaryProjection buildPnlSummaryProjection(
   List<DongpaBoardRow> records,
 ) {
-  final realized = records.where((row) => row.realizedPnl != null).toList();
-  final winCount = realized.where((row) => (row.realizedPnl ?? 0) >= 0).length;
-  final lossCount = realized.length - winCount;
+  final realized = records
+      .where((row) => !row.isProjection && row.realizedPnl?.isFinite == true)
+      .toList();
+  final winCount = realized.where((row) => row.realizedPnl! > 0).length;
+  final lossCount = realized.where((row) => row.realizedPnl! < 0).length;
   return DongpaPnlSummaryProjection(
-    totalRealizedPnl: realized.fold(
-      0,
-      (sum, row) => sum + (row.realizedPnl ?? 0),
-    ),
+    totalRealizedPnl: realized
+        .fold(
+          Decimal.zero,
+          (sum, row) => sum + Decimal.parse(row.realizedPnl!.toString()),
+        )
+        .toDouble(),
     tradeCount: realized.length,
     winCount: winCount,
     lossCount: lossCount,

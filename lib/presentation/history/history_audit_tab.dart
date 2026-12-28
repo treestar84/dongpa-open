@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../data/dongpa/ledger_review.dart';
 import '../../data/strategy/strategy_execution_audit.dart';
 import '../../data/strategy/strategy_settings_store.dart';
 import '../../domain/account/account_models.dart';
 import '../../domain/dongpa/dongpa_types.dart';
 import '../../providers/dongpa_provider.dart';
 import '../../providers/kis_provider.dart';
+import '../dashboard/ledger_periods.dart';
 import '../design_system/ds_components.dart';
 import '../design_system/ds_tokens.dart';
 import '../dongpa_parity/dongpa_pnl_realized_table.dart';
@@ -56,7 +58,7 @@ class HistoryAuditTab extends ConsumerWidget {
               key: const PageStorageKey('history-pnl-section'),
               children: [
                 _HistorySectionSelector(section: section),
-                _PnlAuditSection(records: data.records),
+                _PnlAuditSection(key: ObjectKey(data), records: data.records),
               ],
             ),
             _sectionList(
@@ -155,47 +157,31 @@ class _AuditOverview extends StatelessWidget {
   }
 }
 
-class _PnlAuditSection extends StatelessWidget {
-  const _PnlAuditSection({required this.records});
-
+class _PnlAuditSection extends StatefulWidget {
+  const _PnlAuditSection({super.key, required this.records});
   final List<DongpaBoardRow> records;
 
   @override
-  Widget build(BuildContext context) {
-    final months = _buildMonthlyPnl(records);
-    final seasons = _buildSeasonPnl(records);
-    return SectionCard(
-      title: 'PNL 감사',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          DongpaPnlSummaryAndRealizedTable(records: records),
-          const Divider(height: 24, color: AppColors.border),
-          const _Subhead('월별 PNL'),
-          const SizedBox(height: 8),
-          if (months.isEmpty)
-            const _EmptyText('실현손익이 있는 월이 없습니다')
-          else
-            for (var i = 0; i < months.length; i++) ...[
-              _PnlBucketRow(bucket: months[i]),
-              if (i < months.length - 1)
-                const Divider(height: 14, color: AppColors.border),
-            ],
-          const Divider(height: 22, color: AppColors.border),
-          const _Subhead('시즌 PNL'),
-          const SizedBox(height: 8),
-          if (seasons.isEmpty)
-            const _EmptyText('시즌 데이터가 없습니다')
-          else
-            for (var i = 0; i < seasons.length; i++) ...[
-              _PnlBucketRow(bucket: seasons[i]),
-              if (i < seasons.length - 1)
-                const Divider(height: 14, color: AppColors.border),
-            ],
-        ],
-      ),
-    );
-  }
+  State<_PnlAuditSection> createState() => _PnlAuditSectionState();
+}
+
+class _PnlAuditSectionState extends State<_PnlAuditSection> {
+  late final review = LedgerReview(widget.records);
+
+  @override
+  Widget build(BuildContext context) => SectionCard(
+    title: 'PNL 감사',
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DongpaPnlSummaryAndRealizedTable(
+          records: [for (final e in review.closed) e.row],
+        ),
+        const Divider(height: 24, color: AppColors.border),
+        LedgerPeriods(review: review),
+      ],
+    ),
+  );
 }
 
 class _ExecutionAuditSection extends StatelessWidget {
@@ -504,47 +490,6 @@ class _RecordAuditSectionState extends State<_RecordAuditSection> {
           },
         ],
       ),
-    );
-  }
-}
-
-class _PnlBucketRow extends StatelessWidget {
-  const _PnlBucketRow({required this.bucket});
-
-  final _PnlBucket bucket;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                bucket.label,
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                '청산 ${bucket.tradeCount}건 · 말일 자산 \$${bucket.totalAssets.toStringAsFixed(2)}',
-                style: const TextStyle(
-                  color: AppColors.textMuted,
-                  fontSize: 11,
-                ),
-              ),
-            ],
-          ),
-        ),
-        MoneyText(
-          bucket.realizedPnl,
-          colorize: true,
-          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-        ),
-      ],
     );
   }
 }
@@ -860,69 +805,6 @@ class _EmptyText extends StatelessWidget {
       style: const TextStyle(color: AppColors.textMuted, fontSize: 12),
     );
   }
-}
-
-class _PnlBucket {
-  const _PnlBucket({
-    required this.label,
-    required this.realizedPnl,
-    required this.tradeCount,
-    required this.totalAssets,
-  });
-
-  final String label;
-  final double realizedPnl;
-  final int tradeCount;
-  final double totalAssets;
-}
-
-List<_PnlBucket> _buildMonthlyPnl(List<DongpaBoardRow> records) {
-  final keys = <String>[];
-  final rowsByMonth = <String, List<DongpaBoardRow>>{};
-  for (final row in records.where((row) => row.realizedPnl != null)) {
-    final date = row.sellDate ?? row.date;
-    final key = date.length >= 7 ? date.substring(0, 7) : date;
-    rowsByMonth
-        .putIfAbsent(key, () {
-          keys.add(key);
-          return [];
-        })
-        .add(row);
-  }
-  keys.sort((a, b) => b.compareTo(a));
-  return keys.map((key) {
-    final rows = rowsByMonth[key]!;
-    return _PnlBucket(
-      label: key,
-      realizedPnl: rows.fold(0.0, (sum, row) => sum + (row.realizedPnl ?? 0)),
-      tradeCount: rows.length,
-      totalAssets: rows.last.totalAssets,
-    );
-  }).toList();
-}
-
-List<_PnlBucket> _buildSeasonPnl(List<DongpaBoardRow> records) {
-  final seasons = <int>[];
-  final rowsBySeason = <int, List<DongpaBoardRow>>{};
-  for (final row in records) {
-    rowsBySeason
-        .putIfAbsent(row.season, () {
-          seasons.add(row.season);
-          return [];
-        })
-        .add(row);
-  }
-  seasons.sort((a, b) => b.compareTo(a));
-  return seasons.map((season) {
-    final rows = rowsBySeason[season]!;
-    final closed = rows.where((row) => row.realizedPnl != null).toList();
-    return _PnlBucket(
-      label: '시즌 $season',
-      realizedPnl: closed.fold(0.0, (sum, row) => sum + (row.realizedPnl ?? 0)),
-      tradeCount: closed.length,
-      totalAssets: rows.last.totalAssets,
-    );
-  }).toList();
 }
 
 InputDecoration _auditInputDecoration(String label) => InputDecoration(
