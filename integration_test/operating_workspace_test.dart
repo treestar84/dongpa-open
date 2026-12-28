@@ -98,7 +98,13 @@ void main() {
         ),
       ];
       var failHaltRead = true;
+      final account = OrderAccountScope(
+        broker: BrokerId.kis,
+        accountId: 'a' * 64,
+        environment: 'live',
+      );
       final snapshot = AccountSnapshot(
+        scopeKey: account.key,
         environment: 'real',
         fetchedAt: now.subtract(const Duration(minutes: 4)),
         balance: const AccountBalance(
@@ -165,13 +171,8 @@ void main() {
             accountMask: '****0000',
           ),
         ),
-        orderAccountScopeProvider.overrideWith(
-          (_) async => OrderAccountScope(
-            broker: BrokerId.kis,
-            accountId: 'a' * 64,
-            environment: 'live',
-          ),
-        ),
+        confirmedBrokerProvider.overrideWith((_) async => account.broker),
+        orderAccountScopeProvider.overrideWith((_) async => account),
         bigloopCoordinationProvider.overrideWith((_) async => null),
         dongpaPriceDataProvider.overrideWith(
           (_) async => DongpaPriceData(
