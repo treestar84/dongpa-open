@@ -81,7 +81,12 @@ python3 integration_test/capture_operating_ux.py --device "$device" --output bui
 ORG_GRADLE_PROJECT_offlineQa=true flutter test --no-pub -d "$device" integration_test/rehearsal_journey_test.dart
 ```
 
-[운용 가이드](../integration_test/operating_guide_test.dart)는 오늘 화면의 첫 조회를 잠시 보류하고, 조회 실패와 [계산 완료](../integration_test/operating_guide_ready_test.dart) 두 경우를 별도로 실행합니다. 거래일의 점검표가 포함되도록 미국 동부 시각을 2026년 12월 28일 오전 10시로 고정합니다. 성과 기록 보류와 저장 실패는 각각 의도적으로 주입한 상태입니다. 접근성 정보를 켠 상태에서 가이드 진입, 모든 연결 화면, 진도 저장·복귀, 주문 원장과 자동 실행 상태를 확인합니다. 두 실행의 마지막 `GUIDE_QA` 줄에 모두 `saved=true HTTP=0`이 있어야 합니다.
+[운용 가이드](../integration_test/operating_guide_test.dart)는 오늘 화면의 첫 조회를 잠시 보류하고, 조회 실패와 [계산 완료](../integration_test/operating_guide_ready_test.dart) 두 경우를 별도로 실행합니다. 거래일의 점검표가 포함되도록 미국 동부 시각을 2026년 12월 28일 오전 10시로 고정합니다. 성과 기록 보류와 저장 실패는 각각 의도적으로 주입한 상태입니다.
+
+두 시험 모두 접근성 정보를 유지한 채 화면을 스크롤합니다. `GUIDE_QA` 로그에서 다음 두 결과를 확인합니다.
+
+- `loading=ok status=ok checklist=ok`가 나오면 첫 로딩을 확인했고, 성과 기록 상태와 ‘오늘 체크리스트’ 제목이 모두 가림 없이 터치 가능한 영역에 표시된 것입니다.
+- `saved=true HTTP=0`이 나오면 모든 안내 대상에 진입한 뒤 복귀했고, 저장된 진도를 다시 읽었으며 자동 실행이 꺼진 상태입니다. 주문 원장·실행 정책·예약금 표가 비어 있고 외부 HTTP 클라이언트 생성 시도가 없었습니다.
 
 ```sh
 ORG_GRADLE_PROJECT_offlineQa=true flutter test --no-pub -d "$device" integration_test/operating_guide_test.dart

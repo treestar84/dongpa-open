@@ -197,15 +197,22 @@ void runGuideJourney({required bool ready}) {
     release.complete();
     await settle();
     expect(container.read(dongpaStateProvider).hasError, !ready);
-    final status = find.text(ready ? '기록 저장 실패' : '자동 기록 보류');
-    await t.scrollUntilVisible(
-      status,
-      240,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await Scrollable.ensureVisible(t.element(status), alignment: .5);
-    await settle();
-    expect(status.hitTestable(), findsOneWidget);
+    for (final target in [
+      find.text(ready ? '기록 저장 실패' : '자동 기록 보류'),
+      find.descendant(
+        of: find.byKey(const ValueKey('today-session-checklist-card')),
+        matching: find.text('오늘 체크리스트'),
+      ),
+    ]) {
+      await t.scrollUntilVisible(
+        target,
+        240,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await Scrollable.ensureVisible(t.element(target), alignment: .5);
+      await settle();
+      expect(target.hitTestable(), findsOneWidget);
+    }
     await t.scrollUntilVisible(
       entry,
       -240,
@@ -213,7 +220,7 @@ void runGuideJourney({required bool ready}) {
     );
     await settle();
     expect(t.takeException(), isNull, reason: 'Today ready=$ready');
-    debugPrint('GUIDE_QA ready=$ready loading=ok status=ok');
+    debugPrint('GUIDE_QA ready=$ready loading=ok status=ok checklist=ok');
     container.read(accountSectionProvider.notifier).state =
         AccountSection.holdings;
     await tap(find.byKey(const ValueKey('operating-guide-entry')));
