@@ -91,13 +91,19 @@ class _DongpaRehearsalCardState extends ConsumerState<DongpaRehearsalCard>
           value.when(
             loading: () => const Text('검증 원장 읽는 중…'),
             error: (_, _) => Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text('검증 원장을 읽거나 저장하지 못했습니다.'),
                 TextButton(
                   onPressed: controller.initialize,
                   child: const Text('다시 읽기'),
                 ),
+                const Divider(height: 28),
+                const Text(
+                  '계속 읽을 수 없다면 기존 기록을 보존하고 정지 상태의 새 연습을 만들 수 있습니다.',
+                  style: DsTextStyles.body,
+                ),
+                _newSession(running: false, hasSession: false),
               ],
             ),
             data: (view) {
@@ -110,54 +116,7 @@ class _DongpaRehearsalCardState extends ConsumerState<DongpaRehearsalCard>
                     _current(view),
                     const Divider(height: 28),
                   ],
-                  Text('새 연습 조건', style: DsTextStyles.pageTitle),
-                  DropdownButton<RehearsalScenario>(
-                    key: const ValueKey('rehearsal-scenario'),
-                    isExpanded: true,
-                    itemHeight: null,
-                    value: scenario,
-                    onChanged: running
-                        ? null
-                        : (v) {
-                            if (v != null) setState(() => scenario = v);
-                          },
-                    items: [
-                      for (final s in RehearsalScenario.values)
-                        DropdownMenuItem(value: s, child: Text(s.title)),
-                    ],
-                  ),
-                  Text(scenario.lesson, style: DsTextStyles.body),
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: sellPriority,
-                    onChanged: running
-                        ? null
-                        : (v) => setState(() => sellPriority = v ?? false),
-                    title: const Text('매도 우선 · 같은 날 매수 억제 제약도 검증'),
-                  ),
-                  const Text(
-                    '고정 가상 원금 \$13,000 · 매수 건당/일일 원금 한도 \$3,000 · 일일 6건. 수수료 0.07%, SEC 0은 연습용 가정입니다.',
-                    style: DsTextStyles.body,
-                  ),
-                  if (session != null)
-                    const Text(
-                      '새로 만들면 표시 중인 연습이 새 세션으로 바뀝니다.',
-                      style: DsTextStyles.body,
-                    ),
-                  OutlinedButton(
-                    key: const ValueKey('create-offline-rehearsal'),
-                    onPressed: running
-                        ? null
-                        : () => controller.create(
-                            scenario,
-                            sellPriority: sellPriority,
-                          ),
-                    child: const Text('새 검증 세션 만들기'),
-                  ),
-                  const Text(
-                    '화면을 떠나거나 앱을 다시 열면 정지합니다. 확인이 필요한 연습은 자동으로 재개하지 않습니다.',
-                    style: DsTextStyles.body,
-                  ),
+                  _newSession(running: running, hasSession: session != null),
                   if (view.report case final report?
                       when report.days.isNotEmpty) ...[
                     const Divider(height: 28),
@@ -183,6 +142,57 @@ class _DongpaRehearsalCardState extends ConsumerState<DongpaRehearsalCard>
       ),
     );
   }
+
+  Widget _newSession({
+    required bool running,
+    required bool hasSession,
+  }) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text('새 연습 조건', style: DsTextStyles.pageTitle),
+      DropdownButton<RehearsalScenario>(
+        key: const ValueKey('rehearsal-scenario'),
+        isExpanded: true,
+        itemHeight: null,
+        value: scenario,
+        onChanged: running
+            ? null
+            : (v) {
+                if (v != null) setState(() => scenario = v);
+              },
+        items: [
+          for (final s in RehearsalScenario.values)
+            DropdownMenuItem(value: s, child: Text(s.title)),
+        ],
+      ),
+      Text(scenario.lesson, style: DsTextStyles.body),
+      CheckboxListTile(
+        contentPadding: EdgeInsets.zero,
+        value: sellPriority,
+        onChanged: running
+            ? null
+            : (v) => setState(() => sellPriority = v ?? false),
+        title: const Text('매도 우선 · 같은 날 매수 억제 제약도 검증'),
+      ),
+      const Text(
+        '고정 가상 원금 \$13,000 · 매수 건당/일일 원금 한도 \$3,000 · 일일 6건. 수수료 0.07%, SEC 0은 연습용 가정입니다.',
+        style: DsTextStyles.body,
+      ),
+      if (hasSession)
+        const Text('새로 만들면 표시 중인 연습이 새 세션으로 바뀝니다.', style: DsTextStyles.body),
+      OutlinedButton(
+        key: const ValueKey('create-offline-rehearsal'),
+        onPressed: running
+            ? null
+            : () => controller.create(scenario, sellPriority: sellPriority),
+        child: const Text('새 검증 세션 만들기'),
+      ),
+      const Text(
+        '화면을 떠나거나 앱을 다시 열면 정지합니다. 확인이 필요한 연습은 자동으로 재개하지 않습니다.',
+        style: DsTextStyles.body,
+      ),
+    ],
+  );
 
   Widget _current(DongpaRehearsalView view) {
     final session = view.session!;

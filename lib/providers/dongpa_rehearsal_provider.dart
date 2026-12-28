@@ -133,7 +133,13 @@ class DongpaRehearsalController
     _cancel();
     try {
       await _serialize(() async {
+        // A failed stop may have cleared the in-memory token without
+        // persisting the stop. Do not create until that orphan is paused.
+        final recovering = state.hasError;
+        if (recovering) state = const AsyncLoading();
         await _release();
+        if (recovering) await store.recover();
+        if (_disposed) return;
         final created = await store.create(
           sampleDongpaRehearsal(scenario: scenario, sellPriority: sellPriority),
         );

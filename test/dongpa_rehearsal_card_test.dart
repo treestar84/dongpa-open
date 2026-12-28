@@ -277,11 +277,43 @@ void main() {
             'phase': 'completed',
             'payload': jsonEncode({
               'source': 'synthetic-offline-fixture',
-              'lines': [],
+              'lines': [
+                {
+                  'id': 'buy:${day.date}',
+                  'side': 'buy',
+                  'method': 'LOC',
+                  'qty': 1,
+                  'price': 45.0,
+                },
+              ],
               'buySuppressed': false,
               'closing': {
                 'source': 'synthetic-offline-fixture',
-                'statements': [],
+                'cashUsd': '12000',
+                'qty': 1,
+                'statements': [
+                  ExecutionStatement(
+                    orderId: 'paper-${day.date}',
+                    lineId: 'buy:${day.date}',
+                    date: day.date,
+                    side: 'buy',
+                    orderedQty: 1,
+                    filledQty: 1,
+                    grossUsd: day.close.toString(),
+                    status: ExecutionStatus.filled,
+                    costs: ExecutionCosts(
+                      orderId: 'paper-${day.date}',
+                      date: day.date,
+                      filledQty: 1,
+                      grossUsd: day.close.toString(),
+                      commissionUsd: '0.02',
+                      secUsd: '0',
+                      otherUsd: '0',
+                      source: ExecutionCostSource.paperAssumption,
+                      evidence: 'offline sample',
+                    ),
+                  ).toJson(),
+                ],
               },
               'settlement': {
                 'feesUsd': '0.02',

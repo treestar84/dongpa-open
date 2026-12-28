@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -10,11 +11,19 @@ import 'package:trade_bot/data/dongpa/dongpa_rehearsal_store.dart';
 import 'package:trade_bot/data/persistence/db/app_database.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_rehearsal.dart';
 import 'package:trade_bot/domain/dongpa/rehearsal_report.dart';
+import 'package:trade_bot/presentation/today/rehearsal_page.dart';
 import 'package:trade_bot/providers/dongpa_rehearsal_provider.dart';
 
 class _Store extends DongpaRehearsalStore {
   _Store(Database db) : super(() async => db);
-  bool failLoad = false, failPause = false;
+  bool failLoad = false, failPause = false, failRecovery = false;
+
+  @override
+  Future<void> recover() async {
+    if (failRecovery) throw StateError('recovery blocked');
+    await super.recover();
+  }
+
   Completer<void>? delayStart, delayRead;
   final started = Completer<void>(), reading = Completer<void>();
 
@@ -40,6 +49,16 @@ class _Store extends DongpaRehearsalStore {
   Future<void> pause(String id, {String? token}) async {
     if (failPause) throw StateError('pause blocked');
     await super.pause(id, token: token);
+  }
+}
+
+class _ObservedController extends DongpaRehearsalController {
+  _ObservedController(super.store);
+  Future<void>? creation;
+
+  @override
+  Future<void> create(RehearsalScenario scenario, {bool sellPriority = false}) {
+    return creation = super.create(scenario, sellPriority: sellPriority);
   }
 }
 
@@ -304,4 +323,146 @@ void main() {
       reopened.dispose();
     },
   );
+  testWidgets('손상된 세션을 그대로 보존하고 새 연습 화면에서 정지 상태로 복구한다', (tester) async {
+    late _ObservedController reopen;
+    late String oldId;
+    late String damaged;
+    late Map<String, List<Map<String, Object?>>> outside;
+    await tester.runAsync(() async {
+      await controller.create(RehearsalScenario.normal);
+      final old = controller.state.requireValue.session!;
+      oldId = old.id;
+      damaged = jsonEncode(old.definition.toJson()..remove('scenario'));
+      await db.update('dongpa_rehearsal_sessions', {'definition': damaged});
+      outside = await _nonRehearsal(db);
+      reopen = _ObservedController(store);
+      await reopen.initialize().timeout(const Duration(seconds: 5));
+    });
+    expect(reopen.state.hasError, isTrue);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dongpaRehearsalControllerProvider.overrideWith((_) => reopen),
+        ],
+        child: const MaterialApp(home: RehearsalPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('검증 원장을 읽거나 저장하지 못했습니다.'), findsOneWidget);
+    expect(find.text('다시 읽기'), findsOneWidget);
+    final create = find.byKey(const ValueKey('create-offline-rehearsal'));
+    expect(create, findsOneWidget);
+    await tester.ensureVisible(create);
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(create);
+      await reopen.creation!.timeout(const Duration(seconds: 5));
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('검증 원장을 읽거나 저장하지 못했습니다.'), findsNothing);
+    expect(find.textContaining('상태 · 정지 · 0/15거래일'), findsOneWidget);
+    final next = reopen.state.requireValue.session!;
+    expect(next.id, isNot(oldId));
+    expect(next.status, 'paused');
+    expect(reopen.state.requireValue.days, isEmpty);
+    await tester.runAsync(() async {
+      final rows = await db.query('dongpa_rehearsal_sessions');
+      expect(rows, hasLength(2));
+      expect(rows.singleWhere((r) => r['id'] == oldId)['definition'], damaged);
+      expect((await store.latest())?.id, next.id);
+      expect(await _nonRehearsal(db), outside);
+    });
+    expect(tester.takeException(), isNull);
+  });
+
+  test('정지 실패 후 새 연습 생성은 기존 세션의 실행 권한 회수에 먼저 성공해야 한다', () async {
+    await controller.create(RehearsalScenario.normal);
+    final original = controller.state.requireValue.session!.id;
+    await controller.start();
+    store.failPause = true;
+    await controller.pause();
+    expect(controller.state.hasError, isTrue);
+    expect((await store.read(original)).status, 'running');
+    store.failPause = false;
+    store.failRecovery = true;
+    await controller.create(RehearsalScenario.partialFill);
+    expect(controller.state.hasError, isTrue);
+    expect(await db.query('dongpa_rehearsal_sessions'), hasLength(1));
+    store.failRecovery = false;
+    await controller.create(RehearsalScenario.partialFill);
+    final next = controller.state.requireValue.session!;
+    expect(next.id, isNot(original));
+    expect(next.status, 'paused');
+    expect((await store.read(original)).status, 'paused');
+    expect((await store.read(original)).row['run_token'], isNull);
+    expect(await db.query('dongpa_rehearsal_sessions'), hasLength(2));
+  });
+
+  test('정산된 행의 비용 근거·접수·체결과 합계가 서로 다르면 누계를 숨긴다', () async {
+    await controller.create(RehearsalScenario.normal);
+    for (var i = 0; i < 4; i++) {
+      await controller.start(continuous: false);
+    }
+    final view = controller.state.requireValue;
+    final first = view.days.first;
+    final original =
+        jsonDecode(first['payload'] as String) as Map<String, dynamic>;
+    final closing = original['closing'] as Map<String, dynamic>;
+    final statement =
+        (closing['statements'] as List).single as Map<String, dynamic>;
+    final costs = statement['costs'] as Map<String, dynamic>;
+    final settlement = original['settlement'] as Map<String, dynamic>;
+    expect(view.totalFees, isNotNull);
+    for (final payload in [
+      {
+        ...original,
+        'settlement': {...settlement, 'feesUsd': '919.99'},
+      },
+      for (final patch in [
+        {'orderId': ' '},
+        {'filledQty': 0},
+        {'status': 'pending'},
+        {'grossUsd': 'NaN'},
+        {
+          'costs': {...costs, 'orderId': 'other'},
+        },
+        {
+          'costs': {...costs, 'date': '20000101'},
+        },
+        {
+          'costs': {...costs, 'grossUsd': '9.99'},
+        },
+        {
+          'costs': {...costs, 'evidence': ' '},
+        },
+        {
+          'costs': {...costs, 'source': 'brokerStatement'},
+        },
+        {
+          'costs': {...costs, 'commissionUsd': '-7'},
+        },
+        {
+          'costs': {...costs, 'filledQty': -1},
+        },
+      ])
+        {
+          ...original,
+          'closing': {
+            ...closing,
+            'statements': [
+              {...statement, ...patch},
+            ],
+          },
+        },
+    ]) {
+      final invalid = DongpaRehearsalView(view.session, [
+        {...first, 'payload': jsonEncode(payload)},
+        view.days.last,
+      ]);
+      expect(invalid.totalFees, isNull);
+      expect(invalid.report!.next, isNull);
+      expect(invalid.report!.days.first.phase, RehearsalPhase.damaged);
+      expect(invalid.report!.days.last.phase, RehearsalPhase.completed);
+    }
+  });
 }
