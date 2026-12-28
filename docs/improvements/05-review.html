@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>어떻게 나온 숫자일까 · 동파 Open 05</title>
+  <link rel="stylesheet" href="drafts.css">
+</head>
+<body>
+<a class="skip" href="#content">내용으로 바로 가기</a>
+<header id="top"><span class="brand">동파 Open</span><span>05　복기 · 계산 성과</span></header>
+<main id="content">
+  <div class="hero">
+    <div class="kicker">2026. 12. 29　/　복기 화면 설계</div>
+    <h1>어떻게 나온 숫자일까</h1>
+    <p>11월에 산 20주를 12월에 팔았습니다. $38의 이익이 어느 달에 남고, 어떤 비용이 빠졌는지 원장에서 따라가 봅니다.</p>
+    <p class="note">합성 자료로 구성한 비교 시안입니다. 모든 금액은 미국 달러로 표시합니다. 상세 설명만 펼칠 수 있고 실제 자료를 읽거나 저장하지 않습니다.</p>
+  </div>
+  <nav aria-label="비교할 항목">
+    <a href="#e1">01 계산 기준</a>
+    <a href="#e2">02 구간 손익</a>
+    <a href="#e3">03 원장 탐색</a>
+    <a href="#e4">04 동일 시점</a>
+    <a href="#e5">05 비용 대조</a>
+    <a href="#e6">06 저장 기록</a>
+    <a href="#e7">07 결정 이력</a>
+  </nav>
+  <section class="pair" id="e1">
+    <div><span class="ordinal">E1　/　계산 기준</span><h2>종가가 있어도 계산 전인 날</h2><p>28일 종가까지 저장했지만 계산은 24일에 끝났습니다. 두 날짜를 구분해야 변동이 없던 날로 오해하지 않습니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen"><div class="panel">
+        <small>동파 총자산 · USD</small><strong class="num">$10,120.00</strong><p>자산 추이　12.24 → 12.28</p><div class="track"><span style="width:100%"></span></div><p class="warn">계산 전 구간까지 같은 자산이 이어집니다.</p>
+      </div></div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen"><div class="panel">
+        <small>계산 원장 · USD</small><strong class="num">$10,120.00</strong><b class="good">계산 2026-12-24</b><p>저장 종가 2026-12-28 · 예고 1행</p><div class="track"><span style="width:76%"></span></div>
+        <details><summary>증권사를 바꾸면</summary><p>새 자료를 확인할 때까지 이전 수치와 펼친 상세를 가립니다. 불러오지 못하면 다시 시도할 수 있습니다.</p></details>
+      </div></div>
+    </figure>
+  </section>
+  <section class="pair" id="e2">
+    <div><span class="ordinal">E2　/　구간 손익</span><h2>11월에 사서 12월에 판 거래</h2><p>12월에 실현한 이익은 12월에, 해당 거래의 시즌 성과는 진입 시즌에 반영합니다. 마지막 관측 자산은 별개로 찾습니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen"><div class="panel">
+        <b>월별 PNL · 최근 6개</b><div class="line"><strong>2026-12</strong><span class="gain">+$38.00</span></div><p>말일 자산 $9,800.00</p><p class="warn">11월 매수일의 자산입니다.</p>
+      </div></div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen"><div class="panel">
+        <b>월별 PNL · 1 / 3</b><div class="line"><strong>2026-12</strong><span class="gain">+$38.00</span></div><p>1승 0무 0패</p><p>12.24 관측 자산 $10,120.00</p><div class="rule">2026-11　청산 없음</div>
+        <details><summary>청산 근거 1건</summary><p>2026-11-27 매수 · 시즌 3 → 2026-12-04 매도. 관측일은 달력상 월말과 다를 수 있습니다.</p></details>
+      </div></div>
+    </figure>
+  </section>
+  <section class="pair" id="e3">
+    <div><span class="ordinal">E3　/　원장 탐색</span><h2>오래된 매수 행까지 찾기</h2><p>12월에 청산한 거래를 먼저 좁힌 뒤 매수일, 시즌과 모드로 근거를 찾습니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen"><div class="panel">
+        <strong>운용 원장 요약</strong><p>미리보기 30 / 127</p><span class="tag">전체 시즌</span><p class="warn">31번째부터는 내역을 펼칠 수 없습니다.</p>
+      </div></div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen"><div class="panel">
+        <small>2026-12 청산 근거</small><div class="action">S3　SF　2026-11</div><div class="tags"><span class="tag chosen">청산</span><span class="tag">갱신</span><span class="tag">손절</span></div><b>2026-11-27 · S3 D8 · SF</b><p>매도일 2026-12-04</p>
+        <details><summary>계산 근거</summary><p>매수 20주 × $40.00 · 매도 20주 × $42.00 · 매수 비용 $0.80 · 매도 비용 $1.20 · 실현 +$38.00</p></details>
+      </div></div>
+    </figure>
+  </section>
+  <section class="pair" id="e4">
+    <div><span class="ordinal">E4　/　동일 시점</span><h2>자산이 가장 많이 하락한 구간</h2><p>같은 날의 두 값을 함께 읽고 고점, 저점, 최초 회복 관측일을 확인합니다. 범위 안에서만 고점을 찾습니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen"><div class="panel">
+        <strong>자산 추이</strong><p>12.08　$9,500.00</p><div class="rule">SOXL 가격</div><p>12.24　$45.00</p><p class="warn">서로 다른 날짜를 선택할 수 있습니다.</p>
+      </div></div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen"><div class="panel">
+        <div class="tags"><span class="tag chosen">30일</span><span class="tag">90일</span><span class="tag">전체</span></div><strong>‹　2026-12-08　›</strong><div class="line"><b>$9,500.00</b><span>SOXL $39.00</span></div><p class="loss">최대 하락 −5.00%</p><p>12.04 고점 → 12.08 저점 → 12.24 회복</p>
+        <details><summary>관측일 해석</summary><p>고점 자산은 $10,000입니다. 자금 조정이 포함될 수 있고 관측 사이의 값은 채우지 않습니다.</p></details>
+      </div></div>
+    </figure>
+  </section>
+  <section class="pair" id="e5">
+    <div><span class="ordinal">E5　/　비용 대조</span><h2>같은 순손익인지 건별로 확인</h2><p>비용을 먼저 반올림하지 않습니다. 기록 차이가 서로 상쇄돼도 차이가 있는 건수는 유지합니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen"><div class="panel">
+        <b>계산 근거</b><p>매수 수수료 $0.80</p><p>매도 금액 / 수수료 $840 / $1.20</p><p class="warn">차이가 난 거래를 직접 찾아야 합니다.</p>
+      </div></div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen"><div class="panel">
+        <small>청산 비용 대조 · USD</small><div class="line"><b>매매 차액</b><span>+40.00</span></div><p>매수 비용 0.80 · 매도 및 SEC 1.20</p><p>반올림 조정 0.00</p><div class="line rule"><b>재계산</b><strong class="gain">+38.00</strong></div><p class="good">기록 차이 0.00 · 일치 1건</p>
+        <details><summary>비용이 빠져 있다면</summary><p>누락된 항목을 0으로 채우지 않습니다. 확인 불가로 분리하고 해당 원장에서 사유를 보여 줍니다.</p></details>
+      </div></div>
+    </figure>
+  </section>
+  <section class="pair" id="e6">
+    <div><span class="ordinal">E6　/　저장 기록</span><h2>남겨 둔 두 날의 차이</h2><p>저장 기록은 증권사별로 찾습니다. 계산이 실패해도 저장 기록을 볼 수 있고 비교는 가격일이 맞는 장 마감 후 기록으로 한정합니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen"><div class="panel">
+        <strong>계산 성과</strong><p>현재 계산한 자산과 통계</p><p class="warn">기기에 보관한 과거 두 날을 선택할 수 없습니다.</p>
+      </div></div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen"><div class="panel">
+        <small>저장 기록 · 마감 후</small><strong>12.04 → 12.24</strong><p>자산 $10,000 → $10,120</p><span class="num gain">+$120.00</span><p>현금 +$20 · 수량 +2주</p><p>낙폭 차이 0.00%p</p>
+        <details><summary>비교에서 제외한 날</summary><p>장 마감 전에는 이전 거래일 가격을 쓸 수 있습니다. 구형 기록은 가격 기준을 추정하지 않습니다.</p></details>
+      </div></div>
+    </figure>
+  </section>
+  <section class="pair" id="e7">
+    <div><span class="ordinal">E7　/　결정 이력</span><h2>승인 당시의 전략 비중 찾기</h2><p>날짜, 전략명, 사유를 결합해 검색합니다. 제안 단계는 제외하고 저장 범위를 표시합니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen"><div class="panel">
+        <b>최근 의사결정</b><p>12/28 09:00　플랜 승인</p><p>12/24 09:00　다이얼 30 → 40</p><p class="warn">사유가 비어 있는 플랜은 상세 비중이 보이지 않습니다.</p>
+      </div></div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen"><div class="panel">
+        <small>플랜 · 선택 계좌　/　다이얼 · 증권사</small><div class="tags"><span class="tag chosen">승인</span><span class="tag">거부</span><span class="tag">만료</span></div><div class="action">2026-12　동파</div><strong>플랜 승인 · 동파</strong><small>2026-12-28 09:00 KST</small>
+        <details><summary>결정 상세</summary><p>동파 60.00% · 사유 기록 없음. 결정 시각이 없으면 계획 기준일이라고 따로 표시합니다.</p></details>
+      </div></div>
+    </figure>
+  </section>
+</main>
+<footer><span>동파 Open · 합성 시나리오</span><a href="#top">맨 위로 ↑</a></footer>
+</body>
+</html>
