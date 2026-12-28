@@ -106,6 +106,53 @@ Future<void> _pump(
 
 void main() {
   setUpAll(zones.initializeTimeZones);
+  testWidgets(
+    'small balances distinguish precision, totals and certified amount at 2x',
+    (t) async {
+      _size(t);
+      Position item(String symbol, double usd) => Position(
+        symbol: symbol,
+        exchange: 'AMEX',
+        qty: '1',
+        avgPrice: 1,
+        evalUsd: usd,
+        pnlUsd: 0,
+      );
+      Future<void> pair(double a, double b, String report) =>
+          _pump(t, balance: _list([item('A', a), item('B', b)], total: report));
+      await pair(0.0025, 0.0025, '0.004999');
+      expect(find.textContaining('0.005달러 미만'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      await pair(0.009, 0.009, '0.01');
+      expect(find.textContaining('0.05% 이상'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      await pair(50.003, 50.003, '100.004');
+      expect(find.textContaining('증권사 보고 USD \$100.00'), findsOneWidget);
+      expect(find.textContaining('반올림 전 종목별 평가액 합계'), findsOneWidget);
+      expect(find.textContaining('전체 주식 평가액'), findsNothing);
+      expect(find.text('50.0%'), findsNWidgets(2));
+      expect(t.takeException(), isNull);
+      await _pump(
+        t,
+        balance: _list([item('LARGE', 1e15)], total: '1000000000000000.009'),
+      );
+      expect(find.textContaining('반올림 전 종목별 평가액 합계'), findsOneWidget);
+      expect(find.textContaining('차이가 1센트 미만'), findsOneWidget);
+      expect(find.text('100.0%'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await pair(50.003, 50.003, '100.006');
+      expect(find.textContaining('전체 주식 평가액'), findsOneWidget);
+      expect(find.textContaining('차이가 1센트 미만'), findsNothing);
+      await pair(0.01, 99.99, '100');
+      for (final (symbol, label) in [('A', '0.1% 미만'), ('B', '99.9% 초과')]) {
+        expect(
+          t.widget<Text>(find.text(label)).semanticsLabel,
+          '$symbol AMEX 보유 비중 $label',
+        );
+      }
+      expect(t.takeException(), isNull);
+    },
+  );
   for (final same in [true, false]) {
     testWidgets(
       '320dp history at 2x keeps only this account, with no active rates or orderable amounts · same=$same',

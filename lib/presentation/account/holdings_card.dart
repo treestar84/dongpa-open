@@ -183,6 +183,9 @@ class _Allocation extends StatelessWidget {
         AllocationIssue.quantity => '보유 수량 또는 주문 가능 수량을 확인하세요.',
         AllocationIssue.amount => '금액을 확인할 수 없는 종목이 있습니다.',
         AllocationIssue.mismatch => '종목별 평가액과 증권사 주식 합계가 일치하지 않습니다.',
+        AllocationIssue.tooSmall => '보고 총액이나 종목 합계가 0.005달러 미만입니다.',
+        AllocationIssue.relativeMismatch =>
+          '종목 합계와 보고 총액의 차이가 보고 총액의 0.05% 이상입니다.',
       };
       return Padding(
         padding: const EdgeInsets.only(top: 8),
@@ -198,7 +201,7 @@ class _Allocation extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '보유 주식 ${money.currency.code} ${money.format(view.total!.toDouble())}',
+            '${view.differsFromReported ? "증권사 보고" : "보유 주식"} ${money.currency.code} ${money.format(view.total!.toDouble())}',
             style: _number,
           ),
           const SizedBox(height: 4),
@@ -207,7 +210,9 @@ class _Allocation extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            '전체 주식 평가액 ${formatUsd(view.total!.toDouble())} 기준 · 현금과 RP 제외 · 검색해도 기준은 같습니다.',
+            view.differsFromReported
+                ? '증권사 보고 금액과 차이가 1센트 미만입니다. 비중은 반올림 전 종목별 평가액 합계를 기준으로 계산합니다. 현금과 RP 제외 · 검색해도 기준은 같습니다.'
+                : '전체 주식 평가액 ${formatUsd(view.total!.toDouble())} 기준 · 현금과 RP 제외 · 검색해도 기준은 같습니다.',
             style: _secondary,
           ),
         ],
@@ -253,19 +258,27 @@ class _HoldingRow extends StatelessWidget {
               '${row.symbol ?? "종목 미확인"} · ${row.exchange ?? "거래소 미확인"}',
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             ),
-            if (ratio != null) Text(_percent(ratio), style: _number),
+            if (ratio != null)
+              Text(
+                _percent(ratio),
+                semanticsLabel:
+                    '${row.symbol} ${row.exchange} 보유 비중 ${_percent(ratio)}',
+                style: _number,
+              ),
           ],
         ),
         if (label != null && label.isNotEmpty) Text(label, style: _secondary),
         if (ratio != null)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
-            child: LinearProgressIndicator(
-              value: ratio,
-              color: AppColors.accent,
-              backgroundColor: AppColors.border,
-              semanticsLabel: '${row.symbol} ${row.exchange} 보유 비중',
-              semanticsValue: (ratio * 100).toStringAsFixed(1),
+            // The adjacent number already announces the holding and the
+            // amount. Avoid interpreting an allocation as task progress.
+            child: ExcludeSemantics(
+              child: LinearProgressIndicator(
+                value: ratio,
+                color: AppColors.accent,
+                backgroundColor: AppColors.border,
+              ),
             ),
           ),
         Text(

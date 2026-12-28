@@ -16,12 +16,17 @@ enum AllocationIssue {
   quantity,
   amount,
   mismatch,
+  tooSmall,
+  relativeMismatch,
 }
 
 final _amount = RegExp(
   r'^[+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?$',
 );
 final _cent = Decimal.parse('0.01');
+final _halfCent = Decimal.parse('0.005');
+// Half of the displayed 0.1 percentage point, expressed without division.
+final _relativeLimitFactor = Decimal.fromInt(2000);
 
 /// Compare the decimal supplied by the broker, not rounded sums of doubles.
 /// Cross-check with the typed balance so that the displayed and summed amounts
@@ -141,6 +146,9 @@ class Holdings {
   final List<Holding> rows;
   late final AllocationIssue? issue;
   late final Holding? largest;
+  late final Decimal _verifiedSum;
+
+  bool get differsFromReported => issue == null && _verifiedSum != total;
 
   AllocationIssue? _check(bool current) {
     if (!current) return AllocationIssue.stale;
@@ -164,9 +172,19 @@ class Holdings {
       if (row.valuation! > denominator) return AllocationIssue.mismatch;
       sum += row.valuation!;
     }
-    if (sum <= Decimal.zero || (sum - denominator).abs() >= _cent) {
+    final gap = (sum - denominator).abs();
+    if (sum <= Decimal.zero || gap >= _cent) {
       return AllocationIssue.mismatch;
     }
+    if (sum < _halfCent || denominator < _halfCent) {
+      return AllocationIssue.tooSmall;
+    }
+    if (gap * _relativeLimitFactor >= denominator) {
+      return AllocationIssue.relativeMismatch;
+    }
+    // The supplied total is independent evidence. Only the full, reconciled
+    // sum is a denominator that makes all unrounded fractions add up to one.
+    _verifiedSum = sum;
     return null;
   }
 
@@ -176,7 +194,7 @@ class Holdings {
         !identical(rows[row.index], row)) {
       return null;
     }
-    return (row.valuation! / total!).toDouble();
+    return (row.valuation! / _verifiedSum).toDouble();
   }
 
   List<Holding> select(String query, HoldingSort sort) {

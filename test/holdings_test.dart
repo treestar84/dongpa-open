@@ -175,7 +175,10 @@ void main() {
         holdings(pieces(0.19), total: '0.3').issue,
         AllocationIssue.mismatch,
       );
-      expect(holdings(pieces(0.2099), total: '0.3').issue, isNull);
+      expect(
+        holdings(pieces(0.2099), total: '0.3').issue,
+        AllocationIssue.relativeMismatch,
+      );
       expect(holdings([stock(value: 100.001)]).issue, AllocationIssue.mismatch);
       final position = stock(value: 1e15, report: raw('1000000000000000.00'));
       expect(
@@ -187,6 +190,112 @@ void main() {
         holdings([position], total: '999999999999999.999').issue,
         AllocationIssue.mismatch,
       );
+    },
+  );
+  test('tiny balances use both exact amounts and the display precision', () {
+    Holdings book(double first, double second, String total) => holdings([
+      stock(value: first),
+      stock(ticker: 'B', value: second),
+    ], total: total);
+    for (final view in [
+      book(0.002, 0.002, '0.004'),
+      book(0.0025, 0.0025, '0.004999'),
+      book(0.002499, 0.0025, '0.005'),
+    ]) {
+      expect(view.issue, AllocationIssue.tooSmall);
+      expect(view.share(view.rows.first), isNull);
+    }
+    final floor = book(0.0025, 0.0025, '0.005');
+    expect(floor.issue, isNull);
+    expect(floor.share(floor.rows.first), 0.5);
+    for (final view in [
+      book(0.009, 0.009, '0.01'),
+      book(0.01, 0.001, '0.02'),
+      book(5, 5.005, '10'),
+      book(5, 4.995, '10'),
+    ]) {
+      expect(view.issue, AllocationIssue.relativeMismatch);
+      expect(view.largest, isNull);
+      expect(view.share(view.rows.first), isNull);
+    }
+    for (final b in [4.995001, 5.004999]) {
+      final view = book(5, b, '10');
+      expect(view.issue, isNull);
+      expect(view.differsFromReported, isTrue);
+      final filtered = view.select('SOXL', HoldingSort.valuation);
+      expect(view.share(filtered.single), closeTo(5 / (5 + b), 1e-12));
+    }
+  });
+  test(
+    'decimal weights match an independent integer grid before display rounding',
+    () {
+      var observations = 0;
+      var certified = 0;
+      var withinCent = 0;
+      var pastThreshold = 0;
+      var atThreshold = 0;
+      for (final cents in [
+        1,
+        2,
+        3,
+        10,
+        20,
+        50,
+        100,
+        200,
+        500,
+        1000,
+        1500,
+        1999,
+        2000,
+        2001,
+        10000,
+        100000,
+        1000000,
+      ]) {
+        final reported = cents * 100;
+        for (var delta = -109; delta <= 109; delta++) {
+          final amount = reported + delta;
+          if (amount <= 0) continue;
+          observations++;
+          final a = amount ~/ 2;
+          final b = amount - a;
+          final view = holdings([
+            stock(value: a / 10000),
+            stock(ticker: 'B', value: b / 10000),
+          ], total: (cents / 100).toString());
+          final original = b <= reported && delta.abs() < 100;
+          // Use integer ten-thousandths of a dollar throughout. Even one
+          // binary rounding error can move a boundary case to the wrong side.
+          if (original) {
+            withinCent++;
+            if (delta.abs() * 2000 > reported) pastThreshold++;
+            if (delta.abs() * 2000 == reported) atThreshold++;
+          }
+          final eligible =
+              original && amount >= 50 && delta.abs() * 2000 < reported;
+          expect(
+            view.issue == null,
+            eligible,
+            reason: 'reported=$reported, delta=$delta',
+          );
+          if (!eligible) {
+            expect(view.share(view.rows.first), isNull);
+            continue;
+          }
+          certified++;
+          final weights = view.rows.map((row) => view.share(row)!).toList();
+          expect(weights.first, closeTo(a / amount, 1e-12));
+          expect(weights.last, closeTo(b / amount, 1e-12));
+          expect(weights.first + weights.last, closeTo(1, 1e-12));
+          expect(view.differsFromReported, delta != 0);
+        }
+      }
+      expect(observations, 3713);
+      expect(withinCent, 3383);
+      expect(pastThreshold, 1842);
+      expect(atThreshold, 12);
+      expect(certified, 1529);
     },
   );
   test('zero, missing and malformed quantities or currency are distinct', () {
