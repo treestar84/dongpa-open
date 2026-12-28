@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>백테스트 수익과 손실 살펴보기 · 동파 Open 03</title>
+  <link rel="stylesheet" href="drafts.css">
+</head>
+<body>
+<a class="skip" href="#content">내용으로 바로 가기</a>
+<header id="top"><span class="brand">동파 Open</span><span>03 / 04　전략 검증 · 14시</span></header>
+<main id="content">
+  <div class="hero">
+    <div class="kicker">2026. 12. 28　/　운용 화면 설계</div>
+    <h1>백테스트 수익과 손실 살펴보기</h1>
+    <p>입금으로 늘어난 잔액과 전략의 수익을 구분합니다. 월별 성과에서 거래일과 개별 거래까지 확인하고, 조건을 맞춰 여러 실행을 비교합니다.</p>
+    <p class="note">모든 수치는 합성 예시입니다. 세부 설명만 펼쳐 볼 수 있으며 시안에서 주문이나 저장은 실행되지 않습니다.</p>
+  </div>
+  <nav aria-label="비교할 항목">
+    <a href="#c1">01 성과와 잔액</a>
+    <a href="#c2">02 기간과 낙폭</a>
+    <a href="#c3">03 거래 목록</a>
+    <a href="#c4">04 비용 비교</a>
+    <a href="#c5">05 실행 기록</a>
+  </nav>
+  <section class="pair" id="c1">
+    <div><span class="ordinal">C1　/　성과와 잔액</span><h2>돈을 더 넣은 날의 수익률</h2><p>한 거래일에 2,000달러를 먼저 넣고 거래가 끝난 뒤 500달러를 꺼낸 경우입니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen">
+        <div class="panel"><small>동파 V2 · 기간 수익률</small><h3 class="gain">+5.00%</h3>
+        <p>시간가중수익률로 수익과 낙폭을 계산했습니다.</p>
+        <div class="rule"></div><p>추가 입금 USD 2,000.00<br>출금 USD 500.00</p></div>
+      </div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen">
+        <div class="panel"><small>입출금과 성과 · 거래일 1일</small>
+        <div class="line"><span>시간가중 수익률</span><strong class="gain">+5.00%</strong></div>
+        <div class="line"><span>시작 자본</span><span class="num">$10,000.00</span></div>
+        <div class="line"><span>거래 전 입금</span><span class="num">+$2,000.00</span></div>
+        <div class="line"><span>거래 후 출금</span><span class="num">−$500.00</span></div>
+        <div class="rule"></div>
+        <div class="line"><strong>마지막 잔액</strong><strong class="num">$12,100.00</strong></div>
+        <div class="line"><span>입출금 제외 손익</span><strong class="gain">+$600.00</strong></div>
+        <details><summary>두 숫자를 대조하는 방법</summary><p>잔액은 $2,100 증가했습니다. 순입금 $1,500을 빼면 손익은 $600입니다. 이 하루의 성과는 $600을 거래 직전 자본 $12,000으로 나눈 5%입니다.</p></details></div>
+        <div class="panel"><strong class="warn">비교를 보류한 다른 사례</strong><p>단순 보유 경로에 같은 거래일이 두 번 있습니다. 전략 성과만 표시합니다.</p></div>
+      </div>
+    </figure>
+  </section>
+  <section class="pair" id="c2">
+    <div><span class="ordinal">C2　/　기간과 낙폭</span><h2>손실이 시작된 시점</h2><p>2월 말에는 5% 손실이지만 월중 고점에서 저점까지는 10% 하락했습니다. 두 수치의 기준은 다릅니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen">
+        <div class="panel"><small>고점 대비 낙폭</small>
+        <h3 class="loss">−10.00%</h3><div class="track"><span class="negative-bar" style="width:100%"></span></div>
+        <p>2월 2일 고점 · 2월 6일 저점 · 미회복</p></div>
+      </div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen">
+        <div class="panel"><div class="tags"><span class="tag chosen">월별</span><span class="tag">연도별</span><span class="tag">낙폭 구간</span></div>
+        <h3>2026년 2월</h3><small>2월 2일 – 2월 27일 · 직전 거래일 기준</small>
+        <div class="line"><span>전략</span><strong class="loss">−5.00%</strong></div>
+        <div class="line"><span>단순 보유</span><span class="benchmark">−2.00%</span></div>
+        <div class="line"><span>격차</span><strong class="loss">−3.00%p</strong></div>
+        <svg viewBox="0 0 300 112" role="img" aria-label="네 관측점 요약. 직전 종가 100에서 105로 오른 뒤 94.5로 내려가 95로 월말을 마감했습니다."><path d="M12 54H288" stroke="#9a9a9a" stroke-dasharray="3 5"/><path d="M12 54L73 14L142 98L288 94" fill="none" stroke="#69e0ce" stroke-width="3"/><circle cx="73" cy="14" r="5" fill="#69e0ce"/><circle cx="142" cy="98" r="6" fill="#ffc477"/></svg>
+        <small>주요 4개 지점 · 점선은 직전 월말</small>
+        <div class="line"><span>구간 최대 낙폭</span><strong class="warn">−10.00%</strong></div>
+        <details><summary>2월 6일 저점에서 보기</summary><p>2월 2일 고점 105.00 → 2월 6일 저점 94.50 → 월말 95.00</p><p>이전 고점은 아직 회복하지 못했습니다.</p><div class="line"><span class="action">이전 거래일</span><span class="action">다음 거래일</span></div></details></div>
+      </div>
+    </figure>
+  </section>
+  <section class="pair" id="c3">
+    <div><span class="ordinal">C3　/　거래 목록</span><h2>첫 거래까지 찾기</h2><p>최근 50건 밖의 거래까지 검색하고 청산된 손익과 미청산 기록을 구분합니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen">
+        <div class="panel"><h3>트레이드 목록</h3><small>최근 50건</small>
+        <div class="step">AG · 11월 20일 진입</div><div class="step">SF · 11월 17일 진입</div><div class="step">AG · 11월 12일 진입</div></div>
+      </div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen">
+        <div class="panel"><h3>트레이드 목록 · 73건</h3>
+        <p>진입일 · 청산일 · 예정일 · 태그</p>
+        <div class="tags"><span class="tag chosen">전체</span><span class="tag">청산</span><span class="tag">보유중</span><span class="tag">예정일 경과</span></div>
+        <div class="line"><span>오래된 순</span><span>1–20 / 73</span></div>
+        <div class="line"><span>청산 69건 손익</span><strong class="gain">+$220.12</strong></div>
+        <small>미청산 4건은 합계에서 제외</small>
+        <div class="rule"></div>
+        <div class="line"><strong>SF · 1월 8일 진입</strong><strong class="gain">+$3.98</strong></div>
+        <details><summary>첫 거래의 체결 근거</summary><p>2주 · 진입 단가 $40.00<br>1월 12일 청산 · 단가 $42.00<br>보유 4일 · 비용 차감 후 실현손익</p></details>
+        <span class="action">다음 20건</span></div>
+        <div class="panel"><small>미청산 조건을 고른 경우</small><strong class="warn">AG · 예정일 경과</strong><p>예정일 11월 20일 · 실제 청산 기록 없음</p></div>
+      </div>
+    </figure>
+  </section>
+  <section class="pair" id="c4">
+    <div><span class="ordinal">C4　/　비용 비교</span><h2>비용이 늘면 거래도 달라지는가</h2><p>추가한 비용을 매수와 매도에 각각 반영해 같은 시세에서 전략을 다시 계산합니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen">
+        <div class="panel"><small>기본 설정 외 편도 추가 비용 2bp</small><span class="action primary">편도 +10bp 비교</span>
+        <p>수익률 +3.60% · 최대 낙폭 −7.30% · 청산 17건</p></div>
+      </div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen">
+        <div class="panel"><h3>편도 추가 비용 비교</h3>
+        <p>설정에 반영한 2bp부터 시작합니다.</p><small>왼쪽은 추가 비용 합계 · 오른쪽은 시간가중 수익률</small>
+        <div class="line"><strong>기준 2bp</strong><strong class="gain">+4.00%</strong></div><div class="track"><span style="width:100%"></span></div>
+        <div class="line"><span>+5 → 7bp</span><span>+3.80%</span></div><div class="track"><span style="width:95%"></span></div>
+        <div class="line"><span>+10 → 12bp</span><span>+3.60%</span></div><div class="track"><span style="width:90%"></span></div>
+        <div class="line"><span>+25 → 27bp</span><span>+3.30%</span></div><div class="track"><span style="width:82.5%"></span></div>
+        <div class="line"><span>+50 → 52bp</span><span>+2.40%</span></div><div class="track"><span style="width:60%"></span></div>
+        <details><summary>+25bp 조건에서 바뀐 점</summary><p>기준 대비 −0.70%p · 최대 낙폭 −7.80%</p><p>청산 17건 → 16건 · 자금 부족으로 매수 1건 건너뜀</p></details>
+        <small>시세와 설정은 동일합니다. 이 결과는 실행 기록이나 운용 설정에 저장하지 않습니다.</small></div>
+      </div>
+    </figure>
+  </section>
+  <section class="pair" id="c5">
+    <div><span class="ordinal">C5　/　실행 기록</span><h2>비교할 수 있는 조건 설명</h2><p>세 기록 중 비교가 어려운 항목을 찾아 선택을 바꾸고, 확인할 수 없는 기록은 구분해 둡니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen">
+        <div class="panel"><h3>실행 기록</h3><p>SOXL · 동파 V1<br>SOXL · 동파 V1<br>SOXL · 동파 V1</p>
+        <p class="warn">전략·종목·실제 기간·시세·엔진이 다르거나 확인되지 않아 우열을 표시하지 않습니다.</p></div>
+      </div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen">
+        <div class="panel"><h3>실행 기록 · 3건 선택</h3>
+        <div class="tags"><span class="tag chosen">SOXL</span><span class="tag">동파 V1</span></div>
+        <div class="step good">기록 1 · 10월 2일 – 12월 24일</div>
+        <div class="step good">기록 2 · 기간과 시세 일치</div>
+        <div class="step warn">기록 3 · 실제 종료일과 시세 다름</div>
+        <details><summary>비교를 보류한 이유</summary><p>기록 3은 12월 18일까지 계산했습니다. 다른 두 기록의 마지막 거래일은 12월 24일입니다. 사용한 시세 자료도 다릅니다.</p></details>
+        <span class="action">기록 3 선택 해제</span>
+        <small>기록 1과 2는 비용 설정 차이를 비교할 수 있습니다.</small></div>
+        <div class="panel"><strong class="warn">읽지 못한 기록이 있는 경우</strong><p>확인 가능한 기록만 보여 줍니다. 원본 보호를 위해 이력을 덮어쓰거나 삭제하지 않습니다.</p></div>
+      </div>
+    </figure>
+  </section>
+</main>
+<footer><span>동파 Open · 합성 시나리오</span><a href="#top">맨 위로 ↑</a></footer>
+</body>
+</html>
