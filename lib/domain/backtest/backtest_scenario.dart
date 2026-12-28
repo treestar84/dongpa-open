@@ -9,6 +9,7 @@ import '../dongpa/dongpa_types.dart' show WeekMode;
 import '../dongpa_v2/dongpa_v2_config.dart';
 import 'backtest_result_review.dart';
 import 'backtest_series.dart';
+import 'backtest_trade_book.dart';
 import 'backtest_stats.dart';
 import 'benchmark.dart';
 import 'backtest_data_contract.dart';
@@ -130,7 +131,7 @@ class BacktestRunResult {
     this.totalWealthStats,
     this.cumulativeContributions = 0,
     this.cumulativeWithdrawals = 0,
-    this.pendingForcedExitCount = 0,
+    this.simulationEnd,
     this.permutation,
     this.bootstrapSharpe,
     this.walkForward,
@@ -170,6 +171,7 @@ class BacktestRunResult {
     benchmark: benchmark,
     hold: benchmarkEquity,
     coverage: coverage,
+    simulationEnd: simulationEnd,
     deposits: cumulativeContributions,
     withdrawals: cumulativeWithdrawals,
   );
@@ -190,6 +192,28 @@ class BacktestRunResult {
   final double cumulativeContributions;
   final double cumulativeWithdrawals;
 
-  /// 종료일 현재 강제청산 예정일이 도래했지만 엔진상 미청산인 포지션 수.
-  final int pendingForcedExitCount;
+  /// The end actually passed to the simulation, not the requested date or
+  /// device clock. Legacy in-memory results may only have the coverage or path.
+  final DateTime? simulationEnd;
+
+  BacktestTradeBook get tradeBook {
+    final observed = series.equity.lastOrNull?.date;
+    final actual = coverage?.effectiveEnd;
+    final end = simulationEnd ?? actual ?? observed;
+    final agrees =
+        end != null &&
+        (coverage?.canExecute ?? true) &&
+        [actual, observed].whereType<DateTime>().every(
+          (date) => tradingDayKey(date) == tradingDayKey(end),
+        );
+    return BacktestTradeBook(
+      series.trades,
+      start:
+          coverage?.effectiveStart ??
+          (series.equity.length > 1 ? series.equity[1].date : null),
+      end: agrees ? end : null,
+    );
+  }
+
+  int get pendingForcedExitCount => tradeBook.dueCount;
 }

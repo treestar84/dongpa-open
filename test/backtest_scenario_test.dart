@@ -259,6 +259,10 @@ void main() {
       final stressed = await runner.stressCosts(input);
       final rerun = await runner.execute(await at(17));
       expect(rerun.hasAlignedBenchmark, isTrue);
+      expect(rerun.simulationEnd, rerun.coverage!.effectiveEnd);
+      expect(rerun.tradeBook.unverifiedCount, 0);
+      expect(rerun.tradeBook.matchesSummary(rerun.stats.tradeCount), isTrue);
+      expect(rerun.tradeBook.dueCount, rerun.pendingForcedExitCount);
       expect(
         stressed.totalReturnRate,
         closeTo(rerun.stats.totalReturnRate, 1e-10),
@@ -487,6 +491,9 @@ void main() {
       expect(pending.series.trades.single.scheduledExitDate, dates[3]);
       expect(pending.series.trades.single.exitDate, isNull);
       expect(pending.stats.tradeCount, 0);
+      expect(pending.simulationEnd, dates[2]);
+      expect(pending.tradeBook.openCount, 1);
+      expect(pending.pendingForcedExitCount, 0);
       final closed = await at(16);
       expect(closed.series.trades.single.exitDate, dates[3]);
       expect(closed.stats.tradeCount, 1);

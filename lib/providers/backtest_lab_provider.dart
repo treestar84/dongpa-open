@@ -748,11 +748,6 @@ class BacktestLabRunner {
       0,
       (sum, flow) => sum + flow.withdrawal,
     );
-    final pendingForcedExitCount = series.trades.where((trade) {
-      return trade.exitDate == null &&
-          trade.scheduledExitDate != null &&
-          !trade.scheduledExitDate!.isAfter(prepared.simulationEnd);
-    }).length;
     final benchmarkPrices = prepared.prices
         .where(
           (p) =>
@@ -810,7 +805,7 @@ class BacktestLabRunner {
       totalWealthStats: totalWealthStats,
       cumulativeContributions: cumulativeContributions,
       cumulativeWithdrawals: cumulativeWithdrawals,
-      pendingForcedExitCount: pendingForcedExitCount,
+      simulationEnd: prepared.simulationEnd,
       permutation: permutation,
       bootstrapSharpe: bootstrapSharpe,
       walkForward: walkForward,

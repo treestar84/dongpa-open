@@ -72,28 +72,28 @@ BacktestSeries _fakeSeries() {
   ];
   final trades = [
     TradeRecord(
-      entryDate: DateTime(2022, 1, 3),
+      entryDate: DateTime(2022, 1, 10),
       entryPrice: 100,
       qty: 10,
       exitDate: DateTime(2022, 1, 20),
       exitPrice: 95,
       pnl: -50,
-      holdingDays: 17,
+      holdingDays: 10,
       tag: 'SF',
     ),
     TradeRecord(
-      entryDate: DateTime(2022, 1, 21),
+      entryDate: DateTime(2022, 1, 20),
       entryPrice: 96,
       qty: 12,
       exitDate: DateTime(2022, 2, 1),
       exitPrice: 112,
       pnl: 192,
-      holdingDays: 11,
+      holdingDays: 12,
       tag: 'AG',
     ),
     // 미청산 트레이드 — pnl null.
     TradeRecord(
-      entryDate: DateTime(2022, 2, 2),
+      entryDate: DateTime(2022, 2, 1),
       entryPrice: 105,
       qty: 8,
       tag: 'SF',
@@ -952,6 +952,100 @@ void main() {
       findsOneWidget,
     );
   });
+
+  for (final invalid in [false, true]) {
+    testWidgets('예정일 당일의 경고·거래 필터·저장 요약은 같은 거래만 집계한다. 손상 여부 $invalid', (
+      t,
+    ) async {
+      final series = _fakeSeries();
+      series.trades.addAll([
+        TradeRecord(
+          entryDate: DateTime(2022, 1, 20),
+          entryPrice: 96,
+          qty: 2,
+          scheduledExitDate: DateTime(2022, 2, 1, 22),
+          tag: 'AG',
+        ),
+        TradeRecord(
+          entryDate: DateTime(2022, 1, 20),
+          entryPrice: 96,
+          qty: 2,
+          scheduledExitDate: DateTime(2022, 2, 2),
+          tag: 'AG',
+        ),
+        if (invalid)
+          TradeRecord(
+            entryDate: DateTime(2022, 1, 20),
+            entryPrice: 96,
+            qty: 0,
+            scheduledExitDate: DateTime(2022, 1, 31),
+            tag: 'SF',
+          ),
+      ]);
+      final result = BacktestRunResult(
+        scenario: _fakeResult().scenario,
+        series: series,
+        stats: _fakeStats(),
+        benchmark: _benchmark,
+        benchmarkEquity: _fakeBenchmarkEquity(),
+        monteCarlo: _monteCarlo,
+        elapsed: Duration.zero,
+        simulationEnd: DateTime(2022, 2, 1),
+      );
+      final store = _InMemoryHistoryStore();
+      await _pumpCard(
+        t,
+        overrides: _providerOverrides(
+          runner: _FakeBacktestLabRunner(result),
+          historyStore: store,
+        ),
+      );
+      Future<void> tap(Finder target) async {
+        await t.ensureVisible(target);
+        await t.pumpAndSettle();
+        await t.tap(target);
+        await t.pumpAndSettle();
+      }
+
+      final button = find.byKey(const ValueKey('backtest-lab-run-button'));
+      await tap(button);
+      await tap(button);
+      expect(find.textContaining('미청산인 포지션 1건'), findsOneWidget);
+      if (invalid) {
+        expect(store.entries, isEmpty);
+        expect(
+          find.byKey(const ValueKey('lab-trades-unverified')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('backtest-lab-monte-carlo-section')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('backtest-lab-stats-grid')),
+          findsNothing,
+        );
+      } else {
+        expect(store.entries.single.pendingForcedExitCount, 1);
+        expect(
+          find.byKey(const ValueKey('backtest-lab-stats-grid')),
+          findsOneWidget,
+        );
+      }
+      await tap(find.text('트레이드 목록'));
+      await tap(find.byKey(const ValueKey('lab-trade-filter-due')));
+      expect(find.textContaining('검색 결과 1건'), findsOneWidget);
+      expect(find.text('예정일 도래 · 미청산'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('backtest-lab-trade-row-3')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('backtest-lab-trade-row-4')),
+        findsNothing,
+      );
+    });
+  }
 
   testWidgets('트레이드 표: 미청산 트레이드는 보유중으로 표시', (tester) async {
     final runner = _FakeBacktestLabRunner(_fakeResult());

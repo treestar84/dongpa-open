@@ -67,6 +67,7 @@ class BacktestReview {
     required BenchmarkStats benchmark,
     required List<EquityPoint> hold,
     required BacktestDataCoverage? coverage,
+    DateTime? simulationEnd,
     required double deposits,
     required double withdrawals,
   }) {
@@ -75,6 +76,10 @@ class BacktestReview {
     final points = performance.equity;
     final issue = _checkPath(points, points) ?? _checkPath(raw, points);
     if (issue != null) return BacktestReview._(issue);
+    if (simulationEnd != null &&
+        tradingDayKey(simulationEnd) != tradingDayKey(points.last.date)) {
+      return const BacktestReview._(BacktestPathIssue.range);
+    }
     if (coverage != null &&
         (!coverage.canExecute ||
             coverage.resultBarCount != points.length - 1 ||

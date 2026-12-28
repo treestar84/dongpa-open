@@ -16,6 +16,7 @@ import '../../domain/backtest/backtest_result_review.dart';
 import '../../domain/backtest/backtest_scenario.dart';
 import '../../domain/backtest/backtest_data_contract.dart';
 import '../../domain/backtest/backtest_series.dart';
+import '../../domain/backtest/backtest_trade_book.dart';
 import '../../domain/backtest/backtest_stat_reliability.dart';
 import '../../domain/backtest/backtest_stats.dart';
 import '../../domain/backtest/monte_carlo.dart';
@@ -37,6 +38,7 @@ import '../widgets/metric_sentiment.dart';
 import '../widgets/money_text.dart' show formatUsd;
 import 'backtest_cash_review.dart';
 import 'backtest_timeline_card.dart';
+import 'backtest_trades_card.dart';
 import 'lab_metrics.dart';
 import 'validation_panel.dart';
 
@@ -442,7 +444,10 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
       _executedResult = result;
       resultNotifier.state = result;
       if (!mounted) return;
-      if (!result.review.comparable) return;
+      if (!result.review.comparable ||
+          !result.tradeBook.matchesSummary(result.stats.tradeCount)) {
+        return;
+      }
       await _recordPreparedHistory(prepared, result);
       if (mounted) HapticFeedback.mediumImpact();
     } on FormatException catch (e) {
@@ -464,10 +469,17 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
   Widget build(BuildContext context) {
     final result = ref.watch(backtestLabResultProvider);
     final review = result?.review;
+    final trades = result?.tradeBook;
+    final tradesVerified =
+        result != null &&
+        trades != null &&
+        trades.matchesSummary(result.stats.tradeCount);
     final saveNotice = result == null || !identical(result, _executedResult)
         ? null
         : !review!.comparable
         ? '대조에 필요한 자료가 부족해 이번 결과는 실행 기록에 저장하지 않았습니다.'
+        : !tradesVerified
+        ? '거래 기록과 요약을 대조할 수 없어 이번 결과를 저장하지 않았습니다.'
         : identical(result, _saveFailedFor)
         ? '계산은 끝났지만 이 기기에 실행 기록을 저장하지 못했습니다.'
         : null;
@@ -651,12 +663,13 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
             key: const ValueKey('backtest-lab-invalid-path'),
             style: _note.copyWith(color: AppColors.focusAmber),
           ),
-        ] else if (result != null && review != null) ...[
+        ] else if (result != null && review != null && trades != null) ...[
           const SizedBox(height: 16),
           if (!identical(result, _executedResult) || prepared == null)
             const Text('이전 실행 결과 · 현재 입력과 다를 수 있습니다.', style: _note),
-          _ResultBasisBanner(result: result, review: review),
-          if (prepared != null &&
+          _ResultBasisBanner(result: result, review: review, trades: trades),
+          if (tradesVerified &&
+              prepared != null &&
               identical(result, _executedResult) &&
               identical(result.scenario, prepared.scenario))
             _CostCheck(
@@ -682,12 +695,19 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
           const SizedBox(height: 16),
           BacktestTimelineCard(result: result),
           const SizedBox(height: 16),
-          _StatsGrid(result: result),
-          if (result.pendingForcedExitCount > 0) ...[
+          if (tradesVerified)
+            _StatsGrid(result: result)
+          else
+            const Text(
+              '거래 원본과 요약을 확인해야 합니다. 아래 목록에서 거래를 확인하세요. 거래 통계와 추가 분석은 보류했습니다.',
+              key: ValueKey('lab-trades-unverified'),
+              style: labNote,
+            ),
+          if (trades.dueCount > 0) ...[
             const SizedBox(height: 8),
             Text(
               '종료일 현재 강제청산 예정일이 도래했지만 미청산인 포지션 '
-              '${result.pendingForcedExitCount}건이 있습니다.',
+              '${trades.dueCount}건이 있습니다.',
               key: const ValueKey('backtest-lab-pending-forced-exit-warning'),
               style: const TextStyle(
                 color: AppColors.statusError,
@@ -695,18 +715,13 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
               ),
             ),
           ],
+          if (tradesVerified) ...[
+            const SizedBox(height: 16),
+            ValidationPanel(result: result),
+          ],
           const SizedBox(height: 16),
-          ValidationPanel(result: result),
-          const SizedBox(height: 16),
-          PageStorage(
-            bucket: PageStorageBucket(),
-            child: DsExpandable(
-              title: '트레이드 목록',
-              subtitle: '최근 ${math.min(result.series.trades.length, 50)}건',
-              children: [_TradesTable(trades: result.series.trades)],
-            ),
-          ),
-          if (result.monteCarlo != null) ...[
+          BacktestTradesCard(key: ValueKey(('trades', result)), book: trades),
+          if (tradesVerified && result.monteCarlo != null) ...[
             const SizedBox(height: 16),
             _MonteCarloSection(result: result.monteCarlo!),
           ],
@@ -911,7 +926,12 @@ class _PreflightPanel extends StatelessWidget {
 }
 
 class _ResultBasisBanner extends StatelessWidget {
-  const _ResultBasisBanner({required this.result, required this.review});
+  const _ResultBasisBanner({
+    required this.result,
+    required this.review,
+    required this.trades,
+  });
+  final BacktestTradeBook trades;
   final BacktestReview review;
 
   final BacktestRunResult result;
@@ -928,7 +948,6 @@ class _ResultBasisBanner extends StatelessWidget {
         coverage?.effectiveEnd ??
         result.performanceSeries.equity.lastOrNull?.date;
     final cost = result.costModel;
-    final open = result.series.trades.where((t) => t.exitDate == null).length;
     final limits = switch (backtestStatReliability(stats).overall) {
       SampleStatus.insufficient => '청산 10건 미만 · 승률과 평균손익을 일반화하기 어렵습니다.',
       SampleStatus.preliminary => '청산 30건 미만 · 거래 통계는 예비 결과입니다.',
@@ -984,8 +1003,9 @@ class _ResultBasisBanner extends StatelessWidget {
             ),
           const Divider(height: 22, color: AppColors.border),
           _FactLine([
-            '청산 ${stats.tradeCount}건',
-            '미청산 $open건',
+            '청산 ${trades.closedCount}건',
+            '미청산 ${trades.openCount}건',
+            if (trades.unverifiedCount > 0) '확인 필요 ${trades.unverifiedCount}건',
             '보유일 비중 ${_pct(stats.exposureTimeRate)}',
           ]),
           if (stats.cashBlockedBuys > 0)
@@ -994,7 +1014,7 @@ class _ResultBasisBanner extends StatelessWidget {
               key: const ValueKey('backtest-lab-cash-blocked'),
               style: _note.copyWith(color: AppColors.focusAmber),
             ),
-          if (limits != null)
+          if (limits != null && trades.matchesSummary(stats.tradeCount))
             KoreanText(
               limits,
               style: _note.copyWith(color: AppColors.focusAmber),
@@ -1425,100 +1445,6 @@ class _StatsGrid extends StatelessWidget {
           style: _note,
         ),
       ],
-    );
-  }
-}
-
-class _TradesTable extends StatelessWidget {
-  const _TradesTable({required this.trades});
-
-  final List<TradeRecord> trades;
-
-  @override
-  Widget build(BuildContext context) {
-    final rows = trades.reversed.take(50).toList(growable: false);
-    if (rows.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 8),
-        child: Text(
-          '트레이드 없음',
-          style: TextStyle(color: AppColors.textMuted, fontSize: 12),
-        ),
-      );
-    }
-    return Container(
-      key: const ValueKey('backtest-lab-trades-table'),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceVariant,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < rows.length; i++) ...[
-            if (i > 0) Divider(height: 1, color: AppColors.border),
-            _TradeRow(
-              key: ValueKey('backtest-lab-trade-row-$i'),
-              trade: rows[i],
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _TradeRow extends StatelessWidget {
-  const _TradeRow({super.key, required this.trade});
-
-  final TradeRecord trade;
-
-  @override
-  Widget build(BuildContext context) {
-    final pnl = trade.pnl;
-    final exit = trade.exitDate != null
-        ? '청산 ${dateDash(trade.exitDate!)}'
-        : trade.scheduledExitDate != null
-        ? '청산 예정 ${dateDash(trade.scheduledExitDate!)}'
-        : '미청산';
-    final tag = switch (trade.tag) {
-      'SF' => '안전',
-      'AG' => '공격',
-      'breakout' => '돌파',
-      _ => trade.tag,
-    };
-    return Padding(
-      padding: const EdgeInsets.all(10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            spacing: 8,
-            children: [
-              Text('$tag · ${trade.qty}주', style: _sectionHeading),
-              Text(
-                pnl == null ? '보유중' : formatUsd(pnl),
-                style: _sectionHeading.copyWith(
-                  color: pnl == null || pnl == 0
-                      ? AppColors.textPrimary
-                      : (pnl > 0 ? AppColors.positive : AppColors.negative),
-                ),
-              ),
-            ],
-          ),
-          Text(
-            '진입 ${dateDash(trade.entryDate)} · ${formatUsd(trade.entryPrice)}',
-            style: _note,
-          ),
-          Text(
-            '$exit${trade.exitPrice == null ? '' : ' · ${formatUsd(trade.exitPrice!)}'}'
-            '${trade.holdingDays == null ? '' : ' · ${trade.holdingDays}일 보유'}',
-            style: _note,
-          ),
-        ],
-      ),
     );
   }
 }

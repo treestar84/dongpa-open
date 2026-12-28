@@ -24,6 +24,7 @@ BacktestRunResult resultOf(
   BacktestSeries raw, {
   BacktestSeries? performance,
   BacktestDataCoverage? coverage,
+  DateTime? simulationEnd,
   List<EquityPoint>? benchmark,
   BacktestStats? stats,
   BenchmarkStats? summary,
@@ -39,6 +40,7 @@ BacktestRunResult resultOf(
     ),
     series: raw,
     coverage: coverage,
+    simulationEnd: simulationEnd,
     performanceSeries: series,
     stats: stats ?? computeStatsFromSeries(series),
     benchmark:
