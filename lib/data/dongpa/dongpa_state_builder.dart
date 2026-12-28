@@ -252,6 +252,7 @@ List<DongpaBoardRow> _buildPendingRows({
       rows.add(
         DongpaBoardRow(
           date: dateDash(cursor),
+          isProjection: true,
           season: pendingSeason,
           week: investWeek,
           tradingDay: tradingDay,

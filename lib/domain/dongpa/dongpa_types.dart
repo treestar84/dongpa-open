@@ -96,6 +96,7 @@ class SimRow {
 class DongpaBoardRow {
   const DongpaBoardRow({
     required this.date,
+    this.isProjection = false,
     required this.season,
     required this.week,
     required this.tradingDay,
@@ -132,6 +133,10 @@ class DongpaBoardRow {
   });
 
   final String date;
+
+  /// Generated beyond the simulation cutoff, even if a price has arrived.
+  /// Projected balances are frozen and must never count as observations.
+  final bool isProjection;
   final int season;
   final int week;
   final int tradingDay;
@@ -176,6 +181,7 @@ class DongpaBoardRow {
     int? daysHeld,
   }) => DongpaBoardRow(
     date: date,
+    isProjection: isProjection,
     season: season,
     week: week,
     tradingDay: tradingDay,
