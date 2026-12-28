@@ -1,3 +1,4 @@
+import 'support/dated_mock_order.dart';
 import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:trade_bot/domain/broker/broker_types.dart';
 import 'package:timezone/data/latest.dart' as tz;
@@ -107,6 +108,7 @@ class _FakeKisRepository extends KisRepository
   final bool failFirstSubmit;
   int submitCount = 0;
   int cancelCount = 0;
+  String? pendingDay;
   String? lastSymbol;
   String? lastExchange;
   String? lastSide;
@@ -150,7 +152,8 @@ class _FakeKisRepository extends KisRepository
       qty: lastQty!,
       remainingQty: '4',
       price: double.parse(lastPrice!),
-      orderTime: '',
+      orderTime: '101501',
+      tradingDate: pendingDay,
     ),
   ];
 
@@ -347,6 +350,7 @@ class _Fixtures {
   final _FakeStrategySettingsStore strategySettingsStore;
 
   List<Override> overrides() => [
+    ...datedMockOrder(),
     confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
     dongpaConfigRepositoryProvider.overrideWithValue(repository),
     dongpaPriceStoreProvider.overrideWithValue(priceStore),
@@ -553,6 +557,16 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('live-order-cancel-confirm')));
     await tester.pumpAndSettle();
 
+    // A dated approval may not be downgraded to a date-less mock row.
+    expect(fixtures.kisRepository.cancelCount, 0);
+    fixtures.kisRepository.pendingDay = mockOrderDate;
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('live-order-cancel-ORD2')),
+    );
+    await tester.tap(find.byKey(const ValueKey('live-order-cancel-ORD2')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('live-order-cancel-confirm')));
+    await tester.pumpAndSettle();
     expect(fixtures.kisRepository.cancelCount, 1);
     expect(fixtures.kisRepository.lastCancelOrderNo, 'ORD2');
     expect(find.textContaining('주문 취소 접수'), findsWidgets);

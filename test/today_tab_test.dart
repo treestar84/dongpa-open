@@ -1,3 +1,4 @@
+import 'support/dated_mock_order.dart';
 import 'dart:async';
 import 'package:trade_bot/domain/broker/broker_types.dart';
 import '../integration_test/ticket_sample.dart';
@@ -215,7 +216,8 @@ class _FakeKisRepository extends KisRepository
       qty: lastQty!,
       remainingQty: '2',
       price: double.parse(lastPrice!),
-      orderTime: '',
+      orderTime: '083000',
+      tradingDate: mockOrderDate,
     ),
   ];
 
@@ -1052,6 +1054,7 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          ...datedMockOrder(),
           _testAccountScope,
           dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
           accountSnapshotProvider.overrideWith(
