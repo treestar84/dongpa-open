@@ -330,8 +330,13 @@ const _inventory = [
   ),
   _ExpectedSection(
     'Current Flutter `AccountTab` section `보유 종목`',
-    'lib/presentation/account/account_tab.dart',
+    'lib/presentation/account/holdings_card.dart',
     "title: '보유 종목 (",
+  ),
+  _ExpectedSection(
+    'Current Flutter AccountTab connects the holdings rows',
+    'lib/presentation/account/account_tab.dart',
+    'HoldingsCard(',
   ),
   _ExpectedSection(
     'Current Flutter `AccountTab` section `미체결 주문`',

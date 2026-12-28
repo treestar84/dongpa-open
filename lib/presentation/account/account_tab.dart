@@ -22,7 +22,8 @@ import '../shell/nav_state.dart';
 import '../widgets/performance_evidence.dart';
 import 'order_history_card.dart';
 import '../theme/colors.dart';
-import '../widgets/currency_toggle_button.dart';
+import 'account_money.dart';
+import 'holdings_card.dart';
 import '../../providers/account_read_provider.dart';
 import '../widgets/money_text.dart';
 import '../widgets/monthly_pnl_heatmap.dart';
@@ -253,6 +254,12 @@ class _AccountBodyState extends ConsumerState<_AccountBody> {
         ? null
         : config.asData?.value;
     final ordersSubsection = widget.orders;
+    final current = widget.status == AccountReadStatus.current;
+    final money = AccountMoney(
+      requested: ref.watch(displayCurrencyProvider),
+      broker: ref.watch(selectedBrokerProvider),
+      snapshotRate: current ? widget.snapshot.displayUsdKrwRate : null,
+    );
     return Column(
       children: [
         _AccountSectionTabs(selected: section, onChanged: widget.selectSection),
@@ -289,7 +296,10 @@ class _AccountBodyState extends ConsumerState<_AccountBody> {
                     if (widget.snapshot.errors.isNotEmpty)
                       _ErrorBannerList(errors: widget.snapshot.errors),
                     if (widget.snapshot.hasPart(AccountQueryPart.balance))
-                      _BalanceCard(balance: widget.snapshot.balance)
+                      _BalanceCard(
+                        balance: widget.snapshot.balance,
+                        money: money,
+                      )
                     else
                       _LastVerifiedPart(
                         title: '잔고 확인 필요',
@@ -325,20 +335,12 @@ class _AccountBodyState extends ConsumerState<_AccountBody> {
                         basis: widget.snapshot,
                         holdings: true,
                       )
-                    else if (widget.snapshot.balance.positions.isNotEmpty)
-                      _PositionsCard(
-                        positions: widget.snapshot.balance.positions,
-                      )
                     else
-                      const SectionCard(
-                        title: '보유 종목 (0)',
-                        child: Text(
-                          '보유 종목 없음',
-                          style: TextStyle(
-                            color: AppColors.textMuted,
-                            fontSize: 13,
-                          ),
-                        ),
+                      HoldingsCard(
+                        balance: widget.snapshot.balance,
+                        observedAt: widget.snapshot.fetchedAt,
+                        current: current,
+                        money: money,
                       ),
                   ],
                 ),
@@ -650,7 +652,15 @@ class _LastVerifiedPartState extends ConsumerState<_LastVerifiedPart> {
             ),
           if (part == AccountQueryPart.balance && balance != null)
             if (widget.holdings)
-              _PositionsCard(positions: balance.positions)
+              HoldingsCard(
+                balance: balance,
+                observedAt: stamp,
+                current: false,
+                money: AccountMoney(
+                  requested: ref.watch(displayCurrencyProvider),
+                  broker: ref.watch(selectedBrokerProvider),
+                ),
+              )
             else
               Text(
                 '평가액 USD ${balance.totalEvalUsd.toStringAsFixed(2)} · 보유 ${balance.positions.length}종목',
@@ -742,13 +752,14 @@ Widget _balanceLine(Widget label, Widget value) => Wrap(
 );
 
 class _BalanceCard extends ConsumerWidget {
-  const _BalanceCard({required this.balance});
+  const _BalanceCard({required this.balance, required this.money});
+  final AccountMoney money;
 
   final AccountBalance balance;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final currency = ref.watch(displayCurrencyProvider);
+    final currency = money.currency;
     final hasKisKrwTotals =
         balance.totalAssetsKrw != null ||
         balance.totalEvalKrw != null ||
@@ -807,20 +818,33 @@ class _BalanceCard extends ConsumerWidget {
             ),
             const SizedBox(height: 8),
             _KisAppMoneyRow(
+              money: money,
               label: '해외주식 조회 총자산',
               usdFallback: balance.totalAssets,
               prominent: true,
             ),
             const SizedBox(height: 10),
-            _KisAppMoneyRow(label: '평가금액', usdFallback: balance.totalEvalUsd),
+            _KisAppMoneyRow(
+              money: money,
+              label: '평가금액',
+              usdFallback: balance.totalEvalUsd,
+            ),
             const SizedBox(height: 6),
-            _KisAppMoneyRow(label: '매입금액', usdFallback: balance.totalPurchase),
+            _KisAppMoneyRow(
+              money: money,
+              label: '매입금액',
+              usdFallback: balance.totalPurchase,
+            ),
             const SizedBox(height: 6),
-            _KisAppMoneyRow(label: '총예수금', usdFallback: balance.totalDeposit),
+            _KisAppMoneyRow(
+              money: money,
+              label: '총예수금',
+              usdFallback: balance.totalDeposit,
+            ),
             const Divider(height: 20, color: AppColors.border),
-            _KisAppPnlRow(balance: balance),
+            _KisAppPnlRow(money: money, balance: balance),
             const SizedBox(height: 6),
-            const CurrencyRateCaption(),
+            money.caption,
           ] else ...[
             _balanceLine(
               Text(
@@ -828,6 +852,7 @@ class _BalanceCard extends ConsumerWidget {
                 style: TextStyle(color: AppColors.textMuted, fontSize: 13),
               ),
               _BrokerMoneyText(
+                money: money,
                 usd: balance.totalAssets,
                 style: const TextStyle(
                   fontSize: 22,
@@ -835,13 +860,18 @@ class _BalanceCard extends ConsumerWidget {
                 ),
               ),
             ),
-            _AccountCurrencyCaption(balance: balance),
+            money.caption,
             Divider(height: 20, color: AppColors.border),
-            _MoneyRow(label: '예수금', amount: balance.cashUsd),
-            const SizedBox(height: 6),
-            _MoneyRow(label: '평가금액', amount: balance.totalEvalUsd),
+            _MoneyRow(money: money, label: '예수금', amount: balance.cashUsd),
             const SizedBox(height: 6),
             _MoneyRow(
+              money: money,
+              label: '평가금액',
+              amount: balance.totalEvalUsd,
+            ),
+            const SizedBox(height: 6),
+            _MoneyRow(
+              money: money,
               label: '평가손익',
               amount: balance.unrealizedPnlUsd,
               colorize: true,
@@ -980,8 +1010,10 @@ class _RpFundingCheck extends ConsumerWidget {
   }
 }
 
-class _KisAppMoneyRow extends ConsumerWidget {
+class _KisAppMoneyRow extends StatelessWidget {
+  final AccountMoney money;
   const _KisAppMoneyRow({
+    required this.money,
     required this.label,
     required this.usdFallback,
     this.prominent = false,
@@ -992,14 +1024,8 @@ class _KisAppMoneyRow extends ConsumerWidget {
   final bool prominent;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final currency = ref.watch(displayCurrencyProvider);
-    final usdKrwRate = ref.watch(usdKrwRateProvider).rate;
-    final value = formatUsdForCurrency(
-      usdFallback,
-      currency,
-      usdKrwRate: usdKrwRate,
-    );
+  Widget build(BuildContext context) {
+    final value = money.format(usdFallback);
     return _balanceLine(
       Text(
         label,
@@ -1050,23 +1076,18 @@ class _KisAppKrwMoneyRow extends StatelessWidget {
   }
 }
 
-class _KisAppPnlRow extends ConsumerWidget {
-  const _KisAppPnlRow({required this.balance});
+class _KisAppPnlRow extends StatelessWidget {
+  final AccountMoney money;
+  const _KisAppPnlRow({required this.money, required this.balance});
 
   final AccountBalance balance;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final currency = ref.watch(displayCurrencyProvider);
+  Widget build(BuildContext context) {
     final pnlUsd = balance.unrealizedPnlUsd;
-    final usdKrwRate = ref.watch(usdKrwRateProvider).rate;
-    final showKrw = currency == DisplayCurrency.krw;
-    final basis = showKrw ? pnlUsd * usdKrwRate : pnlUsd;
-    final color = basis >= 0 ? AppColors.sell : AppColors.buy;
+    final color = pnlUsd >= 0 ? AppColors.sell : AppColors.buy;
     final pct = balance.unrealizedPnlPct;
-    final amount = showKrw
-        ? _formatSignedKrw(pnlUsd * usdKrwRate)
-        : _formatSignedUsd(pnlUsd);
+    final amount = money.format(pnlUsd, signed: true);
     final value = pct == null ? amount : '$amount (${_formatSignedPct(pct)})';
     return _balanceLine(
       const Text(
@@ -1712,11 +1733,6 @@ String _shortDate(String date) {
   return '${date.substring(5, 7)}/${date.substring(8, 10)}';
 }
 
-String _formatSignedKrw(double amount) {
-  final sign = amount >= 0 ? '+' : '';
-  return '$sign${formatKrw(amount)}';
-}
-
 String _formatSignedUsd(double amount) {
   final sign = amount >= 0 ? '+' : '';
   return '$sign\$${amount.toStringAsFixed(2)}';
@@ -1745,7 +1761,9 @@ String _formatSignedPct(double pct) {
 }
 
 class _MoneyRow extends StatelessWidget {
+  final AccountMoney money;
   const _MoneyRow({
+    required this.money,
     required this.label,
     required this.amount,
     this.colorize = false,
@@ -1763,6 +1781,7 @@ class _MoneyRow extends StatelessWidget {
         style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
       ),
       _BrokerMoneyText(
+        money: money,
         usd: amount,
         colorize: colorize,
         style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
@@ -1771,8 +1790,10 @@ class _MoneyRow extends StatelessWidget {
   }
 }
 
-class _BrokerMoneyText extends ConsumerWidget {
+class _BrokerMoneyText extends StatelessWidget {
+  final AccountMoney money;
   const _BrokerMoneyText({
+    required this.money,
     required this.usd,
     this.style,
     this.colorize = false,
@@ -1783,131 +1804,17 @@ class _BrokerMoneyText extends ConsumerWidget {
   final bool colorize;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final currency = ref.watch(displayCurrencyProvider);
-    final usdKrwRate = ref.watch(usdKrwRateProvider).rate;
-    final amount = displayAmountFromUsd(usd, currency, usdKrwRate: usdKrwRate);
+  Widget build(BuildContext context) {
     Color? color;
     if (colorize) {
-      if (amount > 0) color = AppColors.positive;
-      if (amount < 0) color = AppColors.negative;
+      if (usd > 0) color = AppColors.positive;
+      if (usd < 0) color = AppColors.negative;
     }
-    final text = formatUsdForCurrency(usd, currency, usdKrwRate: usdKrwRate);
+    final text = money.format(usd);
     return Text(
       text,
       style: (style ?? const TextStyle()).copyWith(
         color: color ?? style?.color,
-      ),
-    );
-  }
-}
-
-class _AccountCurrencyCaption extends ConsumerWidget {
-  const _AccountCurrencyCaption({required this.balance});
-
-  final AccountBalance balance;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final currency = ref.watch(displayCurrencyProvider);
-    if (currency == DisplayCurrency.usd) return const SizedBox.shrink();
-    return const CurrencyRateCaption();
-  }
-}
-
-String _formatSignedBrokerMoney({
-  required double usd,
-  required bool showKrw,
-  required double usdKrwRate,
-}) {
-  if (showKrw) {
-    final amount = usd * usdKrwRate;
-    final sign = amount >= 0 ? '+' : '';
-    return '$sign${formatKrw(amount)}';
-  }
-  final sign = usd >= 0 ? '+' : '';
-  return '$sign\$${usd.toStringAsFixed(2)}';
-}
-
-// ── 동파 대사 카드 ─────────────────────────────────────────────────────────────
-
-class _PositionsCard extends StatelessWidget {
-  const _PositionsCard({required this.positions});
-
-  final List<Position> positions;
-
-  @override
-  Widget build(BuildContext context) {
-    return SectionCard(
-      title: '보유 종목 (${positions.length})',
-      child: Column(
-        children: [
-          for (var i = 0; i < positions.length; i++) ...[
-            _PositionRow(position: positions[i]),
-            if (i < positions.length - 1)
-              Divider(height: 1, color: AppColors.border),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _PositionRow extends ConsumerWidget {
-  const _PositionRow({required this.position});
-
-  final Position position;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final displayCurrency = ref.watch(displayCurrencyProvider);
-    final usdKrwRate = ref.watch(usdKrwRateProvider).rate;
-    final pnlBasis = displayCurrency == DisplayCurrency.krw
-        ? position.pnlUsd * usdKrwRate
-        : position.pnlUsd;
-    final pnlColor = pnlBasis >= 0 ? AppColors.positive : AppColors.negative;
-    final pctSign = position.pnlPct >= 0 ? '+' : '';
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  position.symbol,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 15,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '${position.exchange}  ${position.qty}주  평균 \$${position.avgPrice.toStringAsFixed(2)}',
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              _BrokerMoneyText(
-                usd: position.evalUsd,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                '${_formatSignedBrokerMoney(usd: position.pnlUsd, showKrw: displayCurrency == DisplayCurrency.krw, usdKrwRate: usdKrwRate)}  ($pctSign${position.pnlPct.toStringAsFixed(2)}%)',
-                style: TextStyle(color: pnlColor, fontSize: 12),
-              ),
-            ],
-          ),
-        ],
       ),
     );
   }
