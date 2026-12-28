@@ -18,15 +18,18 @@ import 'package:trade_bot/data/backtest/backtest_price_service.dart';
 import 'package:trade_bot/data/backtest/backtest_run_history_store.dart';
 import 'package:trade_bot/data/backtest/us_equity_calendar.dart';
 import 'package:trade_bot/data/persistence/paths.dart';
+import 'package:trade_bot/domain/backtest/backtest_scenario.dart';
 import 'package:trade_bot/domain/backtest/backtest_timeline.dart';
 import 'package:trade_bot/domain/breakout/breakout_config.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_config.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
+import 'package:trade_bot/domain/dongpa_v2/dongpa_v2_config.dart';
 import 'package:trade_bot/presentation/theme/app_theme.dart';
 import 'package:trade_bot/presentation/verification/backtest_lab_card.dart';
 import 'package:trade_bot/providers/backtest_lab_provider.dart';
 import 'package:trade_bot/providers/breakout_provider.dart';
 import 'package:trade_bot/providers/dongpa_provider.dart';
+import 'package:trade_bot/providers/dongpa_v2_provider.dart';
 import 'package:trade_bot/providers/regime_provider.dart';
 
 import '../test/support/fake_path_provider.dart';
@@ -45,18 +48,27 @@ DongpaPriceData _prices() {
   final end = latestCompletedBacktestSession(now);
   final prices = <(String, double)>[];
   final qqq = <(String, double)>[];
+  final first = shiftCivilDate(end, -730);
+  double signal(int index) => 120 + index * .06 + 14 * math.sin(index / 19);
+  // V2 requires an existing 14-week RSI at the first strategy week.
+  final warmup = <(String, double)>[];
   for (
-    var day = shiftCivilDate(end, -730);
-    !day.isAfter(end);
-    day = shiftCivilDate(day, 1)
+    var day = shiftCivilDate(first, -1);
+    warmup.length < 130;
+    day = shiftCivilDate(day, -1)
   ) {
+    if (!UsEquityBacktestCalendar.isTradingDay(day)) continue;
+    warmup.add((dateDash(day), signal(-warmup.length - 1)));
+  }
+  qqq.addAll(warmup.reversed);
+  for (var day = first; !day.isAfter(end); day = shiftCivilDate(day, 1)) {
     if (!UsEquityBacktestCalendar.isTradingDay(day)) continue;
     final i = prices.length;
     prices.add((
       dateDash(day),
       45 + i * .024 + 8 * math.sin(i / 12) + 2 * math.cos(i * .52),
     ));
-    qqq.add((dateDash(day), 120 + i * .06 + 14 * math.sin(i / 19)));
+    qqq.add((dateDash(day), signal(i)));
   }
   return DongpaPriceData(
     prices: prices,
@@ -64,6 +76,28 @@ DongpaPriceData _prices() {
     symbolPrices: {'SOXL': prices},
     fetchedAt: now.toUtc().toIso8601String(),
     sourceVersion: 'synthetic',
+  );
+}
+
+DongpaV2Settings _v2Fixture(DongpaPriceData input) {
+  final base = DongpaV2Settings.standardDefault;
+  return DongpaV2Settings(
+    startDate: base.startDate,
+    initialCapital: base.initialCapital,
+    periods: base.periods,
+    adjustments: [
+      for (final (offset, type, amount) in [
+        (150, DongpaV2AdjustmentType.seedIncrease, 2000.0),
+        (100, DongpaV2AdjustmentType.manualWithdrawal, 50.0),
+      ])
+        DongpaV2CashAdjustment(
+          id: 'synthetic-$offset',
+          date: DateTime.parse(input.prices[input.prices.length - offset].$1),
+          type: type,
+          amount: amount,
+          createdAt: DateTime.utc(2026, 1, 1),
+        ),
+    ],
   );
 }
 
@@ -86,15 +120,17 @@ void main() {
       await scratch.delete(recursive: true);
     });
     const history = BacktestRunHistoryStore();
+    final input = _prices();
     final file = File(await AppPaths.backtestRunHistoryFile());
     expect(file.parent.absolute.path, scratch.absolute.path);
     await t.pumpWidget(
       ProviderScope(
         overrides: [
-          dongpaPriceDataProvider.overrideWith((_) async => _prices()),
+          dongpaPriceDataProvider.overrideWith((_) async => input),
           dongpaEffectiveConfigProvider.overrideWith(
             (_) async => DongpaConfig.defaultConfig,
           ),
+          dongpaV2SettingsProvider.overrideWith((_) async => _v2Fixture(input)),
           breakoutConfigProvider.overrideWith(
             (_) async => BreakoutConfig.defaultConfig,
           ),
@@ -303,9 +339,65 @@ void main() {
     await tap(remove);
     await waitFor(row(oldest.id), visible: false);
     expect((await history.load()).single.id, recent.id);
+    await tap(find.text('실행 기록'));
+    debugPrint('LAB_QA readonly, quarantine, restore, one deletion');
+
+    for (final (label, kind) in [
+      ('동파 V2', BacktestStrategy.dongpaV2),
+      ('돌파', BacktestStrategy.breakout),
+    ]) {
+      await tap(find.text(label));
+      expect(scope.read(backtestLabResultProvider), isNull);
+      expect(key('stress-result-50'), findsNothing);
+      expect(control('lab-trade-query'), findsNothing);
+      await tap(key('run-button'));
+      await waitFor(key('preflight'));
+      await tap(key('run-button'));
+      await waitFor(key('result-basis'));
+      final result = scope.read(backtestLabResultProvider)!;
+      expect(result.scenario.strategy, kind);
+      expect(result.review.comparable, isTrue);
+      expect((await history.load()).first.strategy, kind);
+      if (kind == BacktestStrategy.dongpaV2) {
+        final cash = result.review.cash!;
+        expect(cash.deposits, 2000);
+        expect(cash.withdrawals, greaterThanOrEqualTo(50));
+        expect(cash.movements.length, greaterThan(1));
+        expect(
+          cash.profit,
+          closeTo(
+            result.series.equity.last.equity -
+                result.series.equity.first.equity -
+                result.cumulativeContributions +
+                result.cumulativeWithdrawals,
+            1e-8,
+          ),
+        );
+        await tap(find.text('입출금이 있었던 날'));
+        await tap(control('cash-day-previous'));
+        expect(find.text('거래 후 출금'), findsOneWidget);
+        await tap(find.text('입출금이 있었던 날'));
+        debugPrint('LAB_QA V2 cash movements=${cash.movements.length}');
+      }
+    }
+    await tap(find.text('실행 기록'));
+    final strategies = await history.load();
+    expect(strategies.map((e) => e.strategy).toSet(), {
+      BacktestStrategy.dongpa,
+      BacktestStrategy.dongpaV2,
+      BacktestStrategy.breakout,
+    });
+    for (final entry in strategies) {
+      await tap(box(entry.id));
+    }
+    expect(control('lab-history-reason-strategy'), findsOneWidget);
+    await tap(key('history-compare-button'));
+    expect(key('comparison-warning'), findsOneWidget);
+    expect(control('lab-history-dialog-reason-strategy'), findsOneWidget);
+    await tap(find.text('닫기'));
     expect(requests, 0);
     expect(offline.attempts, 0);
-    debugPrint('LAB_QA readonly, quarantine, restore, one deletion, HTTP=0');
+    debugPrint('LAB_QA three strategies separated, HTTP=0');
     expect(t.takeException(), isNull);
     await t.pumpWidget(const SizedBox.shrink());
   });
