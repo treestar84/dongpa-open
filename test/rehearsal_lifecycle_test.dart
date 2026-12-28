@@ -182,6 +182,29 @@ void main() {
     );
   }
 
+  test(
+    'a revoked run cannot settle the planned day on the next tick',
+    () async {
+      await controller.create(RehearsalScenario.normal);
+      await controller.start();
+      final session = controller.state.requireValue.session!;
+      expect(session.status, 'running');
+      final planned = await store.days(session.id);
+      expect(planned, hasLength(1));
+      await store.pause(session.id);
+      await controller.advance();
+      expect(controller.state.requireValue.session!.status, 'paused');
+      expect(await store.days(session.id), planned);
+      await controller.advance();
+      expect(await store.days(session.id), planned);
+      await controller.start(continuous: false);
+      final resumed = controller.state.requireValue.session!;
+      expect(resumed.status, 'paused');
+      expect(resumed.cursor, session.cursor + 1);
+      expect(await store.days(session.id), hasLength(1));
+    },
+  );
+
   test('start interrupted before first tick never creates a day', () async {
     await controller.create(RehearsalScenario.normal);
     store.delayStart = Completer<void>();

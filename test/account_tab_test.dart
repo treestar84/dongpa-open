@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:trade_bot/domain/account/account_models.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
 import 'package:trade_bot/domain/orders/order_lifecycle.dart';
+import 'package:trade_bot/domain/performance/daily_performance.dart';
 import 'package:trade_bot/presentation/account/account_tab.dart';
 import 'package:trade_bot/presentation/theme/colors.dart';
 import 'package:trade_bot/presentation/widgets/currency_toggle_button.dart';
@@ -769,6 +770,94 @@ void main() {
       expect(find.text('1개월 합계'), findsOneWidget);
       expect(find.text('2026-05-07 ~ 2026-05-15'), findsOneWidget);
       expect(find.text('2026-05-07'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'the performance calendar hides stale evidence during refresh and recovers from a read failure',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 2800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const record = DailyPerformance(
+        date: '2026-11-27',
+        priceDate: '2026-11-25',
+        phase: PerformancePhase.beforeClose,
+        totalAssets: 150,
+        cashBalance: 110,
+        holdingQty: 1,
+        realizedPnlToDate: 0,
+        unrealizedPnl: 10,
+        drawdownRate: 0,
+      );
+      final pending = Completer<List<DailyPerformance>>();
+      var reads = 0;
+      final container = ProviderContainer(
+        overrides: [
+          accountSnapshotProvider.overrideWith((_) async => _accountSnapshot),
+          dongpaStateProvider.overrideWith(
+            (_) async => _dongpaStateWithDailyPnlTrend(),
+          ),
+          dailyPerformanceHistoryProvider.overrideWith((_) async {
+            reads++;
+            if (reads == 2) return pending.future;
+            return [
+              record.copyWith(
+                date: '2026-11-25',
+                priceDate: '2026-11-25',
+                phase: PerformancePhase.afterClose,
+                totalAssets: 145,
+              ),
+              if (reads == 1)
+                record
+              else
+                record.copyWith(
+                  priceDate: record.date,
+                  phase: PerformancePhase.afterClose,
+                ),
+            ];
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: Scaffold(body: AccountTab())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final key in [
+        'account-section-tab-orders',
+        'account-orders-subtab-pnlTrend',
+      ]) {
+        await tester.tap(find.byKey(ValueKey(key)));
+        await tester.pumpAndSettle();
+      }
+      final before = find.textContaining('가격 기준일 2026-11-25');
+      final chart = find.byKey(const ValueKey('account-monthly-pnl-heatmap'));
+      expect(before, findsOneWidget);
+      expect(chart, findsOneWidget);
+      final refresh = container.refresh(dailyPerformanceHistoryProvider);
+      expect(refresh.isLoading, isTrue);
+      expect(refresh.hasValue, isTrue);
+      expect(reads, 2);
+      await tester.pump();
+      expect(before, findsNothing);
+      expect(chart, findsNothing);
+      pending.completeError(StateError('sensitive path'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('sensitive path'), findsNothing);
+      expect(find.text('모의 성과 기록을 읽지 못했습니다.'), findsOneWidget);
+      expect(chart, findsNothing);
+      final retry = find.text('성과 다시 읽기');
+      await tester.ensureVisible(retry);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(reads, 3);
+      expect(chart, findsOneWidget);
+      expect(before, findsNothing);
+      expect(find.textContaining('가격 기준일 2026-11-27 · 마감 후'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     },
   );
 

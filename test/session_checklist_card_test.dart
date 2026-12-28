@@ -5,11 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:timezone/data/latest.dart' as zones;
 import 'package:trade_bot/data/orders/session_checklist_store.dart';
+import 'package:trade_bot/domain/broker/broker_types.dart';
 import 'package:trade_bot/presentation/today/session_checklist_card.dart';
 import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:trade_bot/providers/session_provider.dart';
 
 class _Memory extends SessionChecklistStore {
+  _Memory({this.identity});
+  final Future<String?> Function()? identity;
   final byDay = <String, Set<String>>{};
   int reads = 0, writes = 0;
   bool rejectRead = false, rejectWrite = false;
@@ -17,6 +20,7 @@ class _Memory extends SessionChecklistStore {
 
   @override
   Future<Set<String>> loadDone(String tradingDate) async {
+    await identity?.call();
     reads++;
     await readBarrier?.future;
     if (rejectRead) throw StateError('secret-file-contents');
@@ -78,6 +82,51 @@ Future<ProviderContainer> _mount(
 
 void main() {
   setUpAll(zones.initializeTimeZones);
+
+  testWidgets(
+    'a rejected account lookup is resolved before reading any checkmarks',
+    (tester) async {
+      var lookups = 0;
+      final stores = <_Memory>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            orderClockProvider.overrideWithValue(
+              () => DateTime.utc(2026, 6, 9, 13),
+            ),
+            sessionIdentityProvider.overrideWith((_) async {
+              if (++lookups == 1)
+                throw StateError('unavailable scoped identity');
+              return (broker: BrokerId.kis, accountKey: 'test-account');
+            }),
+            sessionChecklistStoreProvider.overrideWith((ref) {
+              final identity = ref.watch(sessionIdentityProvider.future);
+              final store = _Memory(
+                identity: () async => (await identity).accountKey,
+              );
+              stores.add(store);
+              return store;
+            }),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(child: SessionChecklistCard()),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('unavailable scoped identity'), findsNothing);
+      expect(find.byType(Checkbox), findsNothing);
+      expect(stores.single.reads, 0);
+      await tester.tap(find.text('점검 다시 읽기'));
+      await tester.pumpAndSettle();
+      expect(lookups, 2);
+      expect(stores.last.reads, 1);
+      expect(find.text('0 / 7 완료'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'read failure, retry and write failure do not check an item optimistically',

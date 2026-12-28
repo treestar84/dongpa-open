@@ -591,6 +591,34 @@ void main() {
     (DateTime.utc(2026, 6, 10, 4), '2026-06-09', '2026-06-09'),
   ]) {
     test(
+      'a failed record write crossing $boundary discards the old price basis',
+      () async {
+        var now = boundary.subtract(const Duration(seconds: 1));
+        final store = _RecordingStore()
+          ..reject = true
+          ..barrier = Completer();
+        final checklist = _Checklist();
+        final c = _recording(
+          store,
+          checklist,
+          clock: () => now,
+          state: () => _state(asOfDate: date, priceDate: price),
+        );
+        addTearDown(c.dispose);
+        await store.entered.future;
+        now = boundary;
+        store.barrier!.complete();
+        final result = await c.read(
+          sessionPerformanceAutoRecordProvider.future,
+        );
+        expect(result?.reason, PerformanceHold.sessionChanged);
+        expect(result?.status, PerformanceStatus.deferred);
+        expect(await store.loadAll(), isEmpty);
+        expect(checklist.marks, 0);
+      },
+    );
+
+    test(
       'a blocked checkmark crossing $boundary re-evaluates the record',
       () async {
         var now = boundary.subtract(const Duration(seconds: 1));

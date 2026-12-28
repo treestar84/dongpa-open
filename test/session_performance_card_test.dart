@@ -99,6 +99,43 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'retrying a rejected write reads a new clock and runs stage one once',
+    (tester) async {
+      var ticks = 0;
+      var writes = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sessionNowEtProvider.overrideWith(
+              (_) => DateTime.utc(2026, 11, 27, 17, 59, ++ticks),
+            ),
+            sessionPerformanceWriteProvider.overrideWith((ref) async {
+              ref.watch(sessionNowEtProvider);
+              return ++writes == 1
+                  ? const PerformanceResult.saveFailed()
+                  : const PerformanceResult.saved(_record);
+            }),
+            sessionPerformanceAutoRecordProvider.overrideWith(
+              (ref) => ref.watch(sessionPerformanceWriteProvider.future),
+            ),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(body: SessionPerformanceCard()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect([ticks, writes], [1, 1]);
+      await tester.tap(find.text('기록 다시 시도'));
+      await tester.pumpAndSettle();
+      expect([ticks, writes], [2, 2]);
+      expect(find.text('자동 저장 완료'), findsOneWidget);
+      expect(find.text('기록 다시 시도'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   for (final hold in PerformanceHold.values) {
     testWidgets('explicit hold · $hold', (tester) async {
       await _show(tester, () => PerformanceResult.deferred(hold));
