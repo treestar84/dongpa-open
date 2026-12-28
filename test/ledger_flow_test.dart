@@ -121,6 +121,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(HistoryChart), findsNothing);
       expect(find.textContaining('2026-12-24'), findsNothing);
+      choice = BrokerId.kis;
+      await _tap(tester, find.text('다시 시도'));
+      expect(find.byType(HistoryChart), findsNWidgets(2));
     },
   );
 
@@ -181,6 +184,12 @@ void main() {
       await _tap(tester, find.widgetWithText(ChoiceChip, '예고'));
       expect(find.byTooltip('원장 이전 페이지'), findsNothing);
       expect(find.textContaining('2026-06-02 · S'), findsOneWidget);
+      await _tap(tester, find.textContaining('2026-06-02 · S'));
+      expect(find.textContaining('예고 행 · 잔액'), findsOneWidget);
+      await _tap(tester, find.widgetWithText(ChoiceChip, '갱신'));
+      final renewed = state.records.where((r) => r.isRenewed).last;
+      await _tap(tester, find.textContaining('${renewed.date} · S'));
+      expect(find.text('유효 복리율'), findsOneWidget);
     },
   );
 
@@ -215,6 +224,63 @@ void main() {
       expect(find.textContaining('집계를 보류'), findsWidgets);
       expect(find.textContaining('동파 총자산'), findsNothing);
       expect(find.textContaining('NaN'), findsNothing);
+    },
+  );
+  testWidgets(
+    'windows reset to the latest day and let the user inspect peak, loss and recovery dates',
+    (tester) async {
+      await _mount(tester);
+      await _tap(tester, find.widgetWithText(ChoiceChip, '90일'));
+      expect(find.textContaining('2026-10-02 ~ 2026-12-24'), findsOneWidget);
+      await _tap(tester, find.textContaining('저점 · 2026-12-08'));
+      expect(find.text('2026-12-08'), findsOneWidget);
+      expect(find.text(r'$39.00'), findsOneWidget);
+      await _tap(tester, find.textContaining('최초 회복 · 2026-12-24'));
+      expect(find.text('2026-12-24'), findsOneWidget);
+      await _tap(tester, find.text('대조 근거 2건 보기'));
+      expect(find.text('비용 대조 가능'), findsOneWidget);
+      expect(find.textContaining('검색 결과 2 / 2행'), findsOneWidget);
+      await _tap(tester, find.widgetWithText(ChoiceChip, '확인 필요'));
+      expect(find.textContaining('검색 결과 1 / 2행'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'partial sales, tiny differences and an unrecovered low retain their evidence',
+    (tester) async {
+      var rows = [
+        reviewRow('2026-12-01', sold: '2026-12-02', net: 38.00000001),
+      ];
+      final c = await _mount(tester, load: () async => reviewState(rows));
+      expect(find.textContaining('관측일이 둘 이상'), findsOneWidget);
+      expect(find.textContaining('청산 기록 1건 확인 필요'), findsOneWidget);
+      rows = [
+        ...rows,
+        reviewRow(
+          '2026-12-02',
+          assets: 9000,
+          bought: false,
+          sold: '2026-12-03',
+          net: 1,
+        ),
+        reviewRow('2026-12-03', assets: 9200, bought: false),
+      ];
+      c.invalidate(dongpaStateProvider);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('고점 회복을 관측하지 못했습니다'), findsOneWidget);
+      expect(find.textContaining('0.000001 미만'), findsWidgets);
+      expect(find.textContaining('매수 기록 확인 필요'), findsOneWidget);
+      await _tap(tester, find.byKey(const ValueKey('inspect-cost-issues')));
+      expect(find.textContaining('검색 결과 2 / 2행'), findsOneWidget);
+      rows = [
+        reviewRow('2026-12-01', sold: '2026-12-03', net: double.maxFinite),
+        reviewRow('2026-12-02', sold: '2026-12-03', net: double.maxFinite),
+        reviewRow('2026-12-03', bought: false),
+      ];
+      c.invalidate(dongpaStateProvider);
+      await tester.pumpAndSettle();
+      expect(find.text('합계 미확인'), findsNWidgets(2));
+      expect(find.textContaining('Infinity'), findsNothing);
     },
   );
 }
