@@ -20,13 +20,19 @@ int locReminderMinute(DateTime day) =>
 
 enum SessionDay { trading, closed, uncovered }
 
+// History validation looks up several dates per saved row. Index the bundled
+// calendar once by civil date, without retaining a device-local UTC offset.
+final _lastSessionYear = NyseCalendarStore.lastCoveredYear;
+final _closedDates = {
+  for (final day in NyseCalendarStore.holidays) (day.year, day.month, day.day),
+};
+
 SessionDay sessionDay(DateTime date) {
-  if (date.year < 2024 || date.year > NyseCalendarStore.lastCoveredYear) {
+  if (date.year < 2024 || date.year > _lastSessionYear) {
     return SessionDay.uncovered;
   }
-  final day = DateTime(date.year, date.month, date.day);
-  if (day.weekday >= DateTime.saturday ||
-      NyseCalendarStore.holidays.contains(day)) {
+  if (date.weekday >= DateTime.saturday ||
+      _closedDates.contains((date.year, date.month, date.day))) {
     return SessionDay.closed;
   }
   return SessionDay.trading;
