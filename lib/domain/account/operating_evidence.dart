@@ -11,6 +11,7 @@ enum OperatingReview {
   unknownFillDate,
   laterFill,
   invalidHoldings,
+  invalidPendingQuantity,
   reducedRemaining,
   partialJournal,
 }

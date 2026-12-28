@@ -4,6 +4,7 @@
 // result and surface any audit failure.
 
 import '../../core/error.dart';
+import '../../core/broker_fields.dart';
 import '../../core/trading_date.dart';
 import '../../domain/orders/order_lifecycle.dart';
 import '../../domain/orders/manual_order_approval.dart';
@@ -175,6 +176,7 @@ TrackedOrder trackedOrderFromJson(Map<String, dynamic> json) {
       !const {'buy', 'sell'}.contains(side) ||
       qty is! num ||
       qty <= 0 ||
+      qty > maxExactShares ||
       !qty.isFinite ||
       qty != qty.roundToDouble() ||
       price is! num ||

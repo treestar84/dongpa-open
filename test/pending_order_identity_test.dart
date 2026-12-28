@@ -14,7 +14,7 @@ class _Broker extends Fake implements BrokerAccountRepository {
   String? sentQuantity;
   bool failQuery = false;
   @override
-  bool get isMock => false;
+  bool isMock = false;
   @override
   String get accountNo => 'fixture';
   @override
@@ -41,9 +41,17 @@ class _Broker extends Fake implements BrokerAccountRepository {
 
 class _Journal extends Fake implements CancellationJournal {
   int claims = 0;
+  int releases = 0;
+  void Function()? afterClaim;
+  @override
+  Future<void> release(PendingOrder order) async {
+    releases++;
+  }
+
   @override
   Future<void> claim(PendingOrder order, int qty, DateTime at) async {
     claims++;
+    afterClaim?.call();
   }
 
   @override
@@ -145,11 +153,12 @@ void main() {
   TrackedOrder known(
     String id, {
     String? date = '20261002',
+    String method = 'LIMIT',
     OrderPhase phase = OrderPhase.submitted,
   }) => TrackedOrder(
     id: id,
     phase: phase,
-    method: 'LIMIT',
+    method: method,
     side: OrderSide.buy,
     qty: 8,
     price: 40,
@@ -158,6 +167,99 @@ void main() {
     exchange: 'AMEX',
     tradingDate: date,
     createdAt: DateTime.utc(2026, 10, 2, 16),
+  );
+
+  test('mock refresh may not drop the original date', () async {
+    final repo = _Broker([row(date: null)])..isMock = true;
+    final service = OrderCancellationService(_Orders(), DateTime.now);
+    await expectLater(
+      service.cancel(origin: repo, original: row(), isCurrent: () => true),
+      throwsA(isA<BusinessError>()),
+    );
+    expect(repo.transmissions, 0);
+    await service.cancel(
+      origin: repo,
+      original: row(date: null),
+      isCurrent: () => true,
+    );
+    expect(repo.transmissions, 1);
+  });
+
+  for (final method in ['LOC', 'MOC']) {
+    for (final after in [true, false]) {
+      test(
+        '$method cutoff is enforced ${after ? "after" : "before"} claiming',
+        () async {
+          final repo = _Broker([row()]);
+          final cutoff = DateTime(2026, 10, 2, 15, 50);
+          final late = cutoff.add(const Duration(microseconds: 1));
+          var now = after ? cutoff : late;
+          final store = _Orders()..items.add(known('owned', method: method));
+          final journal = _Journal()..afterClaim = () => now = late;
+          final service = OrderCancellationService(
+            store,
+            () => now,
+            journal: journal,
+          );
+          await expectLater(
+            service.cancel(
+              origin: repo,
+              original: row(),
+              isCurrent: () => true,
+              expectedOrderId: 'owned',
+            ),
+            throwsA(isA<BusinessError>()),
+          );
+          expect([
+            journal.claims,
+            journal.releases,
+            repo.transmissions,
+          ], after ? [1, 1, 0] : [0, 0, 0]);
+        },
+      );
+    }
+    test(
+      'direct $method cutoff cannot rely on a date inferred from creation',
+      () async {
+        final store = _Orders()
+          ..items.add(known('owned', method: method, date: null));
+        await expectLater(
+          checkKisCancellationWindow(
+            store,
+            () => DateTime(2026, 10, 2, 14),
+            orderNo: 'A02',
+            symbol: 'SOXL',
+            exchange: 'AMEX',
+          ),
+          throwsA(isA<BusinessError>()),
+        );
+      },
+    );
+  }
+
+  test(
+    'a changed owner after claim cancels dispatch and releases the attempt',
+    () async {
+      final repo = _Broker([row()]);
+      final store = _Orders()..items.add(known('original'));
+      final journal = _Journal()
+        ..afterClaim = () => store.items[0] = known('other');
+      final service = OrderCancellationService(
+        store,
+        DateTime.now,
+        journal: journal,
+      );
+      await expectLater(
+        service.cancel(
+          origin: repo,
+          original: row(),
+          expectedOrderId: 'original',
+          isCurrent: () => true,
+        ),
+        throwsA(isA<BusinessError>()),
+      );
+      expect([journal.claims, journal.releases, repo.transmissions], [1, 1, 0]);
+    },
   );
 
   test(

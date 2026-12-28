@@ -164,6 +164,16 @@ DongpaAccountReconciliation reconcileDongpaOperatingAccount({
         .where((p) => p.symbol.trim().toUpperCase() == 'SOXL')
         .map((p) => exactShares(p.qty, allowZero: true)),
   );
+  final quantityReviews = <OperatingReview>{};
+  for (final order in pending) {
+    final original = exactShares(order.qty);
+    final remaining = exactShares(order.remainingQty);
+    if (remaining == null || original == null || remaining > original) {
+      quantityReviews.add(OperatingReview.invalidPendingQuantity);
+    } else if (remaining < original) {
+      quantityReviews.add(OperatingReview.reducedRemaining);
+    }
+  }
   final review = <OperatingReview>{
     if (snapshot.environment != 'real' || !isCompleteAccountSnapshot(snapshot))
       OperatingReview.incomplete,
@@ -176,12 +186,7 @@ DongpaAccountReconciliation reconcileDongpaOperatingAccount({
     if (unknownDates > 0) OperatingReview.unknownFillDate,
     if (newer > 0) OperatingReview.laterFill,
     if (account == null || expected == null) OperatingReview.invalidHoldings,
-    if (pending.any((order) {
-      final remaining = exactShares(order.remainingQty);
-      final original = exactShares(order.qty);
-      return remaining != null && original != null && remaining < original;
-    }))
-      OperatingReview.reducedRemaining,
+    ...quantityReviews,
     if (submitted.any((o) => o.phase == OrderPhase.partiallyFilled))
       OperatingReview.partialJournal,
   };

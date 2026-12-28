@@ -1,7 +1,6 @@
 import '../../core/error.dart';
 import '../../core/broker_fields.dart';
 import '../../domain/orders/pending_identity.dart';
-import '../../core/trading_date.dart';
 import '../../domain/account/account_models.dart';
 import '../../domain/broker/broker_types.dart';
 import '../../domain/orders/order_lifecycle.dart';
@@ -76,34 +75,40 @@ class OrderCancellationService {
         );
       }
       final remaining = exactShares(fresh.remainingQty)!;
-      if (!origin.isMock) {
+      // Read the same ownership and deadline evidence before reserving a
+      // durable attempt and at each subsequent broker dispatch checkpoint.
+      String? ownerId;
+      Future<DateTime> validateOwner() async {
         final ownership = pendingOwnership(await store.load(), original);
         checkAccount();
+        final id = ownership.owner?.id;
         if (!ownership.safe ||
-            (expectedOrderId != null &&
-                ownership.owner?.id != expectedOrderId)) {
+            (expectedOrderId != null && id != expectedOrderId) ||
+            (claimed && id != ownerId)) {
           throw const BusinessError('원주문 기록이 변경되었거나 모호합니다. 원장을 다시 확인하세요.');
         }
+        ownerId = id;
+        final now = clock();
+        if (origin.brokerId == BrokerId.kis && ownership.owner != null) {
+          _checkKisDeadline(ownership.owner!, now, original.exchange);
+        }
+        return now;
+      }
+
+      if (!origin.isMock) {
         final persistence = journal;
         if (persistence == null) {
           throw const StorageError('계좌별 취소 기록 저장소가 필요합니다.');
         }
-        await persistence.claim(original, remaining, clock());
+        final at = await validateOwner();
+        checkAccount();
+        await persistence.claim(original, remaining, at);
         claimed = true;
         onChange?.call();
       }
       final result = await BrokerDispatch.checked(
         () async {
-          if (!origin.isMock && origin.brokerId == BrokerId.kis) {
-            await checkKisCancellationWindow(
-              store,
-              clock,
-              orderNo: original.orderNo,
-              symbol: original.symbol,
-              exchange: original.exchange,
-              tradingDate: original.tradingDate,
-            );
-          }
+          if (!origin.isMock) await validateOwner();
           checkAccount();
         },
         () {
@@ -166,7 +171,6 @@ Future<void> checkKisCancellationWindow(
             o.orderNo == orderNo &&
             o.symbol == symbol &&
             o.exchange == exchange &&
-            (tradingDate == null || o.tradingDate == tradingDate) &&
             (o.phase == OrderPhase.submitted ||
                 o.phase == OrderPhase.partiallyFilled),
       )
@@ -174,12 +178,25 @@ Future<void> checkKisCancellationWindow(
   if (matches.length > 1) {
     throw const BusinessError('취소할 주문 식별이 모호합니다. 거래일·접수 내역을 확인하세요.');
   }
-  if (matches.length == 1 &&
-      const {'LOC', 'MOC'}.contains(matches.single.method) &&
+  if (matches.isEmpty) return;
+  final owner = matches.single;
+  if (tradingDate != null && owner.recordedTradingDate != tradingDate) {
+    throw const BusinessError('취소할 주문의 거래일을 확인하세요.');
+  }
+  _checkKisDeadline(owner, clock(), exchange);
+}
+
+void _checkKisDeadline(TrackedOrder order, DateTime now, String exchange) {
+  final day = brokerDate(order.recordedTradingDate);
+  if (day == null) {
+    throw const BusinessError('취소할 주문의 거래일을 확인하세요.');
+  }
+  final method = order.method.trim().toUpperCase();
+  if (const {'LOC', 'MOC'}.contains(method) &&
       !canSubmitLocMoc(
-        nowEt: clock(),
-        tradingDate: parseTradingDate(matches.single.tradingDate),
-        method: matches.single.method,
+        nowEt: now,
+        tradingDate: day,
+        method: method,
         broker: BrokerId.kis,
         exchange: exchange,
         action: CloseOrderAction.cancel,

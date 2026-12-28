@@ -102,6 +102,42 @@ AccountSnapshot snapshot({
 void main() {
   setUpAll(zones.initializeTimeZones);
 
+  for (final bad in [
+    pending(remaining: '0'),
+    pending(remaining: '4'),
+    pending(remaining: '3e0'),
+    pending(qty: '3e0'),
+    pending(qty: '3.00000000000000001'),
+  ]) {
+    test(
+      'invalid pending quantities ${bad.qty}/${bad.remainingQty} defer a numerically equal holding',
+      () {
+        final r = reconcileDongpaOperatingAccount(
+          state: basis(qty: 3),
+          snapshot: snapshot(qty: '3', pendingOrders: [bad]),
+          trackedOrders: [receipt()],
+        );
+        expect(r.holdingComparisonAvailable, isFalse);
+        expect(r.executionReviewRequired, isTrue);
+        expect(r.holdingQtyMatched, isFalse);
+      },
+    );
+  }
+
+  for (final bad in [maxExactShares + 1, 1e20]) {
+    test('journal rejects quantity outside the exact range · $bad', () {
+      final json = trackedOrderToJson(receipt());
+      expect(
+        () => trackedOrderFromJson({...json, 'qty': bad}),
+        throwsFormatException,
+      );
+      expect(
+        trackedOrderFromJson({...json, 'qty': maxExactShares}).qty,
+        maxExactShares,
+      );
+    });
+  }
+
   test('quantity or aggregate overflow is never a holding match', () {
     expect(sumShares([maxExactShares, 1]), isNull);
     expect(sumShares([maxExactShares, 0]), maxExactShares);

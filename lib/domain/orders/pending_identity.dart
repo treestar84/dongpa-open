@@ -66,8 +66,7 @@ PendingOrder? uniquePending(
       found.symbol != original.symbol ||
       found.exchange != original.exchange ||
       found.side != original.side ||
-      (found.tradingDate != original.tradingDate &&
-          !(mockWithoutDate && found.tradingDate == null)) ||
+      found.tradingDate != original.tradingDate ||
       exactShares(found.qty) != exactShares(original.qty) ||
       found.price != original.price ||
       exactShares(found.remainingQty)! > exactShares(original.remainingQty)!) {
