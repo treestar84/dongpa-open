@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>어느 시장의 어느 시점인가 · 동파 Open 04</title>
+  <link rel="stylesheet" href="drafts.css">
+</head>
+<body>
+<a class="skip" href="#content">내용으로 바로 가기</a>
+<header id="top"><span class="brand">동파 Open</span><span>04 / 04　시장 시세 · 16시</span></header>
+<main id="content">
+  <div class="hero">
+    <div class="kicker">2026. 12. 28　/　운용 화면 설계</div>
+    <h1>어느 시장의 어느 시점인가</h1>
+    <p>같은 종목명으로도 거래소와 조회 시각이 다를 수 있습니다. 관심 목록에서 가격을 비교하고, 실제로 도착한 호가와 체결, 차트의 한 봉까지 근거를 확인합니다.</p>
+    <p class="note">모든 수치는 합성 예시입니다. 세부 설명만 펼쳐 볼 수 있으며 시안에서 주문이나 저장은 실행되지 않습니다.</p>
+  </div>
+  <nav aria-label="비교할 항목">
+    <a href="#d1">01 조회 기준</a>
+    <a href="#d2">02 관심 비교</a>
+    <a href="#d3">03 호가</a>
+    <a href="#d4">04 체결 탐색</a>
+    <a href="#d5">05 가격 기록</a>
+  </nav>
+  <section class="pair" id="d1">
+    <div><span class="ordinal">D1　/　조회 기준</span><h2>선택한 거래소와 일치하는 가격</h2><p>같은 티커가 두 거래소에 있을 때 이전 시세가 남는 경우를 재현했습니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen">
+        <div class="panel">
+        <div class="line"><strong>EX</strong><small>AMEX 선택</small></div>
+        <div class="num gain">102.00</div>
+        <span class="gain">+2.00　+2.00%</span>
+        <p class="warn">NASD의 가격이 남았습니다. 차트를 받기 전에 새로고침이 끝납니다.</p>
+        </div>
+      </div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen">
+        <div class="panel">
+        <div class="line"><strong>EX · AMEX</strong><small>조회 예시</small></div>
+        <div class="num gain">104.00 <small>USD</small></div>
+        <span class="gain">상승　+4.00　+4.00%</span>
+        <div class="rule"><small>조회 2026.12.25 00:00:00 KST</small></div>
+        <p>전일 종가 100.00 · 거래량 10주</p>
+        <details><summary>다시 조회하는 동안</summary><p>선택이 바뀌면 이전 가격을 가립니다. 목록과 차트 확인이 끝날 때까지 진행 상태가 유지됩니다.</p><p>조회 시각은 앱에서 자료를 받은 때입니다. 거래소의 마지막 체결 시각과 다를 수 있습니다.</p></details>
+        </div>
+      </div>
+    </figure>
+  </section>
+  <section class="pair" id="d2">
+    <div><span class="ordinal">D2　/　관심 비교</span><h2>자주 보는 종목을 한곳에서</h2><p>시세가 없는 종목은 등락률 순위에서 뒤로 보내고, 비교할 종목은 검색을 바꿔도 유지합니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen">
+        <div class="panel">
+        <div class="line"><strong>등락률순</strong><small>검색 결과 3개</small></div>
+        <div class="line"><span>SOXL</span><strong class="gain">+4.99%</strong></div>
+        <div class="line"><span>GRID</span><span class="muted">확인 불가</span></div>
+        <div class="line"><span>QQQ</span><strong class="loss">−1.03%</strong></div>
+        <p>보지 못한 가격을 0%로 정렬합니다. 종목 상세의 별표로는 분류할 수 없습니다.</p>
+        </div>
+      </div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen">
+        <div class="panel">
+        <div class="line"><strong>관심 종목</strong><small>데모 · USD</small></div>
+        <div class="tags"><span class="tag chosen">별표만</span><span class="tag">등락률순</span></div>
+        <div class="line"><strong>★ SOXL · AMEX</strong><strong class="gain">상승 +4.99%</strong></div>
+        <div class="line"><span>44.20</span><small>06.03 22:30 KST</small></div>
+        <div class="line rule"><strong>★ QQQ · NASD</strong><strong class="loss">하락 −1.03%</strong></div>
+        <div class="line"><span>430.50</span><small>06.03 22:30 KST</small></div>
+        <div class="action primary">선택한 두 종목 비교</div>
+        <details><summary>비교 범위</summary><p>한 번에 최대 세 종목의 현재가, 전일 종가, 등락률, 거래량과 조회 시각을 대조합니다. 별표와 선택은 이번 앱 사용 중에만 유지됩니다.</p></details>
+        </div>
+      </div>
+    </figure>
+  </section>
+  <section class="pair" id="d3">
+    <div><span class="ordinal">D3　/　호가</span><h2>수신한 호가만 표시</h2><p>값이 없거나 종목이 다를 때 임의 가격과 잔량을 만들지 않습니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen">
+        <div class="panel">
+        <div class="line"><strong>QQQ</strong><span class="num">430.50</span></div>
+        <p>다른 종목의 데모 호가</p>
+        <div class="line"><span class="gain">매도</span><strong>44.30</strong><span>1,200주</span></div>
+        <div class="line"><span class="loss">매수</span><strong>44.20</strong><span>1,800주</span></div>
+        <p class="warn">자료가 비어 있을 때도 임의의 매수·매도 호가를 만들었습니다.</p>
+        </div>
+      </div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen">
+        <div class="panel">
+        <div class="line"><strong>SOXL · AMEX</strong><small>데모 호가</small></div>
+        <div class="line"><span class="gain">매도 2</span><strong>44.40</strong><span>900주</span></div>
+        <div class="line"><span class="gain">매도 1</span><strong>44.30</strong><span>1,200주</span></div>
+        <div class="line rule"><strong>최우선 호가 차이</strong><strong class="good">0.10 USD</strong></div>
+        <div class="line rule"><span class="loss">매수 1</span><strong>44.20</strong><span>1,800주</span></div>
+        <div class="line"><span class="loss">매수 2</span><strong>44.10</strong><span>1,300주</span></div>
+        <p>표시 잔량　매도 2,100주 · 매수 3,100주</p>
+        <details><summary>연결 시세에 호가가 없으면</summary><p class="warn">호가 자료가 없습니다.</p><p>확인할 수 있는 현재가만 남깁니다. 누락된 호가 차이나 잔량은 산출하지 않습니다.</p></details>
+        </div>
+      </div>
+    </figure>
+  </section>
+  <section class="pair" id="d4">
+    <div><span class="ordinal">D4　/　체결 탐색</span><h2>최근 체결에서 조건에 맞는 건 찾기</h2><p>체결 방향과 수량으로 좁힌 범위의 건수와 거래대금을 계산합니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen">
+        <div class="panel">
+        <div class="line"><strong>체결</strong><small>데모 데이터</small></div>
+        <div class="line"><span>13:30:02</span><strong class="loss">44.10</strong><span>80</span></div>
+        <div class="line"><span>13:30:01</span><strong class="gain">44.20</strong><span>100</span></div>
+        <p class="warn">시각의 지역이 표시되지 않고, 연결이 끊겨도 이전 체결이 남습니다.</p>
+        </div>
+      </div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen">
+        <div class="panel">
+        <div class="line"><strong>SOXL · AMEX</strong><small>데모 체결</small></div>
+        <div class="tags"><span class="tag chosen">전체 2</span><span class="tag">상승 1</span><span class="tag">하락 1</span></div>
+        <div class="line"><span>수량 합계</span><strong>180주</strong></div>
+        <div class="line"><span>거래대금</span><strong>7,948.00 USD</strong></div>
+        <small>2026.06.03 · 한국 시간 KST</small>
+        <div class="line"><span>22:30:02</span><strong class="loss">하락 44.10</strong><span>80주</span></div>
+        <div class="line"><span>22:30:01</span><strong class="gain">상승 44.20</strong><span>100주</span></div>
+        <div class="action">목록 멈추기</div>
+        <details><summary>집계에 들어가는 거래</summary><p>도착 순서로 최근 200건 안에서 조건에 맞는 체결만 셉니다. 최소 수량 100주로 바꾸면 1건, 4,420.00 USD입니다. 연결이 끊기면 이전 값과 합계를 지웁니다.</p></details>
+        </div>
+      </div>
+    </figure>
+  </section>
+  <section class="pair" id="d5">
+    <div><span class="ordinal">D5　/　가격 기록</span><h2>선택한 봉과 직전 종가 대조</h2><p>시가·고가·저가·종가·거래량과 가격 변화를 한 거래일 단위로 확인합니다.</p></div>
+    <figure><figcaption>기존</figcaption>
+      <div class="screen">
+        <div class="panel">
+        <div class="line"><strong>SOXL · 1D</strong><small>일봉 2개</small></div>
+        <div class="line"><span>고가 44.60</span><span>저가 40.70</span></div>
+        <div class="line"><span>MA5</span><strong>43.00</strong></div>
+        <p class="warn">일봉 두 개의 평균이 다섯 개의 평균으로 표시됩니다.</p>
+        </div>
+      </div>
+    </figure>
+    <figure><figcaption>변경</figcaption>
+      <div class="screen">
+        <div class="panel">
+        <div class="line"><strong>SOXL · AMEX</strong><small>1D · 일봉 2개</small></div>
+        <div class="line"><span>2026.06.02</span><strong class="good">2 / 2</strong></div>
+        <div class="line"><span>시가 41.80</span><span>고가 44.60</span></div>
+        <div class="line"><span>저가 41.40</span><strong>종가 44.20</strong></div>
+        <div class="track" aria-hidden="true"><span style="width:87.5%"></span></div>
+        <div class="line"><span>직전 종가 41.80</span><strong class="gain">+5.74%</strong></div>
+        <div class="line"><span>거래량</span><strong>980,000주</strong></div>
+        <div class="tags"><span class="tag">이전</span><span class="tag chosen">최신</span></div>
+        <details><summary>평균을 표시하는 조건</summary><p>5개 봉이 모인 시점부터 MA5를 계산합니다. 현재는 일봉 두 개라서 계산을 보류합니다. 한 개만 도착하면 가격 수치를 확인할 수 있습니다.</p></details>
+        </div>
+      </div>
+    </figure>
+  </section>
+</main>
+<footer><span>동파 Open · 합성 시나리오</span><a href="#top">맨 위로 ↑</a></footer>
+</body>
+</html>
