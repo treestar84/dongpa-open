@@ -5,8 +5,7 @@ import 'package:trade_bot/domain/dongpa/dongpa_config.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_operating_state.dart';
 import 'package:trade_bot/data/orders/lifecycle_tracked_broker_repository.dart';
 import 'package:trade_bot/data/orders/tracked_order_store.dart';
-import 'package:trade_bot/domain/orders/order_account_scope.dart';
-import 'package:trade_bot/domain/broker/broker_types.dart';
+import 'support/account_scope_fixture.dart';
 import 'package:trade_bot/domain/orders/order_lifecycle.dart';
 import 'package:trade_bot/domain/orders/order_reconciliation.dart';
 import 'package:trade_bot/presentation/history/order_lifecycle_card.dart';
@@ -48,6 +47,13 @@ Future<void> _pump(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        ...accountIdentityFixture(
+          clock: () => DateTime(2026, 5, 15),
+          scope: liveScope,
+        ),
+        recentCancellationsProvider.overrideWith((_) async => []),
+        if (legacyStore == null)
+          legacyOrderReviewProvider.overrideWith((_) async => null),
         orderPlanSourceProvider.overrideWith(
           (ref, id) async => (
             line: const DongpaOperatingLine(
@@ -69,13 +75,6 @@ Future<void> _pump(
           trackedOrderStoreProvider.overrideWithValue(legacyStore),
           legacyOrderReviewProvider.overrideWith(
             (ref) => legacyStore.pendingLegacyReview(),
-          ),
-          orderAccountScopeProvider.overrideWith(
-            (ref) async => const OrderAccountScope(
-              broker: BrokerId.kis,
-              accountId: 'test-scope',
-              environment: 'live',
-            ),
           ),
         ],
       ],
@@ -196,6 +195,25 @@ void main() {
     expect(store.selected, {'ord-submitted'});
     expect(find.byKey(const ValueKey('review-legacy-orders')), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('이전 기록 대조 중 원장 교체 시 이미 선택한 기록과 이관 동작을 버린다', (tester) async {
+    final store = _LegacyStore();
+    await _pump(tester, const [], legacyStore: store);
+    final button = find.byKey(const ValueKey('review-legacy-orders'));
+    final c = ProviderScope.containerOf(tester.element(button), listen: false);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(CheckboxListTile));
+    final refreshing = c.refresh(trackedOrdersProvider);
+    expect(refreshing.isLoading, isTrue);
+    await tester.pumpAndSettle();
+    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(find.text('계좌 대조 완료'), findsNothing);
+    expect(find.textContaining('주문 기록이 변경'), findsOneWidget);
+    await tester.tap(find.text('닫기'));
+    await tester.pumpAndSettle();
+    expect(store.selected, isNull);
   });
 
   testWidgets('이전 기록 검토 취소는 이관하지 않는다', (tester) async {

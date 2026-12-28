@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/date_format.dart';
+import '../../core/broker_fields.dart';
+import '../../domain/orders/order_audit_query.dart';
 import '../design_system/ds_motion.dart';
 import '../design_system/ds_tokens.dart';
 import 'package:go_router/go_router.dart';
@@ -13,6 +15,7 @@ import '../../domain/broker/broker_types.dart';
 import '../../data/orders/tracked_order_store.dart';
 import '../../domain/orders/order_reconciliation.dart';
 import '../../providers/broker_provider.dart';
+import '../../providers/account_display_provider.dart';
 import '../../providers/orders_provider.dart';
 import '../theme/colors.dart';
 import '../operations/cancel_status_dialog.dart';
@@ -21,7 +24,7 @@ import '../widgets/section_card.dart';
 /// 실경로 주문 생명주기 카드. 최근 추적 주문(시각·방향·method·현재 phase
 /// 배지·전이 요약)을 보여준다. 거절 주문에는 검증된 가격 근거의 유무를 표시한다. 추적 기록이 없으면
 /// [SizedBox.shrink]로 접혀 기존 감사 화면이 불변이다.
-class OrderLifecycleCard extends ConsumerStatefulWidget {
+class OrderLifecycleCard extends ConsumerWidget {
   const OrderLifecycleCard({
     super.key,
     this.showEmpty = false,
@@ -34,11 +37,46 @@ class OrderLifecycleCard extends ConsumerStatefulWidget {
   final String? orderId, dongpaDay;
   final List<String> noticeOrders;
   @override
-  ConsumerState<OrderLifecycleCard> createState() => _OrderLifecycleCardState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final generation = (
+      ref.watch(orderAccountScopeProvider.future),
+      ref.watch(trackedOrdersProvider.future),
+      ref.watch(legacyOrderReviewProvider.future),
+    );
+    return _JournalBody(
+      key: ValueKey((
+        generation,
+        initialUnconfirmed,
+        orderId,
+        dongpaDay,
+        Object.hashAll(noticeOrders),
+      )),
+      source: this,
+      generation: generation,
+    );
+  }
 }
 
-class _OrderLifecycleCardState extends ConsumerState<OrderLifecycleCard> {
-  late String filter = widget.initialUnconfirmed ? '접수 미확인' : '전체';
+// A new account or a new ledger disposes transient controls and expansions.
+class _JournalBody extends ConsumerStatefulWidget {
+  const _JournalBody({
+    super.key,
+    required this.source,
+    required this.generation,
+  });
+  final OrderLifecycleCard source;
+  final Object generation;
+  @override
+  ConsumerState<_JournalBody> createState() => _JournalBodyState();
+}
+
+class _JournalBodyState extends ConsumerState<_JournalBody> {
+  final _bucket = PageStorageBucket();
+  late AuditStatus filter = widget.source.initialUnconfirmed
+      ? AuditStatus.unconfirmed
+      : AuditStatus.all;
+  OrderSide? side;
+  bool? reservation;
   final search = TextEditingController();
   int limit = 10;
   @override
@@ -47,41 +85,78 @@ class _OrderLifecycleCardState extends ConsumerState<OrderLifecycleCard> {
     super.dispose();
   }
 
-  void setCriteria(String nextFilter) => setState(() {
-    filter = nextFilter;
+  void _change(VoidCallback update) => setState(() {
+    update();
     limit = 10;
   });
-  bool _matches(TrackedOrder order, String query) {
-    if (query.isEmpty) return true;
-    return [
-      order.id,
-      order.orderNo,
-      order.reservationReceiptNo,
-      order.symbol,
-      order.strategyId,
-      if (order.strategyId != null) strategyLabel(order.strategyId!),
-      order.tradingDate,
-      displayTradingDate(order.tradingDate),
-    ].whereType<String>().any((field) => field.toLowerCase().contains(query));
+
+  void _reset() => _change(() {
+    filter = AuditStatus.all;
+    side = null;
+    reservation = null;
+    search.clear();
+  });
+
+  bool _current() {
+    if (!mounted) return false;
+    final account = ref.read(orderAccountScopeProvider);
+    final ledger = ref.read(trackedOrdersProvider);
+    final legacy = ref.read(legacyOrderReviewProvider);
+    return !account.isLoading &&
+        !account.hasError &&
+        account.asData?.value != null &&
+        !ledger.isLoading &&
+        !ledger.hasError &&
+        !legacy.isLoading &&
+        !legacy.hasError &&
+        widget.generation ==
+            (
+              ref.read(orderAccountScopeProvider.future),
+              ref.read(trackedOrdersProvider.future),
+              ref.read(legacyOrderReviewProvider.future),
+            );
   }
 
   @override
   Widget build(BuildContext context) {
+    final source = widget.source;
+    final account = ref.watch(orderAccountScopeProvider);
     final ordersAsync = ref.watch(trackedOrdersProvider);
     final legacyAsync = ref.watch(legacyOrderReviewProvider);
-    final legacy = legacyAsync.isLoading ? null : legacyAsync.asData?.value;
-    final loadFailed = ordersAsync.hasError || legacyAsync.hasError;
-    final orders = ordersAsync.maybeWhen(
-      data: (v) => v,
-      orElse: () => const <TrackedOrder>[],
-    );
-    final cancels = ref.watch(recentCancellationsProvider);
-    final cancelRows = cancels.isLoading
-        ? const []
-        : cancels.asData?.value ?? const [];
-    final cancelAccount = cancelRows.isEmpty
+    final loading =
+        account.isLoading || ordersAsync.isLoading || legacyAsync.isLoading;
+    final loadFailed =
+        account.hasError || ordersAsync.hasError || legacyAsync.hasError;
+    final scope = account.isLoading || account.hasError
         ? null
-        : ref.watch(activeBrokerRepositoryProvider).asData?.value;
+        : account.asData?.value;
+    final ready = !loading && !loadFailed && scope != null;
+    final legacy =
+        scope != null && !legacyAsync.isLoading && !legacyAsync.hasError
+        ? legacyAsync.asData?.value
+        : null;
+    final canReview =
+        ready &&
+        legacy != null &&
+        ref.watch(accountDisplayProvider).scope?.key == scope.key;
+    final orders = ready ? ordersAsync.requireValue : const <TrackedOrder>[];
+    final cancels = ref.watch(recentCancellationsProvider);
+    final cancelRows = scope == null || cancels.isLoading || cancels.hasError
+        ? const <Map<String, Object?>>[]
+        : cancels.requireValue;
+    final broker = cancelRows.isEmpty
+        ? null
+        : ref.watch(activeBrokerRepositoryProvider);
+    final candidate = broker == null || broker.isLoading || broker.hasError
+        ? null
+        : broker.asData?.value;
+    final cancelAccount =
+        candidate != null &&
+            candidate.brokerId == scope?.broker &&
+            !candidate.isMock &&
+            scope?.environment == 'live'
+        ? candidate
+        : null;
     final auditFailure = ref.watch(orderAuditFailureProvider);
     // 재시작 대사 결과 — 위험/주의 델타(matched 제외)나 대사 불가만 표면화한다.
     final reconcileReport = ref.watch(lastReconcileReportProvider);
@@ -92,8 +167,12 @@ class _OrderLifecycleCardState extends ConsumerState<OrderLifecycleCard> {
               .toList(growable: false);
     final showReconcile =
         reconcileFindings.isNotEmpty || (reconcileReport?.queryFailed ?? false);
-    if (!widget.showEmpty &&
-        widget.orderId == null &&
+    final focused =
+        source.orderId != null ||
+        source.noticeOrders.isNotEmpty ||
+        source.dongpaDay != null;
+    if (!source.showEmpty &&
+        !focused &&
         orders.isEmpty &&
         cancelRows.isEmpty &&
         !cancels.hasError &&
@@ -104,181 +183,198 @@ class _OrderLifecycleCardState extends ConsumerState<OrderLifecycleCard> {
       return const SizedBox.shrink();
     }
 
-    final query = search.text.trim().toLowerCase();
-    final focused =
-        widget.orderId != null ||
-        widget.noticeOrders.isNotEmpty ||
-        widget.dongpaDay != null;
+    final query = OrderAuditQuery(
+      text: search.text,
+      status: filter,
+      side: side,
+      reservation: reservation,
+    );
+    final noticeIds = source.noticeOrders.toSet();
     final visible = orders
         .where((o) {
-          if (widget.orderId != null) return o.id == widget.orderId;
-          if (widget.noticeOrders.isNotEmpty) {
-            return widget.noticeOrders.contains(o.id);
-          }
-          if (widget.dongpaDay != null) {
-            return o.tradingDate == widget.dongpaDay &&
+          if (source.orderId != null) return o.id == source.orderId;
+          if (noticeIds.isNotEmpty) return noticeIds.contains(o.id);
+          if (source.dongpaDay != null) {
+            return recordedAuditDay(o) == source.dongpaDay &&
                 o.strategyId == 'dongpa_soxl';
           }
-          if (!_matches(o, query)) return false;
-          return switch (filter) {
-            '진행 중' =>
-              o.phase == OrderPhase.submitted ||
-                  o.phase == OrderPhase.partiallyFilled,
-            '접수 미확인' => o.awaitingReceipt,
-            '확인 필요' =>
-              o.awaitingReceipt ||
-                  o.phase == OrderPhase.rejected ||
-                  o.phase == OrderPhase.expired,
-            _ => true,
-          };
+          return query.matches(o);
         })
         .toList(growable: false);
-    return SectionCard(
-      title: '주문 생명주기',
-      child: Column(
-        key: const ValueKey('order-lifecycle-card'),
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (orders.isNotEmpty && widget.dongpaDay == null)
-            ref
-                .watch(orderCashReservationsProvider)
-                .when(
-                  loading: () => const Text('매수 예약금 확인 중…'),
-                  error: (_, _) =>
-                      const Text('매수 예약금을 읽지 못했습니다. 새 주문 전 저장 상태를 확인하세요.'),
-                  data: (held) => held.isEmpty
-                      ? const SizedBox.shrink()
-                      : ExpansionTile(
-                          key: const PageStorageKey('order-cash-reservations'),
-                          tilePadding: EdgeInsets.zero,
-                          title: Text(
-                            '매수 원금 예약 ${held.length}건 · USD ${(held.values.fold<int>(0, (a, b) => a + b) / 100).toStringAsFixed(2)}',
-                          ),
-                          children: const [
-                            Text(
-                              '미체결·결과불명 예약은 유지합니다. 전량 체결 확인 뒤 다음 매수의 자금 재조회에서 반영합니다. 브로커 주문가능금액에서도 차감되어 있을 수 있습니다.',
+    return PageStorage(
+      bucket: _bucket,
+      child: SectionCard(
+        title: '주문 생명주기',
+        child: Column(
+          key: const ValueKey('order-lifecycle-card'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (orders.isNotEmpty && source.dongpaDay == null)
+              ref
+                  .watch(orderCashReservationsProvider)
+                  .when(
+                    skipLoadingOnRefresh: false,
+                    skipLoadingOnReload: false,
+                    loading: () => const Text('매수 예약금 확인 중…'),
+                    error: (_, _) =>
+                        const Text('매수 예약금을 읽지 못했습니다. 새 주문 전 저장 상태를 확인하세요.'),
+                    data: (held) => held.isEmpty
+                        ? const SizedBox.shrink()
+                        : ExpansionTile(
+                            key: const PageStorageKey(
+                              'order-cash-reservations',
                             ),
-                          ],
-                        ),
-                ),
-          if (cancels.hasError)
-            const Text('취소 요청 기록을 읽지 못했습니다. 증권사의 원주문과 잔여 수량을 확인하세요.'),
-          if (!focused && cancelRows.isNotEmpty)
-            ExpansionTile(
-              key: const PageStorageKey('recent-cancel-requests'),
-              title: Text('최근 취소 요청 ${cancelRows.length}건'),
-              children: [
-                for (final row in cancelRows)
-                  ListTile(
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: cancelAccount == null
-                        ? null
-                        : () => showCancelStatus(context, cancelAccount, (
-                            date: row['trade_date'] as String,
-                            exchange: row['exchange'] as String,
-                            symbol: row['symbol'] as String,
-                            orderNo: row['order_no'] as String,
-                          ), receipt: row['receipt'] as String?),
-                    title: Text(
-                      "${row['symbol']} · 원주문 ${row['order_no']} · ${row['quantity']}주",
-                    ),
-                    subtitle: Text(
-                      "${row['trade_date']} · ${row['receipt'] == null ? '결과 확인 중' : '취소 접수 · ${row['receipt']}'} · 체결·잔여 수량은 계좌에서 확인",
-                    ),
+                            tilePadding: EdgeInsets.zero,
+                            title: Text(
+                              '매수 원금 예약 ${held.length}건 · USD ${(held.values.fold<int>(0, (a, b) => a + b) / 100).toStringAsFixed(2)}',
+                            ),
+                            children: const [
+                              Text(
+                                '미체결·결과불명 예약은 유지합니다. 전량 체결 확인 뒤 다음 매수의 자금 재조회에서 반영합니다. 브로커 주문가능금액에서도 차감되어 있을 수 있습니다.',
+                              ),
+                            ],
+                          ),
                   ),
-              ],
-            ),
-          if (loadFailed)
-            const Text(
-              '주문 기록을 읽지 못했습니다. 저장 상태와 계좌 설정을 확인하세요.',
-              key: ValueKey('order-journal-load-error'),
-              style: TextStyle(color: AppColors.statusError),
-            ),
-          if (legacy != null) ...[
-            Text('계좌 미확인 이전 주문 ${legacy.orders.length}건 · 검토 전 신규 주문 차단'),
-            OutlinedButton(
-              key: const ValueKey('review-legacy-orders'),
-              onPressed: () => _reviewLegacy(context, ref, legacy),
-              child: const Text('이전 기록의 계좌 확인'),
-            ),
-          ],
-          if (auditFailure != null) ...[
-            Container(
-              key: const ValueKey('order-audit-failure-warning'),
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: AppColors.statusError.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: AppColors.statusError.withValues(alpha: 0.4),
-                ),
-              ),
-              child: Text(
-                '주문 감사기록 저장에 실패했습니다. 브로커 체결·미체결 내역을 '
-                '직접 확인하세요. (${auditFailure.orderId})',
-                style: const TextStyle(
-                  color: AppColors.statusError,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ],
-          if (showReconcile) ...[
-            _ReconcileBanner(
-              report: reconcileReport!,
-              findings: reconcileFindings,
-            ),
-          ],
-          if (widget.dongpaDay != null && !ordersAsync.isLoading && !loadFailed)
-            Text(
-              '미국 ${displayTradingDate(widget.dongpaDay)} · 동파 SOXL 주문 ${visible.length}건',
-            ),
-          if (widget.noticeOrders.isNotEmpty)
-            Text('알림의 주문 ${visible.length} / ${widget.noticeOrders.length}건'),
-          if (focused)
-            TextButton(
-              onPressed: () =>
-                  GoRouter.of(context).go('/dashboard?section=orders'),
-              child: const Text('전체 주문 보기'),
-            )
-          else if (orders.isNotEmpty) ...[
-            TextField(
-              key: const ValueKey('audit-order-search'),
-              controller: search,
-              autocorrect: false,
-              enableSuggestions: false,
-              textInputAction: TextInputAction.search,
-              onChanged: (_) => setCriteria(filter),
-              decoration: InputDecoration(
-                labelText: '주문 검색',
-                hintText: '종목·주문번호·전략·거래일',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: query.isEmpty && search.text.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: '검색어 지우기',
-                        icon: const Icon(Icons.close),
-                        onPressed: () {
-                          search.clear();
-                          setCriteria(filter);
-                        },
+            if (cancels.hasError)
+              const Text('취소 요청 기록을 읽지 못했습니다. 증권사의 원주문과 잔여 수량을 확인하세요.'),
+            if (!focused && cancelRows.isNotEmpty)
+              ExpansionTile(
+                key: const PageStorageKey('recent-cancel-requests'),
+                title: Text('최근 취소 요청 ${cancelRows.length}건'),
+                children: [
+                  for (final row in cancelRows)
+                    ListTile(
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: cancelAccount == null || !ready
+                          ? null
+                          : () {
+                              if (!_current() ||
+                                  !identical(
+                                    broker,
+                                    ref.read(activeBrokerRepositoryProvider),
+                                  ) ||
+                                  !identical(
+                                    cancels,
+                                    ref.read(recentCancellationsProvider),
+                                  )) {
+                                return;
+                              }
+                              showCancelStatus(
+                                context,
+                                cancelAccount,
+                                (
+                                  date: row['trade_date'] as String,
+                                  exchange: row['exchange'] as String,
+                                  symbol: row['symbol'] as String,
+                                  orderNo: row['order_no'] as String,
+                                ),
+                                receipt: row['receipt'] as String?,
+                              );
+                            },
+                      title: Text(
+                        "${row['symbol']} · 원주문 ${row['order_no']} · ${row['quantity']}주",
                       ),
+                      subtitle: Text(
+                        "${row['trade_date']} · ${row['receipt'] == null ? '결과 확인 중' : '취소 접수 · ${row['receipt']}'} · 체결·잔여 수량은 계좌에서 확인",
+                      ),
+                    ),
+                ],
               ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              children: [
-                for (final label in ['전체', '진행 중', '확인 필요', '접수 미확인'])
-                  ChoiceChip(
-                    label: Text(label),
-                    selected: filter == label,
-                    onSelected: (_) => setCriteria(label),
+            if (loadFailed)
+              const Text(
+                '주문 기록을 읽지 못했습니다. 저장 상태와 계좌 설정을 확인하세요.',
+                key: ValueKey('order-journal-load-error'),
+                style: TextStyle(color: AppColors.statusError),
+              ),
+            if (legacy != null) ...[
+              Text('계좌 미확인 이전 주문 ${legacy.orders.length}건 · 검토 전 신규 주문 차단'),
+              OutlinedButton(
+                key: const ValueKey('review-legacy-orders'),
+                onPressed: canReview
+                    ? () => _reviewLegacy(context, ref, legacy)
+                    : null,
+                child: const Text('이전 기록의 계좌 확인'),
+              ),
+            ],
+            if (auditFailure != null) ...[
+              Container(
+                key: const ValueKey('order-audit-failure-warning'),
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.statusError.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: AppColors.statusError.withValues(alpha: 0.4),
                   ),
-              ],
-            ),
+                ),
+                child: Text(
+                  '주문 감사기록 저장에 실패했습니다. 브로커 체결·미체결 내역을 '
+                  '직접 확인하세요. (${auditFailure.orderId})',
+                  style: const TextStyle(
+                    color: AppColors.statusError,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+            if (showReconcile) ...[
+              _ReconcileBanner(
+                report: reconcileReport!,
+                findings: reconcileFindings,
+              ),
+            ],
+            if (ready && source.dongpaDay != null)
+              Text(
+                '미국 ${displayTradingDate(source.dongpaDay)} · 동파 SOXL 주문 ${visible.length}건',
+              ),
+            if (ready && source.noticeOrders.isNotEmpty)
+              Text('알림의 주문 ${visible.length} / ${source.noticeOrders.length}건'),
+            if (focused)
+              TextButton(
+                onPressed: () =>
+                    GoRouter.of(context).go('/dashboard?section=orders'),
+                child: const Text('전체 주문 보기'),
+              )
+            else if (orders.isNotEmpty) ...[
+              _AuditFilters(
+                search: search,
+                status: filter,
+                side: side,
+                reservation: reservation,
+                onSearch: () => _change(() {}),
+                onStatus: (next) => _change(() => filter = next),
+                onSide: (next) => _change(() => side = next),
+                onReservation: (next) => _change(() => reservation = next),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '원장 전체 ${orders.length}건 · 결과 ${visible.length}건',
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
+              if (query.filtered)
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    onPressed: _reset,
+                    icon: const Icon(Icons.restart_alt),
+                    label: const Text('검색·필터 초기화'),
+                  ),
+                ),
+            ],
+            if (loading)
+              const Text('계좌 주문 기록 조회 중…')
+            else if (!loadFailed && scope == null)
+              const Text('계좌를 연결하면 해당 주문 원장을 확인할 수 있습니다.')
+            else if (ready && visible.isEmpty)
+              Text(
+                focused
+                    ? '현재 선택한 계좌에서 해당 주문을 찾을 수 없습니다.'
+                    : query.filtered
+                    ? '검색 조건과 일치하는 주문이 없습니다.'
+                    : '해당하는 실전 주문 기록이 없습니다.',
+              ),
             if (visible.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
@@ -287,44 +383,23 @@ class _OrderLifecycleCardState extends ConsumerState<OrderLifecycleCard> {
                   style: DsTextStyles.body,
                 ),
               ),
+            for (final order in visible.take(limit))
+              _OrderRow(
+                key: ValueKey(order.id),
+                order: order,
+                isCurrent: _current,
+                showDetails:
+                    source.orderId != null || source.noticeOrders.length == 1,
+              ),
+            if (visible.length > limit)
+              OutlinedButton.icon(
+                key: const ValueKey('audit-show-more'),
+                onPressed: () => setState(() => limit += 10),
+                icon: const Icon(Icons.expand_more),
+                label: const Text('다음 주문 더 보기'),
+              ),
           ],
-          if (ordersAsync.isLoading)
-            const Text('계좌 주문 기록 조회 중…')
-          else if (!loadFailed && visible.isEmpty)
-            Text(
-              focused
-                  ? '현재 선택한 계좌에서 해당 주문을 찾을 수 없습니다.'
-                  : query.isNotEmpty
-                  ? '검색 조건과 일치하는 주문이 없습니다.'
-                  : filter != '전체'
-                  ? '$filter 주문이 없습니다.'
-                  : '해당하는 실전 주문 기록이 없습니다.',
-            ),
-          if (widget.orderId == null &&
-              visible.isEmpty &&
-              (query.isNotEmpty || filter != '전체'))
-            TextButton(
-              onPressed: () {
-                search.clear();
-                setCriteria('전체');
-              },
-              child: const Text('검색·필터 초기화'),
-            ),
-          for (final order in visible.take(limit))
-            _OrderRow(
-              key: ValueKey(order.id),
-              order: order,
-              showDetails:
-                  widget.orderId != null || widget.noticeOrders.length == 1,
-            ),
-          if (visible.length > limit)
-            OutlinedButton.icon(
-              key: const ValueKey('audit-show-more'),
-              onPressed: () => setState(() => limit += 10),
-              icon: const Icon(Icons.expand_more),
-              label: const Text('다음 주문 더 보기'),
-            ),
-        ],
+        ),
       ),
     );
   }
@@ -334,76 +409,90 @@ class _OrderLifecycleCardState extends ConsumerState<OrderLifecycleCard> {
     WidgetRef ref,
     LegacyOrderReview review,
   ) async {
+    if (!_current()) return;
     final store = ref.read(trackedOrderStoreProvider);
-    final scope = ref.read(orderAccountScopeProvider.future);
-    final account = ref.read(activeBrokerConfigStatusProvider).valueOrNull;
+    final scope = ref.read(accountDisplayProvider).scope;
+    if (scope == null) return;
     final selected = <String>{};
+    bool valid() =>
+        _current() &&
+        identical(store, ref.read(trackedOrderStoreProvider)) &&
+        identical(review, ref.read(legacyOrderReviewProvider).asData?.value) &&
+        ref.read(accountDisplayProvider).scope?.key == scope.key;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setState) => AlertDialog(
-          title: const Text('현재 계좌에 속한 기록만 선택'),
-          content: SizedBox(
-            width: 420,
-            height: 360,
-            child: Column(
-              children: [
-                Text(
-                  '${account?.brokerId.displayName ?? '선택 계좌'} · '
-                  '${account?.environment ?? ''} · ${account?.accountMask ?? ''}\n'
-                  '브로커 내역과 대조해 선택하세요. 선택하지 않은 기록은 원본에 보존됩니다. '
-                  '현재 계좌 기록이 없으면 선택 없이 확인할 수 있습니다. 결과불명 주문은 이관 후에도 차단됩니다.',
+      builder: (context) => Consumer(
+        builder: (context, dialogRef, _) {
+          final display = dialogRef.watch(accountDisplayProvider);
+          final account = dialogRef.watch(activeBrokerConfigStatusProvider);
+          dialogRef.watch(legacyOrderReviewProvider);
+          dialogRef.watch(trackedOrdersProvider);
+          if (display.scope?.key != scope.key || !valid()) {
+            return AlertDialog(
+              content: const Text('계좌 또는 주문 기록이 변경되었습니다. 원장을 다시 확인하세요.'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('닫기'),
                 ),
-                const SizedBox(height: 8),
-                Expanded(
-                  child: ListView(
-                    children: [
-                      for (final order in review.orders)
-                        CheckboxListTile(
-                          value: selected.contains(order.id),
-                          onChanged: (value) => setState(() {
-                            if (value == true) {
-                              selected.add(order.id);
-                            } else {
-                              selected.remove(order.id);
-                            }
-                          }),
-                          title: Text(
-                            '${order.createdAt.toIso8601String().split('T').first} '
-                            '${order.symbol ?? '?'} ${order.side.name} ${order.qty}주',
-                          ),
-                          subtitle: Text(
-                            '주문번호 ${order.orderNo ?? '미확인'} · ${order.strategyId ?? '전략 미확인'}',
-                          ),
+              ],
+            );
+          }
+          final config = account.requireValue;
+          return StatefulBuilder(
+            builder: (context, setState) => AlertDialog(
+              title: const Text('현재 계좌에 속한 기록만 선택'),
+              content: SizedBox(
+                width: 420,
+                height: 360,
+                child: ListView(
+                  children: [
+                    Text(
+                      '${config.brokerId.displayName} · ${config.environment ?? ''} · ${config.accountMask ?? ''}\n'
+                      '브로커 내역과 대조해 선택하세요. 선택하지 않은 기록은 원본에 보존됩니다. '
+                      '현재 계좌 기록이 없으면 선택 없이 확인할 수 있습니다. 결과불명 주문은 이관 후에도 차단됩니다.',
+                    ),
+                    const SizedBox(height: 8),
+                    for (final order in review.orders)
+                      CheckboxListTile(
+                        value: selected.contains(order.id),
+                        onChanged: (value) => setState(() {
+                          if (value == true) {
+                            selected.add(order.id);
+                          } else {
+                            selected.remove(order.id);
+                          }
+                        }),
+                        title: Text(
+                          '${order.createdAt.toIso8601String().split('T').first} '
+                          '${order.symbol ?? '?'} ${order.side.name} ${order.qty}주',
                         ),
-                    ],
-                  ),
+                        subtitle: Text(
+                          '주문번호 ${hasBrokerIdentifier(order.orderNo) ? order.orderNo : '미확인'} · ${order.strategyId ?? '전략 미확인'}',
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('취소'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, valid()),
+                  child: const Text('계좌 대조 완료'),
                 ),
               ],
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('취소'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('계좌 대조 완료'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
-    if (confirmed != true || !context.mounted) return;
+    if (confirmed != true || !context.mounted || !valid()) return;
     try {
-      final reviewedScope = await scope;
-      final currentScope = await ref.read(orderAccountScopeProvider.future);
-      if (reviewedScope?.key != currentScope?.key ||
-          !identical(store, ref.read(trackedOrderStoreProvider))) {
-        throw StateError('계좌가 변경되었습니다. 다시 검토하세요.');
-      }
       await store.confirmLegacyReview(review, selected);
+      if (!context.mounted || !valid()) return;
       ref.invalidate(legacyOrderReviewProvider);
       ref.invalidate(trackedOrdersProvider);
     } catch (_) {
@@ -472,7 +561,13 @@ class _ReconcileBanner extends StatelessWidget {
 }
 
 class _OrderRow extends StatelessWidget {
-  const _OrderRow({super.key, required this.order, required this.showDetails});
+  const _OrderRow({
+    super.key,
+    required this.order,
+    required this.showDetails,
+    required this.isCurrent,
+  });
+  final bool Function() isCurrent;
 
   final TrackedOrder order;
   final bool showDetails;
@@ -522,24 +617,34 @@ class _OrderRow extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             '${order.symbol ?? '종목 미확인'} · ${order.strategyId == null ? '전략 미확인' : strategyLabel(order.strategyId!)}\n'
-            '미국 거래일 ${displayTradingDate(order.tradingDate)} · $timeLabel (기기 시각)',
+            '미국 거래일 ${displayTradingDate(recordedAuditDay(order))} · $timeLabel (기기 시각)',
             style: const TextStyle(color: AppColors.textMuted, fontSize: 11),
           ),
-          if (order.orderNo case final receipt?)
+          if (auditReason(order) case final reason?)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                reason,
+                style: const TextStyle(color: AppColors.warning, fontSize: 12),
+              ),
+            ),
+          if (order.orderNo case final receipt?
+              when hasBrokerIdentifier(receipt))
             Align(
               alignment: AlignmentDirectional.centerStart,
               child: TextButton.icon(
                 style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
                 onPressed: () async {
+                  if (!isCurrent()) return;
                   try {
                     await Clipboard.setData(ClipboardData(text: receipt));
-                    if (context.mounted) {
+                    if (context.mounted && isCurrent()) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(content: Text('주문번호를 복사했습니다.')),
                       );
                     }
                   } catch (_) {
-                    if (context.mounted) {
+                    if (context.mounted && isCurrent()) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(content: Text('주문번호를 복사할 수 없습니다.')),
                       );
@@ -554,8 +659,8 @@ class _OrderRow extends StatelessWidget {
             const Text('주문번호 미확인', style: DsTextStyles.body),
           if (order.isReservation)
             Text(
-              '예약 ${order.reservationReceiptDate ?? "미확인"}/${order.reservationReceiptNo ?? "결과불명"}'
-              ' → 실제 주문 ${order.tradingDate}/${order.orderNo ?? "연결 대기"}',
+              '예약 ${brokerDate(order.reservationReceiptDate) == null ? "미확인" : order.reservationReceiptDate}/${hasBrokerIdentifier(order.reservationReceiptNo) ? order.reservationReceiptNo : "결과불명"}'
+              ' → 실제 주문 ${recordedAuditDay(order) ?? "미확인"}/${hasBrokerIdentifier(order.orderNo) ? order.orderNo : "연결 대기"}',
               style: const TextStyle(color: AppColors.warning, fontSize: 11),
             ),
           const SizedBox(height: 4),
@@ -639,6 +744,8 @@ class _DecisionTimelineState extends State<_DecisionTimeline> {
                   ref
                       .watch(orderPlanSourceProvider(widget.order.id))
                       .when(
+                        skipLoadingOnRefresh: false,
+                        skipLoadingOnReload: false,
                         loading: () => const Text('주문 근거 조회 중…'),
                         error: (_, _) => const Text('저장된 주문 근거 조회 실패'),
                         data: (source) {
@@ -800,7 +907,9 @@ class _PhaseBadge extends StatelessWidget {
             ? (AppColors.warning, '결과 확인 중')
             : (
                 AppColors.info,
-                order.isReservation && order.orderNo == null ? '예약 접수' : '접수',
+                order.isReservation && !hasBrokerIdentifier(order.orderNo)
+                    ? '예약 접수'
+                    : '접수',
               ),
       OrderPhase.validated => (AppColors.textSecondary, '검증'),
       OrderPhase.draft => (AppColors.textMuted, '초안'),
@@ -822,6 +931,95 @@ class _PhaseBadge extends StatelessWidget {
           fontWeight: FontWeight.w700,
         ),
       ),
+    );
+  }
+}
+
+class _AuditFilters extends StatelessWidget {
+  const _AuditFilters({
+    required this.search,
+    required this.status,
+    required this.side,
+    required this.reservation,
+    required this.onSearch,
+    required this.onStatus,
+    required this.onSide,
+    required this.onReservation,
+  });
+  final TextEditingController search;
+  final AuditStatus status;
+  final OrderSide? side;
+  final bool? reservation;
+  final VoidCallback onSearch;
+  final ValueChanged<AuditStatus> onStatus;
+  final ValueChanged<OrderSide?> onSide;
+  final ValueChanged<bool?> onReservation;
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          key: const ValueKey('audit-order-search'),
+          controller: search,
+          autocorrect: false,
+          enableSuggestions: false,
+          enableIMEPersonalizedLearning: false,
+          textInputAction: TextInputAction.search,
+          onChanged: (_) => onSearch(),
+          decoration: InputDecoration(
+            labelText: '주문 검색',
+            hintText: '종목·주문번호·전략·거래일',
+            helperText: '여러 조건은 띄어쓰기로 구분하세요.',
+            helperMaxLines: 3,
+            prefixIcon: const Icon(Icons.search),
+            suffixIcon: search.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: '검색어 지우기',
+                    icon: const Icon(Icons.close),
+                    onPressed: () {
+                      search.clear();
+                      onSearch();
+                    },
+                  ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text('주문 상태', style: Theme.of(context).textTheme.labelMedium),
+        Wrap(
+          spacing: 6,
+          children: [
+            for (final value in AuditStatus.values)
+              ChoiceChip(
+                label: Text(value.label),
+                selected: status == value,
+                onSelected: (enabled) =>
+                    onStatus(enabled ? value : AuditStatus.all),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text('매매 구분과 예약 여부', style: Theme.of(context).textTheme.labelMedium),
+        Wrap(
+          spacing: 6,
+          children: [
+            for (final direction in OrderSide.values)
+              ChoiceChip(
+                label: Text(direction == OrderSide.buy ? '매수만' : '매도만'),
+                selected: side == direction,
+                onSelected: (enabled) => onSide(enabled ? direction : null),
+              ),
+            for (final reserved in [true, false])
+              ChoiceChip(
+                label: Text(reserved ? '예약 주문' : '일반 주문'),
+                selected: reservation == reserved,
+                onSelected: (enabled) =>
+                    onReservation(enabled ? reserved : null),
+              ),
+          ],
+        ),
+      ],
     );
   }
 }
