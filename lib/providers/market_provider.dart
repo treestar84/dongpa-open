@@ -134,14 +134,18 @@ final marketQuoteRepositoryProvider = Provider<MarketQuoteRepository?>((ref) {
 });
 
 final marketRealtimeClientProvider = Provider<MarketRealtimeClient>((ref) {
+  if (ref.watch(marketQuoteRepositoryProvider) != null) {
+    return const UnavailableMarketRealtimeClient();
+  }
   return FixtureMarketRealtimeClient(
+    listings: {_demoSecurity.listing},
     ticksBySymbol: _demoTicksBySymbol,
-    depthBySymbol: _demoDepthBySymbol,
+    depthBySymbol: {_demoSecurity.normalizedSymbol: _demoDepthLevels},
   );
 });
 
-/// [marketRealtimeClientProvider]는 현재 항상 고정된 데모 체결/호가 데이터를
-/// 반환한다. 실시간 시세 연동이 붙기 전까지는 항상 true.
+/// Keep the sample label even when a test injects both a quote source and a
+/// separate demonstration stream.
 final marketRealtimeIsDemoProvider = Provider<bool>((ref) {
   return ref.watch(marketRealtimeClientProvider) is FixtureMarketRealtimeClient;
 });
@@ -312,12 +316,13 @@ final class _KiwoomMarketQuoteRepository implements MarketQuoteRepository {
               change: cp.price - cp.previousClose,
               changeRate: cp.changeRate,
               volume: 0,
+              volumeReported: false,
               fetchedAt: fetchedAt,
               status: MarketDataStatus.fresh,
             ),
           ),
         );
-      } catch (error) {
+      } catch (_) {
         rows.add(
           MarketWatchItem(
             symbol: symbol,
@@ -328,9 +333,10 @@ final class _KiwoomMarketQuoteRepository implements MarketQuoteRepository {
               change: 0,
               changeRate: 0,
               volume: 0,
+              volumeReported: false,
               fetchedAt: fetchedAt,
               status: MarketDataStatus.unavailable,
-              message: error.toString(),
+              message: '키움 시세 조회 실패',
             ),
           ),
         );
@@ -458,31 +464,27 @@ const _demoDepthLevels = [
   ),
 ];
 
+// Only SOXL has a matching depth and tick example. Other demo prices
+// intentionally have no order book or tape.
+final _demoSecurity = defaultMarketSymbols.singleWhere(
+  (symbol) =>
+      symbol.normalizedSymbol == 'SOXL' && symbol.quoteExchangeCode == 'AMS',
+);
 final _demoTicksBySymbol = {
-  for (final symbol in defaultMarketSymbols.where(
-    (s) => _demoPrices.containsKey(s.normalizedSymbol),
-  ))
-    symbol.normalizedSymbol: [
-      MarketTradeTick(
-        symbol: symbol,
-        time: DateTime.utc(2026, 6, 3, 13, 30, 1),
-        price: 44.2,
-        quantity: 100,
-        direction: MarketPriceDirection.up,
-      ),
-      MarketTradeTick(
-        symbol: symbol,
-        time: DateTime.utc(2026, 6, 3, 13, 30, 2),
-        price: 44.1,
-        quantity: 80,
-        direction: MarketPriceDirection.down,
-      ),
-    ],
-};
-
-final _demoDepthBySymbol = {
-  for (final symbol in defaultMarketSymbols.where(
-    (s) => _demoPrices.containsKey(s.normalizedSymbol),
-  ))
-    symbol.normalizedSymbol: _demoDepthLevels,
+  _demoSecurity.normalizedSymbol: [
+    MarketTradeTick(
+      symbol: _demoSecurity,
+      time: DateTime.utc(2026, 6, 3, 13, 30, 1),
+      price: 44.2,
+      quantity: 100,
+      direction: MarketPriceDirection.up,
+    ),
+    MarketTradeTick(
+      symbol: _demoSecurity,
+      time: DateTime.utc(2026, 6, 3, 13, 30, 2),
+      price: 44.1,
+      quantity: 80,
+      direction: MarketPriceDirection.down,
+    ),
+  ],
 };

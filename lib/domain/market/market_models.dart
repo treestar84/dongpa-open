@@ -63,6 +63,10 @@ final class MarketChartRangePolicy {
   final int minimumBars;
 }
 
+/// The same ticker can be listed on different exchanges. Transport aliases
+/// (NASD and NASDAQ, for example) represent a single listing.
+typedef MarketListing = ({String ticker, String exchange});
+
 final class MarketSymbol {
   const MarketSymbol({
     required this.symbol,
@@ -89,6 +93,12 @@ final class MarketSymbol {
       _ => normalizedExchange,
     };
   }
+
+  MarketListing get listing =>
+      (ticker: normalizedSymbol, exchange: quoteExchangeCode);
+
+  bool get hasListing =>
+      normalizedSymbol.isNotEmpty && quoteExchangeCode.isNotEmpty;
 
   String get realtimeKey => 'D$quoteExchangeCode$normalizedSymbol';
 }
@@ -127,6 +137,7 @@ final class MarketQuote {
     required this.change,
     required this.changeRate,
     required this.volume,
+    this.volumeReported = true,
     required this.fetchedAt,
     required this.status,
     this.message,
@@ -160,6 +171,7 @@ final class MarketQuote {
       change: effectivePrice - effectivePreviousClose,
       changeRate: parsedChangeRate ?? 0,
       volume: parsedVolume ?? 0,
+      volumeReported: parsedVolume != null && parsedVolume >= 0,
       fetchedAt: fetchedAt,
       status: hasInvalidRequiredValue
           ? MarketDataStatus.unavailable
@@ -174,6 +186,17 @@ final class MarketQuote {
   final double change;
   final double changeRate;
   final int volume;
+  final bool volumeReported;
+
+  /// Keep the numeric field for callers that require a non-null integer.
+  /// A missing measurement must never be formatted or aggregated as zero.
+  int? get confirmedVolume =>
+      volumeReported &&
+          volume >= 0 &&
+          direction != MarketPriceDirection.unavailable
+      ? volume
+      : null;
+
   final DateTime fetchedAt;
   final MarketDataStatus status;
   final String? message;
@@ -303,5 +326,9 @@ double? _parseDecimal(String value) {
 }
 
 int? _parseInteger(String value) {
-  return int.tryParse(value.replaceAll(',', '').trim());
+  final raw = value.trim();
+  if (!RegExp(r'^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)$').hasMatch(raw)) {
+    return null;
+  }
+  return int.tryParse(raw.replaceAll(',', ''), radix: 10);
 }

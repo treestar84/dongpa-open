@@ -55,3 +55,17 @@ String compactInt(int value) {
   if (value >= 1000) return '${(value / 1000).toStringAsFixed(0)}K';
   return value.toString();
 }
+
+final _kstFormat = DateFormat('yyyy.MM.dd HH:mm:ss', 'en_US');
+
+String marketKst(DateTime value) =>
+    '${_kstFormat.format(value.toUtc().add(const Duration(hours: 9)))} KST';
+
+/// Preserve sub-cent prices (especially consecutive book levels).
+String marketPrice(double price) {
+  if (!price.isFinite) return '미확인';
+  if (price.abs() >= 1e15 || double.parse(price.toStringAsFixed(2)) != price) {
+    return price.toString();
+  }
+  return money(price);
+}

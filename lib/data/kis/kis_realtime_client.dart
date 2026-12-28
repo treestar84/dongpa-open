@@ -133,15 +133,31 @@ final class KisMarketRealtimeClient implements MarketRealtimeClient {
   }
 }
 
+/// A configured quote feed does not imply an order-book subscription.
+final class UnavailableMarketRealtimeClient implements MarketRealtimeClient {
+  const UnavailableMarketRealtimeClient();
+
+  @override
+  Stream<MarketRealtimeEvent> watchSymbol(MarketSymbol symbol) => Stream.value(
+    MarketRealtimeUnavailableEvent(symbol: symbol, reason: '실시간 자료 미지원'),
+  );
+
+  @override
+  Future<void> dispose() async {}
+}
+
 final class FixtureMarketRealtimeClient implements MarketRealtimeClient {
   FixtureMarketRealtimeClient({
     required Map<String, List<MarketTradeTick>> ticksBySymbol,
     required Map<String, List<MarketDepthLevel>> depthBySymbol,
+    Set<MarketListing>? listings,
   }) : _ticksBySymbol = ticksBySymbol,
-       _depthBySymbol = depthBySymbol;
+       _depthBySymbol = depthBySymbol,
+       _listings = listings == null ? null : Set.unmodifiable(listings);
 
   final Map<String, List<MarketTradeTick>> _ticksBySymbol;
   final Map<String, List<MarketDepthLevel>> _depthBySymbol;
+  final Set<MarketListing>? _listings;
   final List<String> subscribedSymbols = [];
   final List<String> unsubscribedSymbols = [];
   var isDisposed = false;
@@ -149,6 +165,14 @@ final class FixtureMarketRealtimeClient implements MarketRealtimeClient {
   @override
   Stream<MarketRealtimeEvent> watchSymbol(MarketSymbol symbol) {
     final normalizedSymbol = symbol.normalizedSymbol;
+    if (isDisposed || _listings?.contains(symbol.listing) == false) {
+      return Stream.value(
+        MarketRealtimeUnavailableEvent(
+          symbol: symbol,
+          reason: '이 종목의 데모 체결·호가 데이터가 없습니다.',
+        ),
+      );
+    }
     late final StreamController<MarketRealtimeEvent> controller;
     controller = StreamController<MarketRealtimeEvent>(
       onListen: () {

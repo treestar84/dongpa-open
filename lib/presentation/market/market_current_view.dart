@@ -2,12 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/kis/kis_realtime_client.dart';
+import '../../domain/market/market_depth.dart';
 import '../../domain/market/market_models.dart';
 import '../../providers/market_provider.dart';
 import '../theme/colors.dart';
-import '../widgets/async_value_view.dart';
 import '../widgets/status_chip.dart';
 import 'market_format.dart';
+import 'market_pins.dart';
 
 class CurrentView extends ConsumerWidget {
   const CurrentView({super.key});
@@ -16,231 +17,245 @@ class CurrentView extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final quote = ref.watch(selectedMarketQuoteProvider);
     final tape = ref.watch(selectedMarketRealtimeTapeProvider);
-    return AsyncValueView<MarketQuote?>(
-      value: quote,
-      onRetry: () => ref.invalidate(marketWatchSnapshotProvider),
-      data: (data) {
-        if (data == null) return const EmptyMarketData();
-        if (data.status != MarketDataStatus.fresh &&
-            data.status != MarketDataStatus.demo) {
-          return EmptyMarketData(
-            message:
-                '${data.symbol.normalizedSymbol} · 시세 확인 불가\n${data.message ?? '새로고침 후 다시 확인하세요.'}',
-          );
-        }
-        final depthLevels = _latestDepthLevels(tape.valueOrNull ?? const []);
-        return ListView(
-          padding: const EdgeInsets.only(bottom: 18),
-          children: [
-            _QuotePanel(quote: data),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-              child: Row(
-                children: [
-                  const Text(
-                    '호가',
-                    style: TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  if (ref.watch(marketRealtimeIsDemoProvider)) ...[
-                    const SizedBox(width: 6),
-                    const StatusChip(label: '데모 데이터', status: ChipStatus.warn),
-                  ],
-                ],
-              ),
+    final selected = ref.watch(selectedMarketSymbolProvider);
+    final mode = ref.watch(marketDataModeProvider);
+    if (quote.isLoading) return const EmptyMarketData(message: '시세 확인 중');
+    if (quote.hasError) {
+      return Center(
+        child: TextButton.icon(
+          icon: const Icon(Icons.refresh),
+          onPressed: () => ref.invalidate(marketWatchSnapshotProvider),
+          label: const Text('시세 조회 실패 · 다시 시도'),
+        ),
+      );
+    }
+    final data = quote.requireValue;
+    final known =
+        data != null &&
+        data.symbol.listing == selected.listing &&
+        data.direction != MarketPriceDirection.unavailable;
+    return ListView(
+      key: ValueKey(selected.listing),
+      padding: const EdgeInsets.only(bottom: 18),
+      children: [
+        if (known)
+          _QuotePanel(quote: data, source: mode.label)
+        else
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(
+              '${selected.normalizedSymbol} · 시세 확인 불가\n'
+              '${mode.isDemo ? '데모에 없는 종목은 KIS 연결 후 확인하세요.' : '종목과 거래소를 확인하고 다시 조회하세요.'}',
             ),
-            _DepthLadder(referencePrice: data.price, levels: depthLevels),
-          ],
-        );
-      },
+          ),
+        if (known) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 16, 12, 10),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text('호가', style: TextStyle(fontWeight: FontWeight.w800)),
+                if (ref.watch(marketRealtimeIsDemoProvider))
+                  const StatusChip(label: '데모 데이터', status: ChipStatus.warn),
+              ],
+            ),
+          ),
+          _DepthLadder(
+            tape: tape,
+            selected: selected,
+            client: ref.watch(marketRealtimeClientProvider),
+          ),
+        ],
+      ],
     );
   }
 }
 
 class _QuotePanel extends StatelessWidget {
-  const _QuotePanel({required this.quote});
-
+  const _QuotePanel({required this.quote, required this.source});
   final MarketQuote quote;
+  final String source;
 
   @override
   Widget build(BuildContext context) {
     final color = directionColor(quote.direction);
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
-      decoration: const BoxDecoration(
-        color: AppColors.surface,
-        border: Border(bottom: BorderSide(color: AppColors.border)),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.star_border, color: AppColors.textMuted, size: 20),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    final symbol = quote.symbol;
+    return ColoredBox(
+      color: AppColors.surface,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        symbol.normalizedSymbol,
+                        key: ValueKey(
+                          'market-current-symbol-${symbol.normalizedSymbol}',
+                        ),
+                        style: const TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      Text(
+                        symbol.name,
+                        style: const TextStyle(color: AppColors.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+                MarketPinButton(symbol: symbol),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 14,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
-                  quote.symbol.symbol,
-                  key: ValueKey('market-current-symbol-${quote.symbol.symbol}'),
-                  style: const TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 18,
+                  marketPrice(quote.price),
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 26,
                     fontWeight: FontWeight.w900,
                   ),
                 ),
                 Text(
-                  quote.symbol.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.textMuted,
-                    fontSize: 11,
-                  ),
+                  '${signedMoney(quote.change)}  ${signedPercent(quote.changeRate)}',
+                  style: TextStyle(color: color, fontWeight: FontWeight.w700),
                 ),
               ],
             ),
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                money(quote.price),
-                style: TextStyle(
-                  color: color,
-                  fontSize: 24,
-                  fontWeight: FontWeight.w900,
-                ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 18,
+              runSpacing: 5,
+              children: [
+                Text('전일 종가 ${marketPrice(quote.previousClose)} USD'),
+                if (quote.confirmedVolume case final volume?)
+                  Text('거래량 $volume주')
+                else
+                  const Text('거래량 미확인'),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '$source · ${symbol.quoteExchangeCode} · 조회 ${marketKst(quote.fetchedAt)}',
+              style: const TextStyle(
+                fontSize: 12,
+                color: AppColors.textSecondary,
               ),
-              Text(
-                '${signedMoney(quote.change)}  ${signedPercent(quote.changeRate)}',
-                style: TextStyle(
-                  color: color,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ],
-          ),
-        ],
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
 class _DepthLadder extends StatelessWidget {
-  const _DepthLadder({required this.referencePrice, required this.levels});
+  const _DepthLadder({
+    required this.tape,
+    required this.selected,
+    required this.client,
+  });
+  final AsyncValue<List<MarketRealtimeEvent>> tape;
+  final MarketSymbol selected;
+  final MarketRealtimeClient client;
 
-  final double referencePrice;
-  final List<MarketDepthLevel> levels;
+  Widget _notice(String message) => Padding(
+    padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
+    child: Text(
+      message,
+      style: const TextStyle(color: AppColors.textSecondary),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
-    final rows =
-        levels.isEmpty ? _fallbackDepthLevels(referencePrice) : [...levels]
-          ..sort((a, b) {
-            if (a.side != b.side) {
-              return a.side == MarketDepthSide.ask ? -1 : 1;
-            }
-            return a.level.compareTo(b.level);
-          });
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Column(
-        children: [
-          for (final row in rows)
-            _DepthRow(price: row.price, quantity: row.quantity, side: row.side),
-        ],
-      ),
+    if (client is UnavailableMarketRealtimeClient) {
+      return _notice('이 조회처는 실시간 호가를 제공하지 않습니다.');
+    }
+    if (tape.isLoading) return _notice('호가 수신 대기 중');
+    if (tape.hasError) return _notice('호가 연결 중단 · 다시 조회하세요.');
+    List<MarketDepthLevel> levels = const [];
+    for (final event in tape.requireValue.reversed) {
+      if (event.symbol.listing != selected.listing) continue;
+      if (event is MarketRealtimeUnavailableEvent) {
+        return _notice(
+          client is FixtureMarketRealtimeClient
+              ? '이 종목의 데모 호가가 없습니다.'
+              : '호가 연결 중단 · 다시 조회하세요.',
+        );
+      }
+      if (event is MarketDepthSnapshotEvent) {
+        levels = event.levels;
+        break;
+      }
+    }
+    final book = MarketDepthBook.inspect(levels);
+    if (book.issue case final issue?) {
+      return _notice(switch (issue) {
+        DepthIssue.missing => '수신한 호가가 없습니다.',
+        DepthIssue.oneSide => '매수·매도 중 한쪽 호가가 없습니다.',
+        DepthIssue.crossed => '매수 호가가 매도 호가를 초과해 표시를 보류합니다.',
+        DepthIssue.invalidLevel => '호가 단계·가격·잔량 확인이 필요합니다.',
+      });
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final item in book.asks.reversed) _DepthRow(item),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
+          child: Text(
+            '최우선 호가 차이  ${book.spread} USD',
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+        ),
+        for (final item in book.bids) _DepthRow(item),
+        _notice('표시 잔량 합계 · 매도 ${book.askQuantity}주 · 매수 ${book.bidQuantity}주'),
+      ],
     );
   }
 }
 
 class _DepthRow extends StatelessWidget {
-  const _DepthRow({
-    required this.price,
-    required this.quantity,
-    required this.side,
-  });
-
-  final double price;
-  final int quantity;
-  final MarketDepthSide side;
-
+  const _DepthRow(this.item);
+  final MarketDepthLevel item;
   @override
   Widget build(BuildContext context) {
-    final isAsk = side == MarketDepthSide.ask;
-    return Container(
-      height: 34,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        color: isAsk ? AppColors.marketAsk : AppColors.marketBid,
-        border: const Border(bottom: BorderSide(color: AppColors.border)),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              isAsk ? '매도' : '매수',
-              style: const TextStyle(color: AppColors.textMuted, fontSize: 11),
-            ),
-          ),
-          Text(
-            money(price),
-            style: TextStyle(
-              color: isAsk ? AppColors.marketUp : AppColors.marketDown,
-              fontSize: 13,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(width: 24),
-          SizedBox(
-            width: 72,
-            child: Text(
-              compactInt(quantity),
-              textAlign: TextAlign.end,
-              style: const TextStyle(
-                color: AppColors.textSecondary,
-                fontSize: 12,
+    final ask = item.side == MarketDepthSide.ask;
+    return ColoredBox(
+      color: ask ? AppColors.marketAsk : AppColors.marketBid,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          spacing: 12,
+          runSpacing: 4,
+          children: [
+            Text('${ask ? '매도' : '매수'} ${item.level}'),
+            Text(
+              marketPrice(item.price),
+              style: TextStyle(
+                color: ask ? AppColors.marketUp : AppColors.marketDown,
+                fontWeight: FontWeight.w800,
               ),
             ),
-          ),
-        ],
+            Text('${item.quantity}주'),
+          ],
+        ),
       ),
     );
   }
-}
-
-List<MarketDepthLevel> _latestDepthLevels(List<MarketRealtimeEvent> events) {
-  for (final event in events.reversed) {
-    if (event is MarketDepthSnapshotEvent) return event.levels;
-  }
-  return const [];
-}
-
-List<MarketDepthLevel> _fallbackDepthLevels(double referencePrice) {
-  final asks = [referencePrice + 0.2, referencePrice + 0.1, referencePrice];
-  final bids = [
-    referencePrice - 0.1,
-    referencePrice - 0.2,
-    referencePrice - 0.3,
-  ];
-  return [
-    for (var i = 0; i < asks.length; i++)
-      MarketDepthLevel(
-        side: MarketDepthSide.ask,
-        level: i + 1,
-        price: asks[i],
-        quantity: 900 + i * 120,
-      ),
-    for (var i = 0; i < bids.length; i++)
-      MarketDepthLevel(
-        side: MarketDepthSide.bid,
-        level: i + 1,
-        price: bids[i],
-        quantity: 1200 + i * 180,
-      ),
-  ];
 }
