@@ -2120,6 +2120,9 @@ void main() {
         ProviderScope(
           overrides: [
             confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+            orderClockProvider.overrideWithValue(
+              () => DateTime.utc(2026, 6, 9, 13),
+            ),
             // 2026-06-09(화, 거래일) 09:00 ET(프리마켓 슬롯) — UTC 13:00.
             dongpaNowProvider.overrideWith((_) => DateTime.utc(2026, 6, 9, 13)),
             dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
@@ -2200,6 +2203,9 @@ void main() {
         ProviderScope(
           overrides: [
             confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+            orderClockProvider.overrideWithValue(
+              () => DateTime.utc(2026, 6, 13, 14),
+            ),
             // 2026-06-13(토) — 주말이라 체크리스트 자체가 없다.
             dongpaNowProvider.overrideWith(
               (_) => DateTime.utc(2026, 6, 13, 14),

@@ -4,8 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/time.dart';
-import '../domain/dongpa/dongpa_sell_logic.dart';
-import '../domain/nyse/nyse_calendar_store.dart';
+import '../core/date_format.dart';
 import '../data/orders/session_checklist_store.dart';
 import '../data/persistence/paths.dart';
 import '../data/performance/daily_performance_store.dart';
@@ -15,31 +14,30 @@ import '../domain/performance/daily_performance.dart';
 import 'broker_provider.dart';
 import 'dongpa_provider.dart';
 
-/// 세션 슬롯 판정 전용 "지금"(ET). [dongpaNowProvider]는 로컬 시각이므로
-/// 여기서 ET로 변환한다 — [currentSlot]/[isTradingDay]는 항상 ET 기준.
+/// Only the presentation clock is invalidated on minute boundaries. It must
+/// never invalidate strategy calculations, quotes or account observations.
 final sessionNowEtProvider = Provider<DateTime>((ref) {
-  return toEt(ref.watch(dongpaNowProvider).toUtc());
+  return toEt(ref.watch(orderClockProvider)().toUtc());
 });
 
-/// ET 기준 오늘 날짜(시각 제거) — 체크리스트/성과 스냅샷의 날짜 키 기준.
 final sessionTradingDateProvider = Provider<DateTime>((ref) {
-  final nowEt = ref.watch(sessionNowEtProvider);
-  return DateTime(nowEt.year, nowEt.month, nowEt.day);
+  return ref.watch(
+    sessionNowEtProvider.select(
+      (now) => DateTime(now.year, now.month, now.day),
+    ),
+  );
 });
 
-/// 오늘이 거래일인지(주말·NYSE 휴장일 아님).
-final sessionIsTradingDayProvider = Provider<bool>((ref) {
-  final tradingDate = ref.watch(sessionTradingDateProvider);
-  return isTradingDay(tradingDate, NyseCalendarStore.holidays);
-});
+final sessionIsTradingDayProvider = Provider<bool>(
+  (ref) =>
+      sessionDay(ref.watch(sessionTradingDateProvider)) == SessionDay.trading,
+);
 
-/// 지금 활성 세션 슬롯(시간창 밖이거나 휴장일이면 null).
-final sessionCurrentSlotProvider = Provider<SessionSlot?>((ref) {
-  return currentSlot(ref.watch(sessionNowEtProvider));
-});
+final sessionCurrentSlotProvider = Provider<SessionSlot?>(
+  (ref) => currentSlot(ref.watch(sessionNowEtProvider)),
+);
 
-String sessionDateKey(DateTime date) =>
-    '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+String sessionDateKey(DateTime date) => dateDash(date);
 
 final sessionChecklistStoreProvider = Provider<SessionChecklistStore>((ref) {
   final broker = ref.watch(confirmedBrokerProvider.future);
@@ -96,6 +94,7 @@ Future<void> toggleSessionChecklistItem(
 final sessionPerformanceAutoRecordProvider = FutureProvider.autoDispose<void>((
   ref,
 ) async {
+  if (!ref.watch(sessionIsTradingDayProvider)) return;
   final checklist = ref.watch(sessionChecklistStoreProvider);
   final state = await ref.watch(dongpaStateProvider.future);
   final dateKey = sessionDateKey(ref.watch(sessionTradingDateProvider));

@@ -4,6 +4,10 @@
 // [DateTime]을 넘겨준다고 가정한다(기존 lib/core/us_market_hours.dart의
 // tz.TZDateTime.from(now.toUtc(), etZone) 변환 재사용 권장).
 
+import 'package:timezone/timezone.dart' as tz;
+
+import '../../core/time.dart';
+import '../../core/trading_date.dart';
 import '../nyse/nyse_calendar_store.dart';
 import 'order_lifecycle.dart';
 
@@ -14,34 +18,97 @@ enum SessionSlot { preMarket, postOpenCheck, locDeadline, postClose }
 int locReminderMinute(DateTime day) =>
     closeOrderCutoffMinute(day, method: 'LOC')! - 30;
 
-/// [nowEt]이 속한 시각의 활성 슬롯. 슬롯 시간창 밖이거나 [tradingDate]가
-/// (nowEt과 동일한 날짜로 취급) 휴장일/주말이면 null.
-SessionSlot? currentSlot(DateTime nowEt) {
-  final tradingDate = DateTime(nowEt.year, nowEt.month, nowEt.day);
-  if (tradingDate.year < 2024 ||
-      tradingDate.year > NyseCalendarStore.lastCoveredYear ||
-      NyseCalendarStore.holidays.contains(tradingDate) ||
-      tradingDate.weekday == DateTime.saturday ||
-      tradingDate.weekday == DateTime.sunday) {
-    return null;
-  }
+enum SessionDay { trading, closed, uncovered }
 
-  final minuteOfDay = nowEt.hour * 60 + nowEt.minute;
-  final close = NyseCalendarStore.closeMinute(tradingDate);
-  final reminder = locReminderMinute(tradingDate);
-  final windows = {
-    SessionSlot.preMarket: (480, 570),
-    SessionSlot.postOpenCheck: (570, 600),
-    SessionSlot.locDeadline: (reminder, reminder + 30),
-    SessionSlot.postClose: (close + 5, close + 120),
-  };
-  for (final entry in windows.entries) {
-    final (startMinute, endMinute) = entry.value;
-    if (minuteOfDay >= startMinute && minuteOfDay < endMinute) {
-      return entry.key;
+SessionDay sessionDay(DateTime date) {
+  if (date.year < 2024 || date.year > NyseCalendarStore.lastCoveredYear) {
+    return SessionDay.uncovered;
+  }
+  final day = DateTime(date.year, date.month, date.day);
+  if (day.weekday >= DateTime.saturday ||
+      NyseCalendarStore.holidays.contains(day)) {
+    return SessionDay.closed;
+  }
+  return SessionDay.trading;
+}
+
+/// Never infer a trading day outside the embedded calendar, even when the
+/// starting day is covered. Shift date labels, not 24-hour instants across DST.
+DateTime? adjacentSessionDay(DateTime date, {bool previous = false}) {
+  if (sessionDay(date) == SessionDay.uncovered) return null;
+  var day = DateTime(date.year, date.month, date.day);
+  do {
+    day = shiftCivilDate(day, previous ? -1 : 1);
+    switch (sessionDay(day)) {
+      case SessionDay.uncovered:
+        return null;
+      case SessionDay.trading:
+        return day;
+      case SessionDay.closed:
+        continue;
     }
+  } while (true);
+}
+
+typedef SessionWindow = ({SessionSlot slot, int start, int end});
+
+/// ET minutes since midnight. All windows are half open. These reminders
+/// never determine whether a particular order can be sent.
+List<SessionWindow> sessionWindows(DateTime date) {
+  if (sessionDay(date) != SessionDay.trading) return const [];
+  final close = NyseCalendarStore.closeMinute(date);
+  final reminder = locReminderMinute(date);
+  return [
+    (slot: SessionSlot.preMarket, start: 480, end: 570),
+    (slot: SessionSlot.postOpenCheck, start: 570, end: 600),
+    (slot: SessionSlot.locDeadline, start: reminder, end: reminder + 30),
+    (slot: SessionSlot.postClose, start: close + 5, end: close + 120),
+  ];
+}
+
+SessionSlot? currentSlot(DateTime nowEt) {
+  final minute = nowEt.hour * 60 + nowEt.minute;
+  for (final window in sessionWindows(nowEt)) {
+    if (minute >= window.start && minute < window.end) return window.slot;
   }
   return null;
+}
+
+DateTime sessionInstant(DateTime date, int minute) => tz.TZDateTime(
+  etZone,
+  date.year,
+  date.month,
+  date.day,
+  minute ~/ 60,
+  minute % 60,
+);
+
+/// One day of checks, or the next covered trading day during a closure.
+class SessionSchedule {
+  SessionSchedule(this.nowEt)
+    : kind = sessionDay(nowEt),
+      windows = sessionWindows(nowEt),
+      nextDay = adjacentSessionDay(nowEt);
+  final DateTime nowEt;
+  final SessionDay kind;
+  final List<SessionWindow> windows;
+  final DateTime? nextDay;
+  DateTime? get nextOpen =>
+      nextDay == null ? null : sessionInstant(nextDay!, 570);
+  SessionSlot? get active => currentSlot(nowEt);
+
+  ({SessionSlot slot, DateTime at})? get nextCheck {
+    final minute = nowEt.hour * 60 + nowEt.minute;
+    for (final window in windows) {
+      if (window.start > minute) {
+        return (slot: window.slot, at: sessionInstant(nowEt, window.start));
+      }
+    }
+    final day = nextDay;
+    if (day == null) return null;
+    final first = sessionWindows(day).first;
+    return (slot: first.slot, at: sessionInstant(day, first.start));
+  }
 }
 
 /// 체크리스트 항목 하나. [done]은 도메인 레이어에서는 항상 false로

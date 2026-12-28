@@ -6,6 +6,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
 import 'package:trade_bot/providers/dongpa_provider.dart';
+import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:trade_bot/providers/session_provider.dart';
 
 import 'support/fake_path_provider.dart';
@@ -85,7 +86,9 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         // 2026-06-13(토).
-        dongpaNowProvider.overrideWith((_) => DateTime.utc(2026, 6, 13, 14)),
+        orderClockProvider.overrideWithValue(
+          () => DateTime.utc(2026, 6, 13, 14),
+        ),
       ],
     );
     addTearDown(container.dispose);
@@ -97,8 +100,8 @@ void main() {
   test('거래일에는 7개 항목이 미완료로 시작한다', () async {
     final container = ProviderContainer(
       overrides: [
-        dongpaNowProvider.overrideWith(
-          (_) => DateTime.utc(2026, 6, 9, tradingNowUtc),
+        orderClockProvider.overrideWithValue(
+          () => DateTime.utc(2026, 6, 9, tradingNowUtc),
         ),
       ],
     );
@@ -112,8 +115,8 @@ void main() {
   test('toggleSessionChecklistItem으로 체크하면 재조회에도 유지된다', () async {
     final container = ProviderContainer(
       overrides: [
-        dongpaNowProvider.overrideWith(
-          (_) => DateTime.utc(2026, 6, 9, tradingNowUtc),
+        orderClockProvider.overrideWithValue(
+          () => DateTime.utc(2026, 6, 9, tradingNowUtc),
         ),
       ],
     );
@@ -135,8 +138,8 @@ void main() {
     () async {
       final container = ProviderContainer(
         overrides: [
-          dongpaNowProvider.overrideWith(
-            (_) => DateTime.utc(2026, 6, 9, tradingNowUtc),
+          orderClockProvider.overrideWithValue(
+            () => DateTime.utc(2026, 6, 9, tradingNowUtc),
           ),
           dongpaStateProvider.overrideWith((ref) async => _state()),
         ],
@@ -169,8 +172,8 @@ void main() {
     () async {
       final container = ProviderContainer(
         overrides: [
-          dongpaNowProvider.overrideWith(
-            (_) => DateTime.utc(2026, 6, 9, tradingNowUtc),
+          orderClockProvider.overrideWithValue(
+            () => DateTime.utc(2026, 6, 9, tradingNowUtc),
           ),
           dongpaStateProvider.overrideWith((ref) async => _state()),
         ],

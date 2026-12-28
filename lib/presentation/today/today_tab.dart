@@ -35,6 +35,7 @@ import '../../providers/today_approval_provider.dart';
 import '../widgets/order_review_action.dart';
 import 'approval_ticket.dart';
 import 'today_execution_status.dart';
+import 'session_schedule_card.dart';
 import '../theme/colors.dart';
 import '../guide/guide_entry.dart';
 import '../operations/strategy_detail_screen.dart';
@@ -75,7 +76,9 @@ class _TodayTabState extends ConsumerState<TodayTab> {
   ).whenComplete(() => _refreshing = null);
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => SessionClockHost(child: _dashboard());
+
+  Widget _dashboard() {
     final state = ref.watch(dongpaStateProvider);
     final health = ref.watch(dongpaDataHealthProvider);
     final accountSnapshot = ref.watch(accountSnapshotProvider);
@@ -97,6 +100,7 @@ class _TodayTabState extends ConsumerState<TodayTab> {
       return ListView(
         children: [
           const GuideHomeHeading(),
+          const SessionScheduleCard(),
           TodayExecutionStatus(onRefresh: _refresh),
           const _VerificationEntry(),
           AsyncValueView<DongpaState>(
@@ -188,6 +192,7 @@ class _TodayBody extends ConsumerWidget {
         padding: const EdgeInsets.only(bottom: 24),
         children: [
           const GuideHomeHeading(),
+          const SessionScheduleCard(),
           if (health != null) _DongpaDataHealthBanner(health: health!),
           if (hasReconciliationMismatch)
             _DongpaReconciliationMismatchBanner(reconciliation: reconciliation),
