@@ -44,3 +44,13 @@ DateTime? brokerDate(String? raw) {
     return null;
   }
 }
+
+/// A broker wall clock has no date or zone to infer. Preserve its precision.
+String? brokerClockLabel(String raw) {
+  if (raw.length > 8) return null;
+  final match = RegExp(
+    r'^([01][0-9]|2[0-3])(:?)([0-5][0-9])(?:\2([0-5][0-9]))?$',
+  ).firstMatch(raw);
+  if (match == null) return null;
+  return [match[1]!, match[3]!, ?match[4]].join(':');
+}

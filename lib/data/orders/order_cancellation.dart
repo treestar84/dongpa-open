@@ -1,4 +1,6 @@
 import '../../core/error.dart';
+import '../../core/broker_fields.dart';
+import '../../domain/orders/pending_identity.dart';
 import '../../core/trading_date.dart';
 import '../../domain/account/account_models.dart';
 import '../../domain/broker/broker_types.dart';
@@ -19,6 +21,7 @@ class OrderCancellationService {
   final void Function()? onChange;
   final TrackedOrderStore store;
   final DateTime Function() clock;
+  final _inFlight = <(BrokerId, String, bool, CancellationTarget)>{};
   final _attempts =
       <(BrokerId, String, bool, String?, String, String, String)>{};
 
@@ -26,6 +29,7 @@ class OrderCancellationService {
     required BrokerAccountRepository origin,
     required PendingOrder original,
     required bool Function() isCurrent,
+    String? expectedOrderId,
   }) async {
     void checkAccount() {
       if (!isCurrent()) {
@@ -34,8 +38,7 @@ class OrderCancellationService {
     }
 
     checkAccount();
-    if (original.orderNo.trim().isEmpty ||
-        (!origin.isMock && original.tradingDate == null)) {
+    if (!validPendingFields(original, mockWithoutDate: origin.isMock)) {
       throw const BusinessError('원주문번호와 미국 거래일을 확인하세요.');
     }
     final key = (
@@ -47,51 +50,45 @@ class OrderCancellationService {
       original.symbol,
       original.orderNo,
     );
-    if (!_attempts.add(key)) {
+    final target = (
+      origin.brokerId,
+      origin.accountNo,
+      origin.isMock,
+      cancellationTarget(original),
+    );
+    if (_inFlight.contains(target) || !_attempts.add(key)) {
       throw const BusinessError('이미 취소를 요청했습니다. 증권사에서 접수 결과와 잔여 수량을 확인하세요.');
     }
+    _inFlight.add(target);
     var dispatched = false;
     var claimed = false;
     try {
       final pending = await origin.getPendingOrders();
-      final matches = pending
-          .where(
-            (p) =>
-                p.orderNo == original.orderNo &&
-                p.symbol == original.symbol &&
-                p.exchange == original.exchange &&
-                p.side == original.side &&
-                (p.tradingDate == original.tradingDate ||
-                    (origin.isMock && p.tradingDate == null)) &&
-                double.tryParse(p.qty) == double.tryParse(original.qty) &&
-                p.price == original.price,
-          )
-          .toList();
-      final remaining = matches.length == 1
-          ? double.tryParse(matches.single.remainingQty)
-          : null;
-      final approved = double.tryParse(original.remainingQty);
-      final quantity = double.tryParse(original.qty);
-      if (remaining == null ||
-          !remaining.isFinite ||
-          remaining <= 0 ||
-          remaining != remaining.truncateToDouble() ||
-          approved == null ||
-          !approved.isFinite ||
-          quantity == null ||
-          !quantity.isFinite ||
-          remaining > approved ||
-          remaining > quantity) {
+      checkAccount();
+      final fresh = uniquePending(
+        pending,
+        original,
+        mockWithoutDate: origin.isMock,
+      );
+      if (fresh == null) {
         throw const BusinessError(
           '같은 원주문의 잔여 수량을 확인할 수 없습니다. 체결·정정 내역을 확인하세요.',
         );
       }
+      final remaining = exactShares(fresh.remainingQty)!;
       if (!origin.isMock) {
+        final ownership = pendingOwnership(await store.load(), original);
+        checkAccount();
+        if (!ownership.safe ||
+            (expectedOrderId != null &&
+                ownership.owner?.id != expectedOrderId)) {
+          throw const BusinessError('원주문 기록이 변경되었거나 모호합니다. 원장을 다시 확인하세요.');
+        }
         final persistence = journal;
         if (persistence == null) {
           throw const StorageError('계좌별 취소 기록 저장소가 필요합니다.');
         }
-        await persistence.claim(original, remaining.toInt(), clock());
+        await persistence.claim(original, remaining, clock());
         claimed = true;
         onChange?.call();
       }
@@ -115,7 +112,7 @@ class OrderCancellationService {
             orderNo: original.orderNo,
             symbol: original.symbol,
             exchange: original.exchange,
-            qty: remaining.toInt().toString(),
+            qty: remaining.toString(),
             price: original.price.toString(),
           );
         },
@@ -149,6 +146,8 @@ class OrderCancellationService {
       }
       // The broker may already be processing the request. Keep the session lock.
       throw const UnconfirmedOrderError();
+    } finally {
+      _inFlight.remove(target);
     }
   }
 }
