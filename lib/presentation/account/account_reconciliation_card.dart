@@ -135,8 +135,8 @@ class AccountReconciliationCard extends ConsumerWidget {
                       ref.read(dongpaOperatingCheckpointProvider),
                     ) ||
                     !identical(
-                      reconciliation,
-                      ref.read(dongpaAccountReconciliationViewProvider),
+                      result,
+                      ref.read(dongpaAccountReconciliationProvider),
                     )) {
                   return;
                 }

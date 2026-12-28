@@ -35,7 +35,7 @@ final dongpaAccountReconciliationProvider =
 
 /// Never present a previous account's comparison during refresh/error.
 final dongpaAccountReconciliationViewProvider =
-    Provider<DongpaAccountReconciliation?>((ref) {
+    Provider.autoDispose<DongpaAccountReconciliation?>((ref) {
       final value = ref.watch(dongpaAccountReconciliationProvider);
       return value.isLoading || value.hasError ? null : value.valueOrNull;
     });

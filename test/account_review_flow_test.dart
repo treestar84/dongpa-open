@@ -90,6 +90,7 @@ Future<GoRouter> _pump(
   double scale = 1,
   String? initial,
   void Function()? onFetch,
+  void Function()? onDispose,
 }) async {
   await tester.binding.setSurfaceSize(Size(width, 1350));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -123,7 +124,9 @@ Future<GoRouter> _pump(
           clock: () => _now,
           scope: mock ? mockScope : liveScope,
         ),
-        accountSnapshotProvider.overrideWith((_) async {
+        accountSnapshotProvider.overrideWith((ref) async {
+          ref.watch(orderAccountScopeProvider.future);
+          if (onDispose != null) ref.onDispose(onDispose);
           onFetch?.call();
           return _snapshot(pending, mock: mock);
         }),
@@ -218,6 +221,32 @@ void main() {
       expect(find.byKey(const ValueKey('id-a')), findsNothing);
       expect(find.textContaining('알림의 주문'), findsNothing);
       expect(find.text('전체 주문 보기'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a scoped journal link does not retain a disposed account snapshot listener',
+    (t) async {
+      var requests = 0, disposals = 0;
+      await _pump(
+        t,
+        local: [_local('A')],
+        pending: [],
+        onFetch: () => requests++,
+        onDispose: () => disposals++,
+      );
+      await _tap(t, '앱에만 있음');
+      await _tap(t, '실행 감사 열기 · record-A');
+      final c = ProviderScope.containerOf(
+        t.element(find.text('전체 주문 보기')),
+        listen: false,
+      );
+      await t.pumpAndSettle();
+      expect(disposals, 1);
+      expect(c.exists(accountSnapshotProvider), isFalse);
+      c.invalidate(orderAccountScopeProvider);
+      await t.pumpAndSettle();
+      expect(requests, 1);
     },
   );
 

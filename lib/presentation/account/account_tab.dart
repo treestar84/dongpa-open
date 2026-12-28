@@ -87,7 +87,12 @@ class _AccountTabState extends ConsumerState<AccountTab>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      // Recheck the observation, never trigger a broker call on resume.
+      // Timers may have stopped while the wall clock kept advancing.
+      // Re-arm only the observed deadline, never the broker query.
+      final snapshot = ref.read(accountReadProvider).snapshot;
+      if (snapshot != null) {
+        ref.invalidate(accountEvidenceFreshProvider(snapshot.fetchedAt));
+      }
       ref.invalidate(accountReadProvider);
     }
   }

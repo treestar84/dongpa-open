@@ -195,6 +195,38 @@ void main() {
     },
   );
 
+  testWidgets(
+    'clock advanced 100s while suspended leaves at most 20s on resume',
+    (tester) async {
+      var now = _stamp;
+      var reads = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...accountIdentityFixture(clock: () => now),
+            unknownOrderResolutionProvider.overrideWith((_) async {}),
+            accountSnapshotProvider.overrideWith((_) async {
+              reads++;
+              return current;
+            }),
+          ],
+          child: const MaterialApp(home: Scaffold(body: AccountTab())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      now = _stamp.add(const Duration(seconds: 100));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('오래된 조회'), findsNothing);
+      now = _stamp.add(const Duration(seconds: 121));
+      await tester.pump(const Duration(seconds: 21));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('오래된 조회'), findsOneWidget);
+      expect(reads, 1);
+    },
+  );
+
   for (final resume in [false, true]) {
     testWidgets('expiry without a network refresh, resume=$resume', (
       tester,
