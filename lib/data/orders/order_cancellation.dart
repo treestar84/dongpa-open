@@ -9,6 +9,10 @@ import '../broker/broker_dispatch.dart';
 import 'tracked_order_store.dart';
 import 'cancellation_journal.dart';
 
+/// In-memory acknowledgement for a mock cancellation. A null receipt means
+/// that dispatch was attempted but the broker response is not known.
+typedef MockCancelAttempt = ({String? receipt});
+
 /// Account-scoped interlock shared by the Today, strategy and pending-order views.
 class OrderCancellationService {
   OrderCancellationService(
@@ -16,14 +20,26 @@ class OrderCancellationService {
     this.clock, {
     this.journal,
     this.onChange,
+    this.onMockChange,
   });
   final CancellationJournal? journal;
   final void Function()? onChange;
+  final void Function()? onMockChange;
   final TrackedOrderStore store;
   final DateTime Function() clock;
   final _inFlight = <(BrokerId, String, bool, CancellationTarget)>{};
+  // A slot exists from the start of preflight. Only publish a result after
+  // the adapter's last dispatch check, never while it is validating itself.
   final _attempts =
-      <(BrokerId, String, bool, String?, String, String, String)>{};
+      <(BrokerId, String, bool, CancelOrderKey), MockCancelAttempt?>{};
+
+  MockCancelAttempt? mockAttempt(
+    BrokerAccountRepository origin,
+    CancelOrderKey order,
+  ) {
+    if (!origin.isMock) return null;
+    return _attempts[(origin.brokerId, origin.accountNo, true, order)];
+  }
 
   Future<CancelResult> cancel({
     required BrokerAccountRepository origin,
@@ -47,10 +63,7 @@ class OrderCancellationService {
       origin.brokerId,
       origin.accountNo,
       origin.isMock,
-      original.tradingDate,
-      original.exchange,
-      original.symbol,
-      original.orderNo,
+      cancelOrderKey(original),
     );
     final target = (
       origin.brokerId,
@@ -58,10 +71,17 @@ class OrderCancellationService {
       origin.isMock,
       cancellationTarget(original),
     );
-    if (_inFlight.contains(target) || !_attempts.add(key)) {
+    if (_inFlight.contains(target) || _attempts.containsKey(key)) {
       throw const BusinessError('이미 취소를 요청했습니다. 증권사에서 접수 결과와 잔여 수량을 확인하세요.');
     }
+    _attempts[key] = null;
     _inFlight.add(target);
+    void publishMock(String? receipt) {
+      if (!key.$3) return;
+      _attempts[key] = (receipt: receipt);
+      onMockChange?.call();
+    }
+
     var dispatched = false;
     try {
       final pending = await origin.getPendingOrders();
@@ -144,6 +164,7 @@ class OrderCancellationService {
         }
         onChange?.call();
       }
+      publishMock(result.cancelOrderNo);
       return result;
     } catch (e) {
       if (!dispatched ||
@@ -160,6 +181,7 @@ class OrderCancellationService {
         rethrow;
       }
       // The broker may already be processing the request. Keep the session lock.
+      publishMock(null);
       throw const UnconfirmedOrderError();
     } finally {
       _inFlight.remove(target);

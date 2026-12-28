@@ -129,20 +129,33 @@ final recentCancellationsProvider = FutureProvider.autoDispose(
   (ref) => ref.watch(cancellationJournalProvider).recent(),
 );
 
-final orderCancellationProvider = Provider<OrderCancellationService>((ref) {
-  var active = true;
-  ref.onDispose(() => active = false);
-  return OrderCancellationService(
-    ref.watch(trackedOrderStoreProvider),
-    ref.watch(orderClockProvider),
-    journal: ref.watch(cancellationJournalProvider),
-    onChange: () {
-      if (!active) return;
-      ref.invalidate(cancelAttemptProvider);
-      ref.invalidate(recentCancellationsProvider);
-    },
-  );
-});
+final mockCancelAttemptProvider = Provider.autoDispose
+    .family<MockCancelAttempt?, (BrokerAccountRepository, CancelOrderKey)>((
+      ref,
+      target,
+    ) {
+      final (origin, key) = target;
+      return ref.watch(orderCancellationProvider).mockAttempt(origin, key);
+    });
+
+final Provider<OrderCancellationService> orderCancellationProvider =
+    Provider<OrderCancellationService>((ref) {
+      var active = true;
+      ref.onDispose(() => active = false);
+      return OrderCancellationService(
+        ref.watch(trackedOrderStoreProvider),
+        ref.watch(orderClockProvider),
+        journal: ref.watch(cancellationJournalProvider),
+        onMockChange: () {
+          if (active) ref.invalidate(mockCancelAttemptProvider);
+        },
+        onChange: () {
+          if (!active) return;
+          ref.invalidate(cancelAttemptProvider);
+          ref.invalidate(recentCancellationsProvider);
+        },
+      );
+    });
 
 final brokerObservationStoreProvider = Provider<BrokerObservationStore>((ref) {
   final scope = ref.watch(orderAccountScopeProvider.future);

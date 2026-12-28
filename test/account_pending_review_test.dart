@@ -25,12 +25,13 @@ PendingOrder _pending({
   String number = 'P88',
   String qty = '10',
   String side = 'buy',
+  double price = 40,
 }) => PendingOrder(
   symbol: 'SOXL',
   exchange: 'AMEX',
   qty: qty,
   remainingQty: remaining,
-  price: 40,
+  price: price,
   orderTime: time,
   orderNo: number,
   tradingDate: day,
@@ -38,12 +39,13 @@ PendingOrder _pending({
 );
 TrackedOrder _order({
   String id = 'owner',
+  String method = 'LOC',
   String? day = '20261228',
   double price = 40,
   OrderPhase phase = OrderPhase.partiallyFilled,
 }) => TrackedOrder(
   id: id,
-  method: 'LOC',
+  method: method,
   phase: phase,
   createdAt: _stamp,
   orderNo: 'P88',
@@ -64,7 +66,7 @@ class _Broker extends Fake implements BrokerAccountRepository {
   @override
   bool isMock = false;
   @override
-  String get accountNo => '12345678';
+  String accountNo = '12345678';
   @override
   BrokerId get brokerId => BrokerId.kis;
   @override
@@ -127,18 +129,20 @@ class _Case {
   final broker = _Broker();
   final store = _Store();
   final journal = _Journal();
-  final target = _pending();
+  PendingOrder target = _pending();
   late List<PendingOrder> rows = [target];
   late _Broker origin = broker;
   DateTime now = _stamp;
   bool partial = false, foreign = false, failed = false;
   Completer<void>? updating;
   late ProviderContainer c;
-  Future<void> pump(WidgetTester t) async {
+  Future<void> pump(WidgetTester t, {bool mock = false}) async {
+    final scope = mock ? mockScope : liveScope;
+    if (mock) broker.isMock = true;
     await t.pumpWidget(
       ProviderScope(
         overrides: [
-          ...accountIdentityFixture(clock: () => now, scope: liveScope),
+          ...accountIdentityFixture(clock: () => now, scope: scope),
           cancellationJournalProvider.overrideWithValue(journal),
           trackedOrderStoreProvider.overrideWithValue(store),
           trackedOrdersProvider.overrideWith((_) async {
@@ -149,9 +153,9 @@ class _Case {
           activeBrokerRepositoryProvider.overrideWith((_) async => origin),
           accountSnapshotProvider.overrideWith(
             (_) async => AccountSnapshot(
-              scopeKey: foreign ? 'kis:live:other' : liveScope.key,
+              scopeKey: foreign ? 'kis:live:other' : scope.key,
               sourceToken: accountSourceToken(broker),
-              environment: 'real',
+              environment: mock ? 'mock' : 'real',
               fetchedAt: _stamp,
               balance: const AccountBalance(
                 cashUsd: 10,
@@ -166,7 +170,23 @@ class _Case {
           ),
         ],
         child: MaterialApp(
-          home: Scaffold(body: PendingOrderCancelSection.forAccount(target)),
+          home: Scaffold(
+            body: mock
+                ? Consumer(
+                    builder: (_, ref, _) {
+                      final latest = ref
+                          .watch(accountSnapshotProvider)
+                          .asData
+                          ?.value;
+                      if (latest == null) return const SizedBox.shrink();
+                      return PendingOrderCancelSection.forAccount(
+                        latest.pendingOrders.single,
+                        key: ObjectKey(latest),
+                      );
+                    },
+                  )
+                : PendingOrderCancelSection.forAccount(target),
+          ),
         ),
       ),
     );
@@ -200,6 +220,81 @@ class _Case {
 
 void main() {
   setUpAll(zones.initializeTimeZones);
+  for (final unknown in [false, true]) {
+    testWidgets(
+      'mock cancellation survives account widget replacement and refresh · unknown=$unknown',
+      (t) async {
+        final x = _Case();
+        x.broker.unknown = unknown;
+        await x.pump(t, mock: true);
+        await x.open(t);
+        await x.submit(t);
+        expect(x.broker.sent, ['2']);
+        expect(x.journal.claims, 0);
+        x.rows = [_pending(remaining: '2')];
+        x.c.invalidate(accountSnapshotProvider);
+        await t.pumpAndSettle();
+        expect(find.text('이 주문 취소 검토'), findsNothing);
+        expect(find.text('취소 결과 확인'), findsOneWidget);
+        await t.tap(find.text('취소 결과 확인'));
+        await t.pumpAndSettle();
+        expect(
+          find.text(unknown ? '취소 접수번호 미확인' : '취소 접수번호 confirmed'),
+          findsOneWidget,
+        );
+        expect(find.text('현재 미체결 2주'), findsOneWidget);
+        await t.tap(find.text('다시 조회'));
+        await t.pumpAndSettle();
+        expect(x.broker.sent, ['2']);
+        expect(x.journal.claims, 0);
+        expect(x.broker.lookups, 3);
+        final service = x.c.read(orderCancellationProvider);
+        final key = cancelOrderKey(x.target);
+        expect(service.mockAttempt(x.broker, key), isNotNull);
+        final other = _Broker()
+          ..isMock = true
+          ..accountNo = 'other';
+        expect(service.mockAttempt(other, key), isNull);
+        expect(service.mockAttempt(_Broker(), key), isNull);
+        expect(
+          service.mockAttempt(
+            x.broker,
+            cancelOrderKey(_pending(day: '20261224')),
+          ),
+          isNull,
+        );
+        await expectLater(
+          service.cancel(
+            origin: x.broker,
+            original: x.target,
+            isCurrent: () => true,
+          ),
+          throwsA(isA<BusinessError>()),
+        );
+        expect(x.broker.lookups, 3);
+        expect(x.broker.sent, ['2']);
+        x.origin = other;
+        x.c.invalidate(activeBrokerRepositoryProvider);
+        await t.pumpAndSettle();
+        expect(find.text('조회할 계좌를 다시 확인하세요.'), findsOneWidget);
+        expect(find.textContaining('취소 접수번호'), findsNothing);
+        await t.tap(find.text('닫기'));
+        await t.pumpAndSettle();
+        expect(find.text('취소 제출'), findsNothing);
+      },
+    );
+  }
+  testWidgets('MOC review never presents zero as a known execution price', (
+    t,
+  ) async {
+    final x = _Case()..target = _pending(price: 0);
+    x.store.rows = [_order(price: 0, method: 'MOC')];
+    await x.pump(t);
+    await x.open(t);
+    expect(find.textContaining('단가 미확인'), findsOneWidget);
+    expect(find.textContaining(r'$0.0'), findsNothing);
+    x.expectNoDispatch();
+  });
   for (final (description, change) in <(String, void Function(_Case))>[
     (
       'same wire target another day',

@@ -31,6 +31,9 @@ import '../theme/colors.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_chip.dart';
 
+String _priceLabel(PendingOrder order) =>
+    order.price > 0 && order.price.isFinite ? '\$${order.price}' : '단가 미확인';
+
 class PendingOrderCancelSection extends ConsumerStatefulWidget {
   const PendingOrderCancelSection({
     super.key,
@@ -88,7 +91,11 @@ class _PendingOrderCancelSectionState
               if (accountRow) {
                 dialogRef.watch(accountPendingReviewProvider(order));
               }
-              if (!origin.isMock && order.tradingDate != null) {
+              if (origin.isMock) {
+                dialogRef.watch(
+                  mockCancelAttemptProvider((origin, cancelOrderKey(order))),
+                );
+              } else if (order.tradingDate != null) {
                 dialogRef.watch(cancelAttemptProvider(cancelOrderKey(order)));
               }
               if (!valid()) {
@@ -114,7 +121,7 @@ class _PendingOrderCancelSectionState
                     ),
                     Text('주문번호 ${order.orderNo}'),
                     Text('$sideLabel ${order.symbol}·${order.exchange}'),
-                    Text('잔여 ${order.remainingQty}주 · \$${order.price}'),
+                    Text('잔여 ${order.remainingQty}주 · ${_priceLabel(order)}'),
                     if (order.tradingDate != null)
                       Text('미국 거래일 ${order.tradingDate}'),
                     Text('접수 ${brokerClockLabel(order.orderTime) ?? "미확인"}'),
@@ -209,7 +216,7 @@ class _PendingOrderCancelSectionState
     // invalidates the attempt provider, but not the evidence above.
     bool unclaimed() {
       if (!mounted || _locked.containsKey((origin, key))) return false;
-      if (origin.isMock) return true;
+      if (origin.isMock) return service.mockAttempt(origin, key) == null;
       final record = ref.read(attempt);
       return identical(generation, ref.read(attempt.future)) &&
           !record.isLoading &&
@@ -290,7 +297,11 @@ class _PendingOrderCancelSectionState
     final record = origin?.isMock == false && key.date != null
         ? ref.watch(cancelAttemptProvider(key))
         : null;
+    final mock = origin != null && origin.isMock
+        ? ref.watch(mockCancelAttemptProvider((origin, key)))
+        : null;
     final sent =
+        mock != null ||
         _locked.containsKey((origin, key)) ||
         (record != null &&
             !record.isLoading &&
@@ -321,7 +332,7 @@ class _PendingOrderCancelSectionState
         context,
         origin,
         key,
-        receipt: _locked[(origin, key)],
+        receipt: mock?.receipt ?? _locked[(origin, key)],
       );
     } else if (record?.hasError == true) {
       label = '취소 기록 다시 조회';
@@ -365,7 +376,7 @@ class _PendingOrderCancelSectionState
                   children: [
                     Text(
                       '${order.side == 'buy' ? '매수' : '매도'} '
-                      '${order.remainingQty}주 · \$${order.price}',
+                      '${order.remainingQty}주 · ${_priceLabel(order)}',
                       style: const TextStyle(
                         color: AppColors.textPrimary,
                         fontSize: 13,
