@@ -126,15 +126,7 @@ class ReviewTab extends ConsumerWidget {
                   BrokerObservationCard(key: ObjectKey(display!.scope)),
               ],
             ),
-            _ => const Column(
-              children: [
-                Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Text('동파 SOXL 계산 원장 기준 · 실제 계좌 수익률과 다를 수 있습니다.'),
-                ),
-                Expanded(child: DashboardTab()),
-              ],
-            ),
+            _ => const DashboardTab(),
           },
         ),
       ],

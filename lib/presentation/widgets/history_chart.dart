@@ -34,6 +34,7 @@ class HistoryChart extends StatefulWidget {
     this.color = AppColors.accentLight,
     this.height = 180,
     this.allowExpand = true,
+    this.inlineExpand = false,
     this.initialRange = 2,
   });
 
@@ -44,6 +45,9 @@ class HistoryChart extends StatefulWidget {
   final Color color;
   final double height;
   final bool allowExpand;
+
+  /// Keep the expanded view inside a source-scoped parent on refresh.
+  final bool inlineExpand;
   final int initialRange;
 
   @override
@@ -53,6 +57,7 @@ class HistoryChart extends StatefulWidget {
 class _HistoryChartState extends State<HistoryChart> {
   late int _range = widget.initialRange;
   double? _selectedDay;
+  bool _large = false;
   static final _date = DateFormat('yyyy.MM.dd');
 
   void _select(HistoryChartPoint point) {
@@ -62,6 +67,10 @@ class _HistoryChartState extends State<HistoryChart> {
   }
 
   void _expand() {
+    if (widget.inlineExpand) {
+      setState(() => _large = !_large);
+      return;
+    }
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -177,9 +186,14 @@ class _HistoryChartState extends State<HistoryChart> {
             ),
             if (widget.allowExpand)
               IconButton(
-                tooltip: '${widget.title} 크게 보기',
+                tooltip: _large
+                    ? '${widget.title} 축소'
+                    : '${widget.title} 크게 보기',
                 onPressed: _expand,
-                icon: const Icon(Icons.open_in_full, size: 20),
+                icon: Icon(
+                  _large ? Icons.close_fullscreen : Icons.open_in_full,
+                  size: 20,
+                ),
               ),
           ],
         ),
@@ -208,7 +222,7 @@ class _HistoryChartState extends State<HistoryChart> {
               ? () => _select(points[index + 1])
               : null,
           child: SizedBox(
-            height: widget.height,
+            height: _large ? 320 : widget.height,
             child: LayoutBuilder(
               builder: (context, constraints) {
                 void inspect(Offset position) {

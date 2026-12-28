@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
+import 'package:trade_bot/domain/broker/broker_types.dart';
+import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:trade_bot/presentation/dashboard/dashboard_tab.dart';
 import 'package:trade_bot/presentation/widgets/currency_toggle_button.dart';
 import 'package:trade_bot/providers/dongpa_provider.dart';
@@ -91,6 +93,20 @@ DongpaState _stateWithAuditRows() {
       isRenewed: true,
       compoundAmount: 70,
     ),
+    DongpaBoardRow(
+      date: '2026-06-20',
+      season: 2,
+      week: 8,
+      tradingDay: 24,
+      mode: 'AG',
+      closePrice: 34,
+      holdingQty: 25,
+      evaluationAmount: 1020,
+      cashBalance: 10093.63,
+      totalAssets: 11113.63,
+      capital: 10070,
+      isRenewed: false,
+    ),
   ];
 
   const mobileSummary = DongpaMobileSummary(
@@ -163,6 +179,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            confirmedBrokerProvider.overrideWith((ref) async => BrokerId.kis),
             dongpaStateProvider.overrideWith(
               (ref) async => _stateWithAuditRows(),
             ),
@@ -190,11 +207,13 @@ void main() {
       expect(find.text('갱신'), findsOneWidget);
       expect(find.text('손절'), findsWidgets);
 
+      await tester.ensureVisible(find.widgetWithText(ChoiceChip, '청산'));
       await tester.tap(find.widgetWithText(ChoiceChip, '청산'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('2026-06-01'), findsOneWidget);
+      expect(find.text('2026-06-01 · S2 D11 · AG'), findsOneWidget);
 
-      await tester.tap(find.textContaining('2026-06-01'));
+      await tester.ensureVisible(find.text('2026-06-01 · S2 D11 · AG'));
+      await tester.tap(find.text('2026-06-01 · S2 D11 · AG'));
       await tester.pumpAndSettle();
 
       expect(find.text('계산 근거'), findsOneWidget);
@@ -212,6 +231,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          confirmedBrokerProvider.overrideWith((ref) async => BrokerId.kis),
           dongpaStateProvider.overrideWith(
             (ref) async => _stateWithAuditRows(),
           ),
@@ -233,6 +253,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('동파 총자산 (KRW)'), findsOneWidget);
+    expect(find.textContaining('대체 환율'), findsOneWidget);
     expect(find.textContaining('₩15,003,400'), findsWidgets);
   });
 }
