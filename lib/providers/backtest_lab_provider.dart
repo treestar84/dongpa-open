@@ -524,10 +524,10 @@ class BacktestLabRunner {
             commissionRate: baseBreakout.commissionRate + extra / 10000,
           )
         : null;
-    if (isDongpaV2 && v2WeeklyRsi.isEmpty) {
-      throw BacktestV2SignalError();
-    }
     if (isDongpaV2 && coverage.canExecute) {
+      // Preserve the specific preflight reasons when execution is already
+      // blocked (for example, a missing QQQ series).
+      if (v2WeeklyRsi.isEmpty) throw BacktestV2SignalError();
       try {
         computeDongpaV2WeekModes(
           strategyPrices: [

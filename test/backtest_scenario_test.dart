@@ -972,6 +972,37 @@ void main() {
       });
     }
 
+    test('V2 주간 지표를 계산할 자료가 비어 있으면 먼저 발견한 QQQ 누락을 유지한다', () async {
+      final runner = _runnerWithFailingService();
+      final prepared = await runner.prepare(
+        scenario: BacktestScenario(
+          strategy: BacktestStrategy.dongpaV2,
+          startDate: dates[120],
+          endDate: dates[180],
+        ),
+        dongpaBaseConfig: dongpaConfig,
+        breakoutBaseConfig: breakoutConfig,
+        dongpaV2BaseSettings: _dongpaV2Settings(dates[100]),
+        dongpaPriceData: priceData.copyWith(rsiPrices: const []),
+      );
+      expect(prepared.canExecute, isFalse);
+      expect(prepared.dongpaV2WeeklyRsi, isEmpty);
+      expect(
+        prepared.coverage.issues.where((e) => e.isBlocking).map((e) => e.code),
+        contains('QQQ_SIGNAL_INCOMPLETE'),
+      );
+      await expectLater(
+        runner.execute(prepared),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'issue',
+            contains('QQQ_SIGNAL_INCOMPLETE'),
+          ),
+        ),
+      );
+    });
+
     test('V2 비지원 심볼은 네트워크 조회 전에 명확히 거부한다', () async {
       final runner = _runnerWithFailingService();
 
