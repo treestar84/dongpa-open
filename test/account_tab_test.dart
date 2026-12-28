@@ -1,3 +1,4 @@
+import 'package:timezone/data/latest.dart' as zones;
 import 'package:trade_bot/data/dongpa/dongpa_operating_store.dart';
 import 'package:trade_bot/providers/dongpa_operating_provider.dart';
 import 'support/account_scope_fixture.dart';
@@ -290,6 +291,7 @@ final _liveSnapshot = AccountSnapshot(
 );
 
 void main() {
+  setUpAll(zones.initializeTimeZones);
   testWidgets('계좌 전환 후 새 잔고를 기다리는 동안 이전 계좌 본문을 숨긴다', (t) async {
     final switched = StateProvider<bool>((_) => false);
     final next = Completer<AccountSnapshot?>();

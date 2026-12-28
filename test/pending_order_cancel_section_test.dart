@@ -1,3 +1,5 @@
+import 'package:timezone/data/latest.dart' as zones;
+import 'support/account_scope_fixture.dart';
 // 미체결 주문 취소 섹션 위젯 테스트(2026-07-26, 전략 통제 요소 감사에서 발견한
 // 격차 보완 — 돌파·bond_sgov는 취소 UI가 없었음). 심볼 필터링, 빈 목록,
 // 취소 확인/취소, 성공/실패 메시지, 심볼 중복 경고 문구를 검증한다.
@@ -80,10 +82,15 @@ class _FakeRepo implements BrokerAccountRepository {
   }
 }
 
-AccountSnapshot _snapshotWithPendingOrders(List<PendingOrder> orders) {
+AccountSnapshot _snapshotWithPendingOrders(
+  List<PendingOrder> orders, {
+  _FakeRepo? source,
+}) {
   return AccountSnapshot(
     environment: 'mock',
-    fetchedAt: DateTime(2026, 7, 26),
+    fetchedAt: DateTime.utc(2026, 11, 16, 17),
+    scopeKey: mockScope.key,
+    sourceToken: source == null ? null : accountSourceToken(source),
     balance: const AccountBalance(
       cashUsd: 10000,
       totalEvalUsd: 0,
@@ -170,6 +177,7 @@ Future<void> _pumpSection(
 }
 
 void main() {
+  setUpAll(zones.initializeTimeZones);
   testWidgets(
     'restored cancellation reads the receipt and current remaining quantity without dispatch',
     (t) async {
@@ -238,8 +246,12 @@ void main() {
           ProviderScope(
             key: ValueKey(day),
             overrides: [
+              ...accountIdentityFixture(
+                clock: () => DateTime.utc(2026, 11, 16, 17),
+              ),
               accountSnapshotProvider.overrideWith(
-                (_) async => _snapshotWithPendingOrders([pending]),
+                (_) async =>
+                    _snapshotWithPendingOrders([pending], source: repo),
               ),
               trackedOrdersProvider.overrideWith((_) async => [tracked(day)]),
               activeBrokerRepositoryProvider.overrideWith((_) async => repo),

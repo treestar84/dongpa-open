@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/orders/cancellation_journal.dart';
+import '../../core/broker_fields.dart';
 import '../../domain/broker/broker_types.dart';
 import '../../providers/broker_provider.dart';
 
@@ -14,14 +15,13 @@ final _remainingProvider = FutureProvider.autoDispose
       final orders = await repo.getPendingOrders();
       final matches = orders.where((o) => cancelOrderKey(o) == key);
       if (matches.isEmpty) return '미체결 목록에 없습니다. 최종 체결·취소 여부는 증권사 내역에서 확인하세요.';
-      final qty = double.tryParse(matches.singleOrNull?.remainingQty ?? '');
-      if (qty == null ||
-          !qty.isFinite ||
-          qty < 0 ||
-          qty != qty.truncateToDouble()) {
+      final row = matches.singleOrNull;
+      final qty = exactShares(row?.remainingQty);
+      final original = exactShares(row?.qty);
+      if (qty == null || original == null || qty > original) {
         return '잔여 수량을 확인할 수 없습니다.';
       }
-      return '현재 미체결 ${qty.toInt()}주';
+      return '현재 미체결 $qty주';
     });
 
 Future<void> showCancelStatus(
@@ -43,7 +43,9 @@ Future<void> showCancelStatus(
       final journal = same && !origin.isMock
           ? ref.watch(cancelAttemptProvider(order))
           : null;
-      final number = journal?.asData?.value?['receipt'] ?? receipt;
+      final number = journal?.isLoading == true || journal?.hasError == true
+          ? null
+          : journal?.asData?.value?['receipt'] ?? receipt;
       return AlertDialog(
         title: const Text('취소 결과 확인'),
         scrollable: true,
@@ -65,6 +67,7 @@ Future<void> showCancelStatus(
               const SizedBox(height: 8),
               pending!.when(
                 skipLoadingOnRefresh: false,
+                skipLoadingOnReload: false,
                 data: (message) => Text(message),
                 loading: () => const Text('잔여 수량 조회 중…'),
                 error: (_, _) => const Text('잔여 수량 조회 실패 · 다시 조회하세요.'),

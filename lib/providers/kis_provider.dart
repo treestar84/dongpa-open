@@ -114,6 +114,10 @@ final accountEvidenceFreshProvider = Provider.autoDispose
       return true;
     });
 
+final _accountSources = Expando<Object>();
+Object accountSourceToken(BrokerAccountRepository repo) =>
+    _accountSources[repo] ??= Object();
+
 final accountSnapshotProvider = FutureProvider.autoDispose<AccountSnapshot?>((
   ref,
 ) async {
@@ -140,6 +144,7 @@ final accountSnapshotProvider = FutureProvider.autoDispose<AccountSnapshot?>((
 
     bool matches(bool mock) => scope.environment == (mock ? 'mock' : 'live');
     UsdKrwRateInfo? quote;
+    Object? source;
     final AccountSnapshot? result;
     switch (confirmed) {
       case BrokerId.kis:
@@ -159,6 +164,7 @@ final accountSnapshotProvider = FutureProvider.autoDispose<AccountSnapshot?>((
           rateSourcePrimary: 'KIS price-detail t_rate',
           rateSourceImplied: 'KIS present-balance totals',
           onRate: (info) => quote = info,
+          onSource: (repo) => source = accountSourceToken(repo),
         );
       case BrokerId.kiwoom:
         final config = await ref.watch(kiwoomConfigProvider.future);
@@ -180,6 +186,7 @@ final accountSnapshotProvider = FutureProvider.autoDispose<AccountSnapshot?>((
           rateSourcePrimary: '키움 적용환율',
           rateSourceImplied: '키움 잔고 총액 환산',
           onRate: (info) => quote = info,
+          onSource: (repo) => source = accountSourceToken(repo),
         );
     }
     if (!active || result == null) return null;
@@ -188,6 +195,7 @@ final accountSnapshotProvider = FutureProvider.autoDispose<AccountSnapshot?>((
     return history.remember(
       result.forScope(
         scope.key,
+        sourceToken: source,
         displayUsdKrwRate: rate != null && !rate.isFallback ? rate.rate : null,
       ),
     );
@@ -207,6 +215,7 @@ Future<AccountSnapshot?> _buildAccountSnapshot({
   required String rateSourcePrimary,
   required String rateSourceImplied,
   required void Function(UsdKrwRateInfo info) onRate,
+  required void Function(BrokerAccountRepository repo) onSource,
 }) async {
   final verified = <AccountQueryPart>{};
   try {
@@ -232,6 +241,7 @@ Future<AccountSnapshot?> _buildAccountSnapshot({
 
   final repo = await repoLoader();
   if (repo == null || !isCurrent()) return null;
+  onSource(repo);
 
   final window = AccountFillWindow.at(now);
   final toDate = window.toDate;

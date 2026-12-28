@@ -30,9 +30,11 @@ class OrderCancellationService {
     required PendingOrder original,
     required bool Function() isCurrent,
     String? expectedOrderId,
+    bool Function()? isAttemptCurrent,
   }) async {
+    var claimed = false;
     void checkAccount() {
-      if (!isCurrent()) {
+      if (!isCurrent() || (!claimed && isAttemptCurrent?.call() == false)) {
         throw const BusinessError('주문 계좌 또는 운용 모드가 변경되었습니다. 현재 미체결 목록을 확인하세요.');
       }
     }
@@ -61,7 +63,6 @@ class OrderCancellationService {
     }
     _inFlight.add(target);
     var dispatched = false;
-    var claimed = false;
     try {
       final pending = await origin.getPendingOrders();
       checkAccount();
@@ -182,8 +183,9 @@ Future<void> checkKisCancellationWindow(
   final matches = <TrackedOrder>[];
   for (final order in await store.load()) {
     if (order.phase != OrderPhase.submitted &&
-        order.phase != OrderPhase.partiallyFilled)
+        order.phase != OrderPhase.partiallyFilled) {
       continue;
+    }
     if (order.orderNo?.trim().toUpperCase() != orderNo.toUpperCase()) continue;
     if (!hasBrokerIdentifier(order.symbol) ||
         !hasBrokerIdentifier(order.exchange) ||
@@ -191,8 +193,9 @@ Future<void> checkKisCancellationWindow(
       throw const BusinessError('원주문 식별 정보가 불완전합니다. 거래일·접수 내역을 확인하세요.');
     }
     if (order.symbol!.toUpperCase() != symbol.toUpperCase() ||
-        order.exchange!.toUpperCase() != exchange.toUpperCase())
+        order.exchange!.toUpperCase() != exchange.toUpperCase()) {
       continue;
+    }
     if (order.orderNo != orderNo ||
         order.symbol != symbol ||
         order.exchange != exchange) {

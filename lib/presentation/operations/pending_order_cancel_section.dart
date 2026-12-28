@@ -22,8 +22,10 @@ import 'cancel_status_dialog.dart';
 import '../../domain/broker/broker_types.dart';
 import '../../providers/broker_provider.dart';
 import '../../providers/kis_provider.dart';
-import '../../providers/orders_provider.dart';
-import '../../domain/orders/order_reconciliation.dart';
+import '../../providers/account_pending_review_provider.dart';
+import '../../providers/account_read_provider.dart';
+import '../../core/broker_fields.dart';
+import '../../domain/orders/pending_identity.dart';
 import '../design_system/ds_tokens.dart';
 import '../theme/colors.dart';
 import '../widgets/section_card.dart';
@@ -73,64 +75,151 @@ class _PendingOrderCancelSectionState
     PendingOrder order,
     BrokerAccountRepository origin, {
     required bool confirmed,
+    required bool Function() valid,
+    required bool accountRow,
   }) async {
     final sideLabel = order.side == 'buy' ? '매수' : '매도';
     return await showDialog<bool>(
           context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: const Text('미체결 주문 취소'),
-            scrollable: true,
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '${origin.brokerId.shortName} · ${origin.isMock ? '모의' : '실전'} · ${maskedBrokerAccount(origin.accountNo)}',
+          builder: (dialogContext) => Consumer(
+            builder: (context, dialogRef, _) {
+              dialogRef.watch(activeBrokerRepositoryProvider);
+              dialogRef.watch(accountSnapshotProvider);
+              if (accountRow) {
+                dialogRef.watch(accountPendingReviewProvider(order));
+              }
+              if (!origin.isMock && order.tradingDate != null) {
+                dialogRef.watch(cancelAttemptProvider(cancelOrderKey(order)));
+              }
+              if (!valid()) {
+                return AlertDialog(
+                  content: const Text('조회 또는 주문 기록이 바뀌었습니다. 미체결 내역을 다시 확인하세요.'),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(false),
+                      child: const Text('닫기'),
+                    ),
+                  ],
+                );
+              }
+              return AlertDialog(
+                title: const Text('미체결 주문 취소'),
+                scrollable: true,
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${origin.brokerId.shortName} · ${origin.isMock ? '모의' : '실전'} · ${maskedBrokerAccount(origin.accountNo)}',
+                    ),
+                    Text('주문번호 ${order.orderNo}'),
+                    Text('$sideLabel ${order.symbol}·${order.exchange}'),
+                    Text('잔여 ${order.remainingQty}주 · \$${order.price}'),
+                    if (order.tradingDate != null)
+                      Text('미국 거래일 ${order.tradingDate}'),
+                    Text('접수 ${brokerClockLabel(order.orderTime) ?? "미확인"}'),
+                    if (!confirmed && widget.ambiguousSymbolNote != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        widget.ambiguousSymbolNote!,
+                        style: const TextStyle(
+                          color: AppColors.warning,
+                          fontSize: 12,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                Text('주문번호 ${order.orderNo}'),
-                Text('$sideLabel ${order.symbol}·${order.exchange}'),
-                Text('잔여 ${order.remainingQty}주 · \$${order.price}'),
-                Text('접수 ${order.orderTime}'),
-                if (!confirmed && widget.ambiguousSymbolNote != null) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    widget.ambiguousSymbolNote!,
-                    style: const TextStyle(
-                      color: AppColors.warning,
-                      fontSize: 12,
-                      height: 1.35,
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(false),
+                    child: const Text('닫기'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(valid()),
+                    child: const Text(
+                      '취소 제출',
+                      style: TextStyle(color: AppColors.statusError),
                     ),
                   ),
                 ],
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(false),
-                child: const Text('닫기'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                child: const Text(
-                  '취소 제출',
-                  style: TextStyle(color: AppColors.statusError),
-                ),
-              ),
-            ],
+              );
+            },
           ),
         ) ??
         false;
   }
 
-  Future<void> _cancel(PendingOrder order, {required bool confirmed}) async {
-    if (_cancelingOrderNo != null) return;
+  Future<void> _cancel(
+    PendingOrder order, {
+    required bool confirmed,
+    AccountPendingReview? review,
+  }) async {
+    if (_cancelingOrderNo != null || !mounted) return;
+    final accountRow = widget.accountOrder != null;
     final origin = ref.read(activeBrokerRepositoryProvider).asData?.value;
     final snapshot = ref.read(accountSnapshotProvider).asData?.value;
     if (origin == null ||
         snapshot == null ||
-        !snapshot.pendingOrders.contains(order)) {
+        !snapshot.pendingOrders.contains(order) ||
+        (accountRow && (review == null || !identical(review.origin, origin)))) {
       return;
     }
+
+    final service = ref.read(orderCancellationProvider);
+    final key = cancelOrderKey(order);
+    final attempt = cancelAttemptProvider(key);
+    final generation = origin.isMock ? null : ref.read(attempt.future);
+
+    bool isCurrent() {
+      if (!mounted ||
+          !identical(service, ref.read(orderCancellationProvider))) {
+        return false;
+      }
+      final broker = ref.read(activeBrokerRepositoryProvider);
+      final result = ref.read(accountSnapshotProvider);
+      if (broker.isLoading ||
+          broker.hasError ||
+          result.isLoading ||
+          result.hasError ||
+          !identical(origin, broker.asData?.value) ||
+          !identical(snapshot, result.asData?.value) ||
+          !snapshot.hasPart(AccountQueryPart.pending) ||
+          !identical(
+            uniquePending(
+              snapshot.pendingOrders,
+              order,
+              mockWithoutDate: origin.isMock,
+            ),
+            order,
+          )) {
+        return false;
+      }
+      if (!accountRow) return true;
+      return review != null &&
+          identical(widget.accountOrder, order) &&
+          identical(review, ref.read(accountPendingReviewProvider(order))) &&
+          ref
+              .read(accountReadProvider)
+              .isCurrent(review.snapshot, ref.read(orderClockProvider)());
+    }
+
+    // Only check for a free slot up to the durable claim. The claim itself
+    // invalidates the attempt provider, but not the evidence above.
+    bool unclaimed() {
+      if (!mounted || _locked.containsKey((origin, key))) return false;
+      if (origin.isMock) return true;
+      final record = ref.read(attempt);
+      return identical(generation, ref.read(attempt.future)) &&
+          !record.isLoading &&
+          !record.hasError &&
+          record.hasValue &&
+          record.requireValue == null;
+    }
+
+    bool valid() => isCurrent() && unclaimed();
+    if (!valid()) return;
     setState(() {
       _cancelingOrderNo = order.orderNo;
       _messageOrigin = origin;
@@ -138,23 +227,25 @@ class _PendingOrderCancelSectionState
       _resultMessage = null;
     });
     try {
-      if (!await _confirm(order, origin, confirmed: confirmed) || !mounted) {
+      if (!await _confirm(
+            order,
+            origin,
+            confirmed: confirmed,
+            accountRow: accountRow,
+            valid: valid,
+          ) ||
+          !valid()) {
         return;
       }
       setState(() => _sending = true);
-      final result = await ref
-          .read(orderCancellationProvider)
-          .cancel(
-            origin: origin,
-            original: order,
-            isCurrent: () =>
-                mounted &&
-                identical(
-                  origin,
-                  ref.read(activeBrokerRepositoryProvider).asData?.value,
-                ),
-          );
-      if (!mounted) return;
+      final result = await service.cancel(
+        origin: origin,
+        original: order,
+        expectedOrderId: review?.orderId,
+        isCurrent: isCurrent,
+        isAttemptCurrent: unclaimed,
+      );
+      if (!isCurrent()) return;
       setState(() {
         _resultOk = true;
         _locked[(origin, cancelOrderKey(order))] = result.cancelOrderNo;
@@ -165,7 +256,7 @@ class _PendingOrderCancelSectionState
         ref.invalidate(strategyTrackedOrderNosProvider(widget.strategyId!));
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() {
         _resultOk = false;
         if (isOrderResultUnknown(e)) {
@@ -173,7 +264,7 @@ class _PendingOrderCancelSectionState
         }
         _resultMessage = isOrderResultUnknown(e)
             ? '취소 결과 확인 중 · 증권사 미체결·체결 내역을 확인하세요.'
-            : '취소 실패: $e';
+            : '취소 실패 · 계좌와 원주문 내역을 다시 확인하세요.';
       });
     } finally {
       if (mounted) {
@@ -188,15 +279,23 @@ class _PendingOrderCancelSectionState
   Widget _action(
     PendingOrder order, {
     required bool confirmed,
-    bool accountRow = false,
+    AccountPendingReview? review,
   }) {
-    final origin = ref.watch(activeBrokerRepositoryProvider).asData?.value;
+    final accountRow = widget.accountOrder != null;
+    final broker = ref.watch(activeBrokerRepositoryProvider);
+    final origin = broker.isLoading || broker.hasError
+        ? null
+        : broker.asData?.value;
     final key = cancelOrderKey(order);
     final record = origin?.isMock == false && key.date != null
         ? ref.watch(cancelAttemptProvider(key))
         : null;
     final sent =
-        _locked.containsKey((origin, key)) || record?.asData?.value != null;
+        _locked.containsKey((origin, key)) ||
+        (record != null &&
+            !record.isLoading &&
+            !record.hasError &&
+            record.asData?.value != null);
     final snapshot = ref.watch(accountSnapshotProvider);
     final data = snapshot.asData?.value;
     final canCancel =
@@ -204,6 +303,15 @@ class _PendingOrderCancelSectionState
         !snapshot.hasError &&
         data?.hasPart(AccountQueryPart.pending) == true &&
         data!.pendingOrders.contains(order) &&
+        (!accountRow || (review != null && identical(review.origin, origin))) &&
+        identical(
+          uniquePending(
+            data.pendingOrders,
+            order,
+            mockWithoutDate: origin?.isMock == true,
+          ),
+          order,
+        ) &&
         (origin?.isMock == true || key.date != null);
     final VoidCallback? action;
     final String label;
@@ -225,7 +333,7 @@ class _PendingOrderCancelSectionState
           ? '이 주문 취소 검토'
           : '취소';
       action = origin != null && canCancel && record?.isLoading != true
-          ? () => _cancel(order, confirmed: confirmed)
+          ? () => _cancel(order, confirmed: confirmed, review: review)
           : null;
     }
     return TextButton(
@@ -299,31 +407,33 @@ class _PendingOrderCancelSectionState
         : null;
     final exact = widget.accountOrder;
     if (exact != null) {
-      final journal = ref.watch(trackedOrdersProvider);
-      final known = journal.asData?.value;
-      if (known == null || !isKnownBrokerPending(known, exact)) {
+      final review = ref.watch(accountPendingReviewProvider(exact));
+      if (unavailable != null || review == null) {
         return const Text('앱 원주문 대조 필요 · 증권사 내역 확인');
       }
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _action(exact, confirmed: true, accountRow: true),
-          if (_resultMessage != null &&
+          _action(exact, confirmed: true, review: review),
+          if (unavailable == null &&
+              _resultMessage != null &&
               identical(broker.asData?.value, _messageOrigin))
             Text(_resultMessage!),
         ],
       );
     }
-    final allOrders = (account?.pendingOrders ?? const <PendingOrder>[])
-        .where((o) => o.symbol == widget.symbol)
-        .toList(growable: false);
+    final allOrders =
+        (unavailable == null ? account!.pendingOrders : const <PendingOrder>[])
+            .where((o) => o.symbol == widget.symbol)
+            .toList(growable: false);
 
-    final confirmedOrderNos = widget.strategyId == null
+    final tracked = widget.strategyId == null
+        ? null
+        : ref.watch(strategyTrackedOrderNosProvider(widget.strategyId!));
+    final confirmedOrderNos =
+        tracked == null || tracked.isLoading || tracked.hasError
         ? const <String>{}
-        : ref
-                  .watch(strategyTrackedOrderNosProvider(widget.strategyId!))
-                  .valueOrNull ??
-              const <String>{};
+        : tracked.requireValue;
 
     final confirmedOrders = allOrders
         .where((o) => confirmedOrderNos.contains(o.orderNo))
@@ -362,7 +472,8 @@ class _PendingOrderCancelSectionState
             ],
           ],
           if (_lastOrder case final key?
-              when identical(broker.asData?.value, _messageOrigin) &&
+              when unavailable == null &&
+                  identical(broker.asData?.value, _messageOrigin) &&
                   _locked.containsKey((_messageOrigin, key)) &&
                   !allOrders.any((o) => cancelOrderKey(o) == key))
             TextButton(
@@ -374,7 +485,8 @@ class _PendingOrderCancelSectionState
               ),
               child: const Text('취소 결과 확인'),
             ),
-          if (_resultMessage != null &&
+          if (unavailable == null &&
+              _resultMessage != null &&
               identical(broker.asData?.value, _messageOrigin))
             Text(
               _resultMessage!,

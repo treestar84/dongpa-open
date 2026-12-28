@@ -176,26 +176,32 @@ class AccountSnapshot {
     this.errors = const [],
     this.verifiedParts,
     this.scopeKey,
+    this.sourceToken,
     this.displayUsdKrwRate,
   });
 
-  /// Bound at the provider boundary. Only the opaque in-memory scope key
-  /// and the rate obtained during this observation belong to this view.
+  /// In-memory provenance only. The source token identifies the repository
+  /// instance without retaining the client, account number or credentials.
   final String? scopeKey;
+  final Object? sourceToken;
   final double? displayUsdKrwRate;
 
-  AccountSnapshot forScope(String key, {double? displayUsdKrwRate}) =>
-      AccountSnapshot(
-        environment: environment,
-        fetchedAt: fetchedAt,
-        balance: balance,
-        pendingOrders: pendingOrders,
-        filledOrders: filledOrders,
-        verifiedParts: verifiedParts,
-        errors: errors,
-        scopeKey: key,
-        displayUsdKrwRate: displayUsdKrwRate,
-      );
+  AccountSnapshot forScope(
+    String key, {
+    Object? sourceToken,
+    double? displayUsdKrwRate,
+  }) => AccountSnapshot(
+    environment: environment,
+    fetchedAt: fetchedAt,
+    balance: balance,
+    pendingOrders: pendingOrders,
+    filledOrders: filledOrders,
+    verifiedParts: verifiedParts,
+    errors: errors,
+    scopeKey: key,
+    sourceToken: sourceToken,
+    displayUsdKrwRate: displayUsdKrwRate,
+  );
 
   final String environment;
   final DateTime fetchedAt;

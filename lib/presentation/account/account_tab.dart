@@ -20,7 +20,7 @@ import '../../providers/kis_funding_provider.dart';
 import '../../domain/broker/broker_types.dart';
 import '../shell/nav_state.dart';
 import '../widgets/performance_evidence.dart';
-import '../operations/pending_order_cancel_section.dart';
+import 'order_history_card.dart';
 import '../theme/colors.dart';
 import '../widgets/currency_toggle_button.dart';
 import '../../providers/account_read_provider.dart';
@@ -352,9 +352,10 @@ class _AccountBodyState extends ConsumerState<_AccountBody> {
                     if (ordersSubsection ==
                         _AccountOrdersSubsection.orders) ...[
                       if (widget.snapshot.hasPart(AccountQueryPart.pending))
-                        _PendingOrdersCard(
-                          orders: widget.snapshot.pendingOrders,
-                          readOnly: widget.status != AccountReadStatus.current,
+                        OrderHistoryCard.pending(
+                          widget.snapshot.pendingOrders,
+                          widget.snapshot.fetchedAt,
+                          current: widget.status == AccountReadStatus.current,
                         )
                       else
                         _LastVerifiedPart(
@@ -363,7 +364,11 @@ class _AccountBodyState extends ConsumerState<_AccountBody> {
                           basis: widget.snapshot,
                         ),
                       if (widget.snapshot.hasPart(AccountQueryPart.fills))
-                        _FilledOrdersCard(orders: widget.snapshot.filledOrders)
+                        OrderHistoryCard.fills(
+                          widget.snapshot.filledOrders,
+                          widget.snapshot.fetchedAt,
+                          current: widget.status == AccountReadStatus.current,
+                        )
                       else
                         _LastVerifiedPart(
                           title: '체결 내역 확인 필요',
@@ -627,10 +632,22 @@ class _LastVerifiedPartState extends ConsumerState<_LastVerifiedPart> {
                 ? '이 계좌의 이전 정상 조회가 없습니다.'
                 : '마지막 확인 ${localMinuteStamp(stamp)} (기기 시각) · 조회 전용',
           ),
-          if (part == AccountQueryPart.pending && pending != null)
-            _PendingOrdersCard(orders: pending, readOnly: true),
-          if (part == AccountQueryPart.fills && fills != null)
-            _FilledOrdersCard(orders: fills),
+          if (part == AccountQueryPart.pending &&
+              pending != null &&
+              stamp != null)
+            OrderHistoryCard.pending(
+              pending,
+              stamp,
+              current: false,
+              historical: true,
+            ),
+          if (part == AccountQueryPart.fills && fills != null && stamp != null)
+            OrderHistoryCard.fills(
+              fills,
+              stamp,
+              current: false,
+              historical: true,
+            ),
           if (part == AccountQueryPart.balance && balance != null)
             if (widget.holdings)
               _PositionsCard(positions: balance.positions)
@@ -1891,209 +1908,6 @@ class _PositionRow extends ConsumerWidget {
             ],
           ),
         ],
-      ),
-    );
-  }
-}
-
-// ── 미체결 주문 카드 ──────────────────────────────────────────────────────────
-
-class _PendingOrdersCard extends StatelessWidget {
-  const _PendingOrdersCard({required this.orders, this.readOnly = false});
-  final bool readOnly;
-
-  final List<PendingOrder> orders;
-
-  @override
-  Widget build(BuildContext context) {
-    return SectionCard(
-      title: '미체결 주문 (${orders.length})',
-      child: orders.isEmpty
-          ? Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text(
-                '미체결 주문 없음',
-                style: TextStyle(color: AppColors.textMuted, fontSize: 13),
-              ),
-            )
-          : Column(
-              children: [
-                for (var i = 0; i < orders.length; i++) ...[
-                  _PendingRow(order: orders[i], readOnly: readOnly),
-                  if (i < orders.length - 1)
-                    Divider(height: 1, color: AppColors.border),
-                ],
-              ],
-            ),
-    );
-  }
-}
-
-String _brokerTime(String value) {
-  final digits = RegExp(r'^(\d{2})(\d{2})(\d{2})$').firstMatch(value);
-  if (digits != null) return '${digits[1]}:${digits[2]}:${digits[3]}';
-  return value.trim().isEmpty ? '미확인' : value;
-}
-
-class _PendingRow extends StatelessWidget {
-  const _PendingRow({required this.order, required this.readOnly});
-  final bool readOnly;
-
-  final PendingOrder order;
-
-  @override
-  Widget build(BuildContext context) {
-    final isBuy = order.side == 'buy';
-    final sideColor = isBuy ? AppColors.buy : AppColors.sell;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              _SideTag(label: isBuy ? '매수' : '매도', color: sideColor),
-              Text(
-                order.symbol,
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              Text(
-                order.exchange,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '잔여 ${order.remainingQty}주 / 주문 ${order.qty}주 · USD ${order.price.toStringAsFixed(2)}',
-          ),
-          Text(
-            '미국 거래일 ${displayTradingDate(order.tradingDate)} · 증권사 시각 ${_brokerTime(order.orderTime)}',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          if (order.orderNo.isNotEmpty)
-            SelectableText(
-              '원주문 ${order.orderNo}',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          if (!readOnly && order.orderNo.isNotEmpty)
-            PendingOrderCancelSection.forAccount(
-              order,
-              key: ValueKey((order.tradingDate, order.orderNo, order.symbol)),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-// ── 체결 내역 카드 ────────────────────────────────────────────────────────────
-
-class _FilledOrdersCard extends StatelessWidget {
-  const _FilledOrdersCard({required this.orders});
-
-  final List<FilledOrder> orders;
-
-  @override
-  Widget build(BuildContext context) {
-    return SectionCard(
-      title: '체결 내역 (최근 30일 · 전체 ${orders.length}건)',
-      child: orders.isEmpty
-          ? Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text(
-                '체결 내역 없음',
-                style: TextStyle(color: AppColors.textMuted, fontSize: 13),
-              ),
-            )
-          : Column(
-              children: [
-                for (var i = 0; i < orders.length; i++) ...[
-                  _FilledRow(order: orders[i]),
-                  if (i < orders.length - 1)
-                    Divider(height: 1, color: AppColors.border),
-                ],
-              ],
-            ),
-    );
-  }
-}
-
-class _FilledRow extends StatelessWidget {
-  const _FilledRow({required this.order});
-
-  final FilledOrder order;
-
-  @override
-  Widget build(BuildContext context) {
-    final isBuy = order.side == 'buy';
-    final sideColor = isBuy ? AppColors.buy : AppColors.sell;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              _SideTag(label: isBuy ? '매수' : '매도', color: sideColor),
-              Text(
-                order.symbol,
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              Text(
-                order.exchange,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '체결 ${order.filledQty}주 / 주문 ${order.ordQty}주 · USD ${order.filledPrice.toStringAsFixed(2)}',
-          ),
-          Text(
-            '미국 거래일 ${displayTradingDate(order.tradingDate)} · 증권사 시각 ${_brokerTime(order.orderTime)}',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          if (order.orderNo.isNotEmpty)
-            SelectableText(
-              '원주문 ${order.orderNo}',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-// ── 공용: 매수/매도 태그 ──────────────────────────────────────────────────────
-
-class _SideTag extends StatelessWidget {
-  const _SideTag({required this.label, required this.color});
-
-  final String label;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: color,
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-        ),
       ),
     );
   }

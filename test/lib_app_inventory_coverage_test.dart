@@ -335,13 +335,23 @@ const _inventory = [
   ),
   _ExpectedSection(
     'Current Flutter `AccountTab` section `미체결 주문`',
+    'lib/presentation/account/order_history_card.dart',
+    "'미체결 주문 (",
+  ),
+  _ExpectedSection(
+    'Current Flutter AccountTab connects the pending rows',
     'lib/presentation/account/account_tab.dart',
-    "title: '미체결 주문 (",
+    'OrderHistoryCard.pending(',
   ),
   _ExpectedSection(
     'Current Flutter `AccountTab` section `체결 내역`',
+    'lib/presentation/account/order_history_card.dart',
+    "'체결 내역 (최근 30일 · 전체 ",
+  ),
+  _ExpectedSection(
+    'Current Flutter AccountTab connects the fills rows',
     'lib/presentation/account/account_tab.dart',
-    "title: '체결 내역 (최근 30일 · 전체 ",
+    'OrderHistoryCard.fills(',
   ),
   _ExpectedSection(
     'Current Flutter `SettingsTab` section `KIS API 키`',

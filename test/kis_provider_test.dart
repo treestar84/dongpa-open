@@ -258,6 +258,7 @@ void main() {
       expect(snapshot!.errors, isEmpty);
       expect(repo.balanceCalls, 1);
       expect(snapshot.scopeKey, 'kis:mock:fixture');
+      expect(snapshot.sourceToken, same(accountSourceToken(repo)));
       expect(snapshot.displayUsdKrwRate, 1301.5);
       expect(repo.rateCalls, 0);
       expect(container.read(usdKrwRateProvider).rate, 1301.5);
