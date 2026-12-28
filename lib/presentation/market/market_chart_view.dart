@@ -13,7 +13,6 @@ import '../../providers/indicator_provider.dart';
 import '../../providers/market_provider.dart';
 import '../theme/colors.dart';
 import '../design_system/ds_motion.dart';
-import '../widgets/async_value_view.dart';
 import 'market_format.dart';
 import 'market_bar_inspector.dart';
 
@@ -69,9 +68,29 @@ class ChartView extends ConsumerWidget {
           ),
         ),
         Expanded(
-          child: AsyncValueView<List<MarketChartBar>>(
-            value: bars,
-            onRetry: () => ref.read(marketRefreshProvider)(),
+          child: bars.when(
+            loading: () => const EmptyMarketData(message: '차트 조회 중'),
+            error: (_, _) => Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('차트 자료를 확인할 수 없습니다.'),
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      key: const ValueKey('market-chart-retry'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      onPressed: () => ref.read(marketRefreshProvider)(),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('다시 시도'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
             data: (_) => snapshot == null
                 ? const EmptyMarketData(message: '차트 데이터 없음')
                 : _ChartBody(key: ObjectKey(snapshot.bars), snapshot: snapshot),
@@ -296,7 +315,10 @@ class _ChartBody extends StatelessWidget {
                     ),
                   ),
                 const SizedBox(height: 6),
-                _ChartInsightStrip(bars: bars),
+                _ChartInsightStrip(
+                  bars: bars,
+                  showAverages: !snapshot.alternate,
+                ),
                 const SizedBox(height: 6),
                 const Text(
                   '기간등락 · 첫 시가 대비 마지막 종가',
@@ -358,13 +380,14 @@ class _IntervalButton extends ConsumerWidget {
 }
 
 class _ChartInsightStrip extends StatelessWidget {
-  const _ChartInsightStrip({required this.bars});
+  const _ChartInsightStrip({required this.bars, required this.showAverages});
+  final bool showAverages;
 
   final List<MarketChartBar> bars;
 
   @override
   Widget build(BuildContext context) {
-    final stats = _ChartStats.fromBars(bars);
+    final stats = _ChartStats.fromBars(bars, showAverages: showAverages);
     if (stats == null) return const SizedBox.shrink();
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
@@ -455,13 +478,20 @@ class _ChartStats {
   final double? ma20;
   final int avgVolume;
 
-  static _ChartStats? fromBars(List<MarketChartBar> bars) {
+  static _ChartStats? fromBars(
+    List<MarketChartBar> bars, {
+    required bool showAverages,
+  }) {
     if (bars.isEmpty) return null;
     final sorted = bars;
     final high = sorted.map((bar) => bar.high).reduce((a, b) => a > b ? a : b);
     final low = sorted.map((bar) => bar.low).reduce((a, b) => a < b ? a : b);
-    final ma5 = sorted.length >= 5 ? _movingAverageClose(sorted, 5) : null;
-    final ma20 = sorted.length >= 20 ? _movingAverageClose(sorted, 20) : null;
+    final ma5 = showAverages && sorted.length >= 5
+        ? _movingAverageClose(sorted, 5)
+        : null;
+    final ma20 = showAverages && sorted.length >= 20
+        ? _movingAverageClose(sorted, 20)
+        : null;
     final avgVolume =
         (sorted.fold<BigInt>(
                   BigInt.zero,
