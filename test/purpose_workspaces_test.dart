@@ -1,3 +1,5 @@
+import 'support/account_scope_fixture.dart';
+import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -66,6 +68,14 @@ void main() {
                 screenProtectionEnabled: false,
               ),
             ),
+            ...accountIdentityFixture(
+              clock: () => DateTime.utc(2026, 12, 28, 16),
+              scope: liveScope,
+            ),
+            activeBrokerRepositoryProvider.overrideWith((_) async => null),
+            brokerObservationProvider.overrideWith((_) async => null),
+            recentCancellationsProvider.overrideWith((_) async => []),
+            orderCashReservationsProvider.overrideWith((_) async => {}),
             bigloopDialHistoryProvider.overrideWith((_) async => []),
             bigloopPlanHistoryProvider.overrideWith((_) async => []),
             trackedOrdersProvider.overrideWith((_) async => []),
@@ -76,6 +86,7 @@ void main() {
       );
       await t.pumpAndSettle();
       expect(find.text('실행을 확인하기'), findsOneWidget);
+      expect(find.text('접수 미확인 주문이 없습니다.'), findsOneWidget);
       await t.tap(find.text('결정 이력'));
       await t.pumpAndSettle();
       expect(

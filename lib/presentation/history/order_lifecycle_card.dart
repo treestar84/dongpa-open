@@ -391,6 +391,11 @@ class _JournalBodyState extends ConsumerState<_JournalBody> {
               Text(
                 focused
                     ? '현재 선택한 계좌에서 해당 주문을 찾을 수 없습니다.'
+                    : filter == AuditStatus.unconfirmed &&
+                          side == null &&
+                          reservation == null &&
+                          query.terms.isEmpty
+                    ? '접수 미확인 주문이 없습니다.'
                     : query.filtered
                     ? '검색 조건과 일치하는 주문이 없습니다.'
                     : '해당하는 실전 주문 기록이 없습니다.',
@@ -625,7 +630,11 @@ class _OrderRow extends StatelessWidget {
                 ),
               ),
               Text(
-                '${order.qty}주 @ \$${order.price.toStringAsFixed(2)}',
+                order.method == 'MOC'
+                    ? '${order.qty}주 · 체결가 미정'
+                    : !order.price.isFinite || order.price <= 0
+                    ? '${order.qty}주 · 단가 미확인'
+                    : '${order.qty}주 @ \$${order.price.toStringAsFixed(2)}',
                 style: const TextStyle(
                   color: AppColors.textSecondary,
                   fontSize: 12,

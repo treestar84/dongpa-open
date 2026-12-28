@@ -38,13 +38,13 @@ final _basis = DongpaOperatingCheckpoint(
   },
 );
 
-TrackedOrder _local(String no, {String? id}) => TrackedOrder(
+TrackedOrder _local(String no, {String? id, bool moc = false}) => TrackedOrder(
   id: id ?? 'record-$no',
   phase: OrderPhase.submitted,
-  method: 'LOC',
-  side: OrderSide.buy,
+  method: moc ? 'MOC' : 'LOC',
+  side: moc ? OrderSide.sell : OrderSide.buy,
   qty: 3,
-  price: 40,
+  price: moc ? 0 : 40,
   orderNo: no,
   symbol: 'SOXL',
   exchange: 'AMEX',
@@ -170,6 +170,15 @@ Future<void> _tap(WidgetTester t, String label) async {
 
 void main() {
   setUpAll(tz.initializeTimeZones);
+  testWidgets(
+    'receipt detail labels a zero-price MOC instruction as undecided',
+    (t) async {
+      await _pump(t, local: [_local('M', moc: true)], pending: []);
+      await _tap(t, '앱에만 있음');
+      expect(find.textContaining('3주 · 체결가 미정'), findsOneWidget);
+      expect(find.textContaining('USD 0.0'), findsNothing);
+    },
+  );
   testWidgets(
     'equal counts with distinct receipts show the difference and open account rows without a new fetch',
     (t) async {

@@ -22,13 +22,15 @@ TrackedOrder _item(
   bool sell = false,
   String? number,
   String prefix = 'test',
+  String method = 'LOC',
+  double price = 40,
 }) => TrackedOrder(
   id: '$prefix-$i',
   phase: phase,
-  method: 'LOC',
+  method: method,
   side: sell ? OrderSide.sell : OrderSide.buy,
   qty: 4,
-  price: 40,
+  price: price,
   createdAt: _now,
   orderNo: number ?? 'N$i',
   tradingDate: '20261224',
@@ -132,6 +134,27 @@ Future<void> _tap(WidgetTester t, Finder f) async {
 Finder _chip(String label) => find.widgetWithText(ChoiceChip, label);
 
 void main() {
+  testWidgets(
+    'MOC and unverified prices do not look like zero-dollar executions',
+    (t) async {
+      await _pump(
+        t,
+        orders: [
+          _item(
+            1,
+            method: 'MOC',
+            price: 0,
+            sell: true,
+            phase: OrderPhase.submitted,
+          ),
+          _item(2, price: 0),
+        ],
+      );
+      expect(find.text('4주 · 체결가 미정'), findsOneWidget);
+      expect(find.text('4주 · 단가 미확인'), findsOneWidget);
+      expect(find.textContaining(r'@ $0.00'), findsNothing);
+    },
+  );
   for (final fail in [true, false]) {
     testWidgets(
       'revoked display suppresses old journal and stale clipboard callback during config reload, error=$fail',

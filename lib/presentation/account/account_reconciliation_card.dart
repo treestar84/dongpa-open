@@ -19,6 +19,7 @@ import '../../providers/orders_provider.dart';
 import '../operations/strategy_detail_screen.dart' show openStrategyDetail;
 import '../theme/colors.dart';
 import '../widgets/section_card.dart';
+import '../widgets/money_text.dart';
 
 class AccountReconciliationCard extends ConsumerWidget {
   const AccountReconciliationCard({
@@ -202,7 +203,7 @@ class AccountReconciliationCard extends ConsumerWidget {
                   children: [
                     Text(line.orderType.startsWith('BUY') ? '매수' : '매도'),
                     Text(
-                      'SOXL ${_orderMethod(line.orderType)} \$${line.price.toStringAsFixed(2)} × ${line.qty}주',
+                      'SOXL ${_orderMethod(line.orderType)} ${formatDongpaUnit(line)} × ${line.qty}주',
                     ),
                     Text(line.sourceDate),
                   ],
@@ -339,14 +340,24 @@ class _ReceiptTileState extends State<_ReceiptTile> {
         : dateDash(date);
   }
 
-  String _quote(String? venue, String side, int? qty, double price) {
+  String _quote(
+    String? venue,
+    String side,
+    int? qty,
+    double price, {
+    bool moc = false,
+  }) {
     final market = hasBrokerIdentifier(venue) ? venue! : '거래소 미확인';
     final direction = switch (side) {
       'buy' => '매수',
       'sell' => '매도',
       _ => '방향 미확인',
     };
-    final amount = price.isFinite && price >= 0 ? 'USD $price' : '단가 미확인';
+    final amount = moc
+        ? '체결가 미정'
+        : price.isFinite && price > 0
+        ? 'USD $price'
+        : '단가 미확인';
     return '$market · $direction ${_shares(qty)} · $amount';
   }
 
@@ -385,7 +396,7 @@ class _ReceiptTileState extends State<_ReceiptTile> {
         for (final order in row.local.take(limit)) ...[
           const SizedBox(height: 8),
           Text(
-            '앱 · ${_quote(order.exchange, order.side.name, order.qty > 0 && order.qty <= maxExactShares ? order.qty : null, order.price)}',
+            '앱 · ${_quote(order.exchange, order.side.name, order.qty > 0 && order.qty <= maxExactShares ? order.qty : null, order.price, moc: order.method == 'MOC')}',
           ),
           if (order.id.trim().isNotEmpty)
             Align(
