@@ -149,6 +149,7 @@ void main() {
           accountSnapshotProvider.overrideWith(
             (_) async => AccountSnapshot(
               environment: 'real',
+              scopeKey: account.key,
               fetchedAt: now,
               balance: await broker.getBalance(),
               pendingOrders: const [],

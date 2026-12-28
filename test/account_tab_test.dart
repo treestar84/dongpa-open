@@ -1,3 +1,4 @@
+import 'support/account_scope_fixture.dart';
 import 'dart:async';
 import 'package:trade_bot/providers/account_reconciliation_provider.dart';
 import 'package:trade_bot/data/account/account_reconciliation.dart';
@@ -208,6 +209,8 @@ DongpaState _dongpaStateWithDailyPnlTrend() {
 
 final _accountSnapshot = AccountSnapshot(
   environment: 'mock',
+  scopeKey: mockScope.key,
+  displayUsdKrwRate: 1320,
   fetchedAt: DateTime(2026, 5, 17, 9),
   balance: const AccountBalance(
     cashUsd: 9580,
@@ -254,6 +257,8 @@ final _accountSnapshot = AccountSnapshot(
 
 AccountSnapshot _snapshotWithManyFilledOrders() => AccountSnapshot(
   environment: 'mock',
+  scopeKey: mockScope.key,
+  displayUsdKrwRate: 1320,
   fetchedAt: DateTime(2026, 5, 17, 9),
   balance: _accountSnapshot.balance,
   pendingOrders: const [],
@@ -272,12 +277,23 @@ AccountSnapshot _snapshotWithManyFilledOrders() => AccountSnapshot(
   ],
 );
 
+final _liveSnapshot = AccountSnapshot(
+  environment: 'real',
+  scopeKey: liveScope.key,
+  displayUsdKrwRate: 1320,
+  fetchedAt: _accountSnapshot.fetchedAt,
+  balance: _accountSnapshot.balance,
+  pendingOrders: _accountSnapshot.pendingOrders,
+  filledOrders: _accountSnapshot.filledOrders,
+);
+
 void main() {
   testWidgets('계좌 전환 후 새 잔고를 기다리는 동안 이전 계좌 본문을 숨긴다', (t) async {
     final switched = StateProvider<bool>((_) => false);
     final next = Completer<AccountSnapshot?>();
     final container = ProviderContainer(
       overrides: [
+        ...accountIdentityFixture(clock: () => _accountSnapshot.fetchedAt),
         unknownOrderResolutionProvider.overrideWith((_) async {}),
         accountSnapshotProvider.overrideWith(
           (ref) async =>
@@ -307,10 +323,13 @@ void main() {
     await t.pumpWidget(
       ProviderScope(
         overrides: [
+          ...accountIdentityFixture(clock: () => DateTime.utc(2026, 12, 1)),
           unknownOrderResolutionProvider.overrideWith((ref) async {}),
           accountSnapshotProvider.overrideWith(
             (ref) async => AccountSnapshot(
               environment: 'mock',
+              scopeKey: mockScope.key,
+              displayUsdKrwRate: 1320,
               fetchedAt: DateTime.utc(2026, 12, 1),
               balance: const AccountBalance(
                 cashUsd: 0,
@@ -347,6 +366,12 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          ...accountIdentityFixture(
+            clock: () => _liveSnapshot.fetchedAt,
+            scope: liveScope,
+          ),
+          unknownOrderResolutionProvider.overrideWith((_) async {}),
+          trackedOrdersProvider.overrideWith((_) async => []),
           dongpaAccountReconciliationProvider.overrideWith(
             (ref) async => const DongpaAccountReconciliation(
               localHoldingQty: 10,
@@ -361,7 +386,7 @@ void main() {
               basisAsOf: '20260515',
             ),
           ),
-          accountSnapshotProvider.overrideWith((ref) async => _accountSnapshot),
+          accountSnapshotProvider.overrideWith((ref) async => _liveSnapshot),
           dongpaStateProvider.overrideWith((ref) async => _dongpaState()),
           usdKrwRateProvider.overrideWith(
             (ref) => UsdKrwRateInfo(
@@ -459,6 +484,11 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          ...accountIdentityFixture(
+            clock: () => _liveSnapshot.fetchedAt,
+            scope: liveScope,
+          ),
+          unknownOrderResolutionProvider.overrideWith((_) async {}),
           dongpaAccountReconciliationProvider.overrideWith(
             (ref) async => const DongpaAccountReconciliation(
               localHoldingQty: 10,
@@ -472,7 +502,7 @@ void main() {
               assetsCompared: false,
             ),
           ),
-          accountSnapshotProvider.overrideWith((ref) async => _accountSnapshot),
+          accountSnapshotProvider.overrideWith((ref) async => _liveSnapshot),
           dongpaStateProvider.overrideWith((ref) async => _dongpaState()),
           trackedOrdersProvider.overrideWith(
             (ref) async => [confirmed, unresolved],
@@ -518,6 +548,8 @@ void main() {
           ? _accountSnapshot
           : AccountSnapshot(
               environment: 'mock',
+              scopeKey: mockScope.key,
+              displayUsdKrwRate: 1320,
               fetchedAt: _accountSnapshot.fetchedAt,
               balance: const AccountBalance(
                 cashUsd: 9580,
@@ -531,6 +563,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            ...accountIdentityFixture(clock: () => _accountSnapshot.fetchedAt),
             accountSnapshotProvider.overrideWith((_) async => snapshot),
             unknownOrderResolutionProvider.overrideWith((_) async {}),
             dongpaStateProvider.overrideWith((_) async => _dongpaState()),
@@ -576,6 +609,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          ...accountIdentityFixture(clock: () => _accountSnapshot.fetchedAt),
           accountSnapshotProvider.overrideWith((ref) async => _accountSnapshot),
           dongpaStateProvider.overrideWith((ref) async => _dongpaState()),
           displayCurrencyProvider.overrideWith((ref) => DisplayCurrency.krw),
@@ -632,6 +666,8 @@ void main() {
 
     final mismatchedKrwSnapshot = AccountSnapshot(
       environment: 'mock',
+      scopeKey: mockScope.key,
+      displayUsdKrwRate: 1320,
       fetchedAt: DateTime(2026, 5, 17, 9),
       balance: const AccountBalance(
         cashUsd: 1000,
@@ -655,6 +691,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          ...accountIdentityFixture(clock: () => _accountSnapshot.fetchedAt),
           accountSnapshotProvider.overrideWith(
             (ref) async => mismatchedKrwSnapshot,
           ),
@@ -695,6 +732,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            ...accountIdentityFixture(clock: () => _accountSnapshot.fetchedAt),
             accountSnapshotProvider.overrideWith(
               (ref) async => _accountSnapshot,
             ),
@@ -793,6 +831,7 @@ void main() {
       var reads = 0;
       final container = ProviderContainer(
         overrides: [
+          ...accountIdentityFixture(clock: () => _accountSnapshot.fetchedAt),
           accountSnapshotProvider.overrideWith((_) async => _accountSnapshot),
           dongpaStateProvider.overrideWith(
             (_) async => _dongpaStateWithDailyPnlTrend(),
@@ -818,7 +857,6 @@ void main() {
           }),
         ],
       );
-      addTearDown(container.dispose);
       await tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
@@ -858,6 +896,8 @@ void main() {
       expect(before, findsNothing);
       expect(find.textContaining('가격 기준일 2026-11-27 · 마감 후'), findsOneWidget);
       expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
     },
   );
 
@@ -870,6 +910,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          ...accountIdentityFixture(clock: () => _accountSnapshot.fetchedAt),
           accountSnapshotProvider.overrideWith(
             (ref) async => _snapshotWithManyFilledOrders(),
           ),

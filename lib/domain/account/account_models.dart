@@ -175,7 +175,27 @@ class AccountSnapshot {
     required this.filledOrders,
     this.errors = const [],
     this.verifiedParts,
+    this.scopeKey,
+    this.displayUsdKrwRate,
   });
+
+  /// Bound at the provider boundary. Only the opaque in-memory scope key
+  /// and the rate obtained during this observation belong to this view.
+  final String? scopeKey;
+  final double? displayUsdKrwRate;
+
+  AccountSnapshot forScope(String key, {double? displayUsdKrwRate}) =>
+      AccountSnapshot(
+        environment: environment,
+        fetchedAt: fetchedAt,
+        balance: balance,
+        pendingOrders: pendingOrders,
+        filledOrders: filledOrders,
+        verifiedParts: verifiedParts,
+        errors: errors,
+        scopeKey: key,
+        displayUsdKrwRate: displayUsdKrwRate,
+      );
 
   final String environment;
   final DateTime fetchedAt;

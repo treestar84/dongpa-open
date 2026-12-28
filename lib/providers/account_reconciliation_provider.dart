@@ -1,10 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/account/account_reconciliation.dart';
-import '../domain/account/account_models.dart';
+import 'account_read_provider.dart';
+import 'broker_provider.dart';
 import 'orders_provider.dart';
 import 'dongpa_operating_provider.dart';
-import 'kis_provider.dart';
 
 /// Only human-confirmed operating lots and durable submitted receipts are a
 /// real-account basis. Simulated holdings and unsent plans are never inputs.
@@ -13,24 +13,19 @@ final dongpaAccountReconciliationProvider =
       // Register dependencies before the first await. Delayed ref.watch calls
       // can let an auto-disposed checkpoint and order list invalidate each
       // other indefinitely when no other screen is listening to those rows.
-      final account = ref.watch(accountSnapshotProvider);
-      final snapshot = account.asData?.value;
-      if (account.isLoading ||
-          account.hasError ||
-          snapshot == null ||
-          snapshot.environment != 'real' ||
-          snapshot.errors.isNotEmpty ||
-          !AccountQueryPart.values.every(snapshot.hasPart)) {
+      final read = ref.watch(accountReadProvider);
+      final snapshot = read.snapshot;
+      if (!read.current || snapshot == null || snapshot.environment != 'real') {
         return null;
       }
-
+      final now = ref.watch(orderClockProvider);
       // Both providers are bound to the active account and invalidate on a
       // store switch. Use their results directly instead of querying twice.
       final (checkpoint, orders) = await (
         ref.watch(dongpaOperatingCheckpointProvider.future),
         ref.watch(trackedOrdersProvider.future),
       ).wait;
-      if (checkpoint == null) return null;
+      if (checkpoint == null || !read.isCurrent(snapshot, now())) return null;
       return reconcileDongpaOperatingAccount(
         state: checkpoint.state,
         snapshot: snapshot,

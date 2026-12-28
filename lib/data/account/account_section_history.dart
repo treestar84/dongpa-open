@@ -9,10 +9,15 @@ class AccountSectionHistory {
   final DateTime Function() _clock;
   final _parts = <AccountQueryPart, AccountSnapshot>{};
 
-  AccountSnapshot? last(AccountQueryPart part) => _parts[part];
+  AccountSnapshot? last(AccountQueryPart part) {
+    final snapshot = _parts[part];
+    return snapshot == null || snapshot.fetchedAt.isAfter(_clock())
+        ? null
+        : snapshot;
+  }
 
   AccountSnapshot? remember(AccountSnapshot? snapshot) {
-    if (snapshot != null) {
+    if (snapshot != null && !snapshot.fetchedAt.isAfter(_clock())) {
       for (final part in AccountQueryPart.values.where(snapshot.hasPart)) {
         final previous = _parts[part];
         if (previous == null ||
@@ -49,6 +54,7 @@ class AccountSectionHistory {
     remember(
       AccountSnapshot(
         environment: basis.environment,
+        scopeKey: basis.scopeKey,
         fetchedAt: now,
         balance: balance,
         pendingOrders: pending,

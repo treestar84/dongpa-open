@@ -1,3 +1,4 @@
+import 'support/account_scope_fixture.dart';
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,7 @@ void main() {
     Set<AccountQueryPart>? parts,
   }) => AccountSnapshot(
     environment: environment,
+    scopeKey: environment == "real" ? liveScope.key : mockScope.key,
     fetchedAt: DateTime.utc(2026, 11, 13),
     balance: const AccountBalance(
       cashUsd: 100,
@@ -33,6 +35,10 @@ void main() {
       var checkpoints = 0, orderReads = 0;
       final c = ProviderContainer(
         overrides: [
+          ...accountIdentityFixture(
+            clock: () => DateTime.utc(2026, 11, 13),
+            scope: liveScope,
+          ),
           accountSnapshotProvider.overrideWith((_) async => snapshot('real')),
           dongpaOperatingCheckpointProvider.overrideWith((_) async {
             checkpoints++;
@@ -78,6 +84,10 @@ void main() {
         var reads = 0;
         final c = ProviderContainer(
           overrides: [
+            ...accountIdentityFixture(
+              clock: () => DateTime.utc(2026, 11, 13),
+              scope: liveScope,
+            ),
             accountSnapshotProvider.overrideWith((_) async => account),
             dongpaOperatingCheckpointProvider.overrideWith((_) async {
               reads++;

@@ -1,3 +1,4 @@
+import 'support/account_scope_fixture.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -140,6 +141,7 @@ void main() {
       final r = repo();
       final snapshot = AccountSnapshot(
         environment: 'real',
+        scopeKey: liveScope.key,
         fetchedAt: DateTime(2026, 10, 8),
         balance: const AccountBalance(
           cashUsd: 0,
@@ -157,6 +159,10 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            ...accountIdentityFixture(
+              clock: () => snapshot.fetchedAt,
+              scope: liveScope,
+            ),
             kisRepositoryProvider.overrideWith((ref) async => r),
             accountSnapshotProvider.overrideWith((ref) async {
               snapshots++;

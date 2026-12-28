@@ -96,7 +96,8 @@ final accountSectionHistoryProvider = Provider((ref) {
     case BrokerId.kiwoom:
       ref.watch(kiwoomConfigProvider.future);
   }
-  return AccountSectionHistory();
+  ref.watch(orderAccountScopeProvider.future);
+  return AccountSectionHistory(clock: ref.watch(orderClockProvider));
 });
 
 /// A single deadline per observation. Expiry revokes the displayed figures,
@@ -116,44 +117,88 @@ final accountEvidenceFreshProvider = Provider.autoDispose
 final accountSnapshotProvider = FutureProvider.autoDispose<AccountSnapshot?>((
   ref,
 ) async {
-  final history = ref.watch(accountSectionHistoryProvider);
-  final selectedBroker = await ref.watch(confirmedBrokerProvider.future);
-  switch (selectedBroker) {
-    case BrokerId.kis:
-      final config = await ref.watch(kisConfigProvider.future);
-      if (config == null || !config.isConfigured) return null;
-      final normalizedConfig = config.normalized;
-      return _buildAccountSnapshot(
-        environment: normalizedConfig.environment,
-        hostLookupFailureLabel: 'KIS',
-        hostLookup: () => ref.watch(kisHostLookupProvider)(normalizedConfig),
-        repoLoader: () => ref.watch(kisRepositoryProvider.future),
-        useBalanceRateOnly: normalizedConfig.isMock,
-        rateSourcePrimary: 'KIS price-detail t_rate',
-        rateSourceImplied: 'KIS present-balance totals',
-        onRate: (info) => ref.read(usdKrwRateProvider.notifier).state = info,
-      ).then(history.remember);
-    case BrokerId.kiwoom:
-      final config = await ref.watch(kiwoomConfigProvider.future);
-      if (config == null || !config.isConfigured) return null;
-      final normalizedConfig = config.normalized;
-      final baseUrl = normalizedConfig.isMock
-          ? KiwoomBaseUrl.mock
-          : KiwoomBaseUrl.real;
-      return _buildAccountSnapshot(
-        environment: normalizedConfig.environment,
-        hostLookupFailureLabel: BrokerId.kiwoom.shortName,
-        hostLookup: () =>
-            lookupBrokerHost(baseUrl, brokerLabel: BrokerId.kiwoom.shortName),
-        repoLoader: () => ref.watch(kiwoomRepositoryProvider.future),
-        rateSourcePrimary: '키움 적용환율',
-        rateSourceImplied: '키움 잔고 총액 환산',
-        onRate: (info) => ref.read(usdKrwRateProvider.notifier).state = info,
-      ).then(history.remember);
+  // Callers may await a single read without owning a widget subscription.
+  // Explicit invalidation still disposes this generation immediately.
+  final lease = ref.keepAlive();
+  try {
+    var active = true;
+    ref.onDispose(() => active = false);
+    final history = ref.watch(accountSectionHistoryProvider);
+    final selected = ref.watch(selectedBrokerProvider);
+    final clock = ref.watch(orderClockProvider);
+    final (confirmed, scope) = await (
+      ref.watch(confirmedBrokerProvider.future),
+      ref.watch(orderAccountScopeProvider.future),
+    ).wait;
+    if (!active ||
+        confirmed != selected ||
+        scope == null ||
+        scope.broker != selected ||
+        scope.accountId.trim().isEmpty) {
+      return null;
+    }
+
+    bool matches(bool mock) => scope.environment == (mock ? 'mock' : 'live');
+    UsdKrwRateInfo? quote;
+    final AccountSnapshot? result;
+    switch (confirmed) {
+      case BrokerId.kis:
+        final config = await ref.watch(kisConfigProvider.future);
+        if (!active || config == null || !config.isConfigured) return null;
+        final normalizedConfig = config.normalized;
+        if (!matches(normalizedConfig.isMock)) return null;
+        result = await _buildAccountSnapshot(
+          isCurrent: () => active,
+          now: clock().toUtc(),
+          environment: normalizedConfig.environment,
+          hostLookupFailureLabel: 'KIS',
+          hostLookup: () => ref.watch(kisHostLookupProvider)(normalizedConfig),
+          repoLoader: () async =>
+              active ? ref.watch(kisRepositoryProvider.future) : null,
+          useBalanceRateOnly: normalizedConfig.isMock,
+          rateSourcePrimary: 'KIS price-detail t_rate',
+          rateSourceImplied: 'KIS present-balance totals',
+          onRate: (info) => quote = info,
+        );
+      case BrokerId.kiwoom:
+        final config = await ref.watch(kiwoomConfigProvider.future);
+        if (!active || config == null || !config.isConfigured) return null;
+        final normalizedConfig = config.normalized;
+        if (!matches(normalizedConfig.isMock)) return null;
+        final baseUrl = normalizedConfig.isMock
+            ? KiwoomBaseUrl.mock
+            : KiwoomBaseUrl.real;
+        result = await _buildAccountSnapshot(
+          isCurrent: () => active,
+          now: clock().toUtc(),
+          environment: normalizedConfig.environment,
+          hostLookupFailureLabel: BrokerId.kiwoom.shortName,
+          hostLookup: () =>
+              lookupBrokerHost(baseUrl, brokerLabel: BrokerId.kiwoom.shortName),
+          repoLoader: () async =>
+              active ? ref.watch(kiwoomRepositoryProvider.future) : null,
+          rateSourcePrimary: '키움 적용환율',
+          rateSourceImplied: '키움 잔고 총액 환산',
+          onRate: (info) => quote = info,
+        );
+    }
+    if (!active || result == null) return null;
+    final rate = quote;
+    if (rate != null) ref.read(usdKrwRateProvider.notifier).state = rate;
+    return history.remember(
+      result.forScope(
+        scope.key,
+        displayUsdKrwRate: rate != null && !rate.isFallback ? rate.rate : null,
+      ),
+    );
+  } finally {
+    lease.close();
   }
 });
 
 Future<AccountSnapshot?> _buildAccountSnapshot({
+  required bool Function() isCurrent,
+  required DateTime now,
   required String environment,
   required String hostLookupFailureLabel,
   required Future<void> Function() hostLookup,
@@ -163,7 +208,6 @@ Future<AccountSnapshot?> _buildAccountSnapshot({
   required String rateSourceImplied,
   required void Function(UsdKrwRateInfo info) onRate,
 }) async {
-  final now = DateTime.now();
   final verified = <AccountQueryPart>{};
   try {
     await hostLookup();
@@ -187,7 +231,7 @@ Future<AccountSnapshot?> _buildAccountSnapshot({
   }
 
   final repo = await repoLoader();
-  if (repo == null) return null;
+  if (repo == null || !isCurrent()) return null;
 
   final window = AccountFillWindow.at(now);
   final toDate = window.toDate;
@@ -198,6 +242,7 @@ Future<AccountSnapshot?> _buildAccountSnapshot({
   AccountBalance balance;
   try {
     balance = await repo.getBalance();
+    if (!isCurrent()) return null;
     verified.add(AccountQueryPart.balance);
     UsdKrwRateInfo? quote;
     if (!useBalanceRateOnly) {
@@ -250,6 +295,7 @@ Future<AccountSnapshot?> _buildAccountSnapshot({
 
   List<PendingOrder> pending;
   try {
+    if (!isCurrent()) return null;
     pending = await repo.getPendingOrders();
     verified.add(AccountQueryPart.pending);
   } catch (e) {
@@ -270,6 +316,7 @@ Future<AccountSnapshot?> _buildAccountSnapshot({
 
   List<FilledOrder> filled;
   try {
+    if (!isCurrent()) return null;
     filled = await repo.getFilledOrders(fromDate: fromDate, toDate: toDate);
     verified.add(AccountQueryPart.fills);
   } catch (e) {

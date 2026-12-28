@@ -25,7 +25,7 @@ import '../operations/pending_order_cancel_section.dart';
 import '../operations/strategy_detail_screen.dart' show openStrategyDetail;
 import '../theme/colors.dart';
 import '../widgets/currency_toggle_button.dart';
-import '../widgets/async_value_view.dart';
+import '../../providers/account_read_provider.dart';
 import '../widgets/money_text.dart';
 import '../widgets/monthly_pnl_heatmap.dart';
 import '../widgets/section_card.dart';
@@ -72,13 +72,35 @@ class AccountTab extends ConsumerStatefulWidget {
   ConsumerState<AccountTab> createState() => _AccountTabState();
 }
 
-class _AccountTabState extends ConsumerState<AccountTab> {
+class _AccountTabState extends ConsumerState<AccountTab>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // Recheck the observation, never trigger a broker call on resume.
+      ref.invalidate(accountReadProvider);
+    }
+  }
+
   late var guideSection = widget.guideSection;
   var guideOrders = _AccountOrdersSubsection.orders;
 
   @override
   Widget build(BuildContext context) {
-    final snapshot = ref.watch(accountSnapshotProvider);
+    final read = ref.watch(accountReadProvider);
+    ref.watch(_fundingRequestProvider);
     // 결과불명 주문 자동 해소(모듈 F 델타) — 계좌 스냅샷 로드 시 1회 트리거.
     ref.watch(unknownOrderResolutionProvider);
     final inGuide = guideSection != null;
@@ -87,31 +109,58 @@ class _AccountTabState extends ConsumerState<AccountTab> {
     final orders = inGuide
         ? guideOrders
         : ref.watch(_accountOrdersSubsectionProvider);
-    return AsyncValueView<AccountSnapshot?>(
-      value: snapshot,
-      skipLoadingOnReload: false,
-      onRetry: () => ref.invalidate(accountSnapshotProvider),
-      data: (data) {
-        if (data == null) return const _NoConfig();
-        return _AccountBody(
-          snapshot: data,
-          section: section,
-          orders: orders,
-          selectSection: (next) {
-            if (inGuide) {
-              setState(() => guideSection = next);
-            } else {
-              ref.read(accountSectionProvider.notifier).state = next;
-            }
-          },
-          selectOrders: (next) {
-            if (inGuide) {
-              setState(() => guideOrders = next);
-            } else {
-              ref.read(_accountOrdersSubsectionProvider.notifier).state = next;
-            }
-          },
-        );
+    if (read.status == AccountReadStatus.loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (read.status == AccountReadStatus.disconnected) return const _NoConfig();
+    final data = read.snapshot;
+    if (data == null) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                read.status == AccountReadStatus.future
+                    ? '조회 시각이 현재보다 늦습니다. 기기 시각을 확인하세요.'
+                    : '현재 계좌의 조회 결과를 확인할 수 없습니다.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 12),
+              FilledButton.tonalIcon(
+                icon: const Icon(Icons.refresh),
+                label: const Text('계좌 다시 조회'),
+                onPressed: () => ref.invalidate(accountSnapshotProvider),
+              ),
+              TextButton(
+                onPressed: () => context.go('/settings'),
+                child: const Text('연결 설정 열기'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return _AccountBody(
+      key: ObjectKey(data),
+      status: read.status,
+      snapshot: data,
+      section: section,
+      orders: orders,
+      selectSection: (next) {
+        if (inGuide) {
+          setState(() => guideSection = next);
+        } else {
+          ref.read(accountSectionProvider.notifier).state = next;
+        }
+      },
+      selectOrders: (next) {
+        if (inGuide) {
+          setState(() => guideOrders = next);
+        } else {
+          ref.read(_accountOrdersSubsectionProvider.notifier).state = next;
+        }
       },
     );
   }
@@ -163,12 +212,15 @@ class _NoConfig extends ConsumerWidget {
 
 class _AccountBody extends ConsumerStatefulWidget {
   const _AccountBody({
+    super.key,
+    required this.status,
     required this.snapshot,
     required this.section,
     required this.orders,
     required this.selectSection,
     required this.selectOrders,
   });
+  final AccountReadStatus status;
   final AccountSection section;
   final _AccountOrdersSubsection orders;
   final ValueChanged<AccountSection> selectSection;
@@ -194,7 +246,9 @@ class _AccountBodyState extends ConsumerState<_AccountBody> {
   Widget build(BuildContext context) {
     final section = widget.section;
     final config = ref.watch(activeBrokerConfigStatusProvider);
-    final account = config.isLoading ? null : config.asData?.value;
+    final account = config.isLoading || config.hasError
+        ? null
+        : config.asData?.value;
     final ordersSubsection = widget.orders;
     return Column(
       children: [
@@ -208,12 +262,14 @@ class _AccountBodyState extends ConsumerState<_AccountBody> {
               ? account?.accountMask
               : null,
           fetchedAt: widget.snapshot.fetchedAt,
-          queryLabel: widget.snapshot.errors.isEmpty
+          queryLabel: widget.status == AccountReadStatus.expired
+              ? '오래된 조회 · 조회 전용'
+              : widget.status == AccountReadStatus.current
               ? '조회'
               : AccountQueryPart.values.any(widget.snapshot.hasPart)
               ? '일부 조회 미확인'
               : '계좌 조회 실패',
-          refreshing: ref.watch(accountSnapshotProvider).isLoading,
+          refreshing: false,
           onRefresh: _refresh,
         ),
         Expanded(
@@ -242,7 +298,9 @@ class _AccountBodyState extends ConsumerState<_AccountBody> {
                 _accountSectionList(
                   key: const PageStorageKey('account-reconciliation-section'),
                   children: [
-                    if (widget.snapshot.errors.isEmpty)
+                    if (widget.status == AccountReadStatus.expired)
+                      const _UnverifiedSection('조회 후 2분 경과 · 계좌를 다시 조회하세요')
+                    else if (widget.status == AccountReadStatus.current)
                       _DongpaReconciliationCard(snapshot: widget.snapshot)
                     else
                       const _UnverifiedSection('계좌 대사 대기'),
@@ -287,6 +345,7 @@ class _AccountBodyState extends ConsumerState<_AccountBody> {
                       if (widget.snapshot.hasPart(AccountQueryPart.pending))
                         _PendingOrdersCard(
                           orders: widget.snapshot.pendingOrders,
+                          readOnly: widget.status != AccountReadStatus.current,
                         )
                       else
                         _LastVerifiedPart(
@@ -497,13 +556,15 @@ class _LastVerifiedPartState extends ConsumerState<_LastVerifiedPart> {
     try {
       final repo = await ref.read(activeBrokerRepositoryProvider.future);
       if (!mounted ||
-          !identical(history, ref.read(accountSectionHistoryProvider))) {
+          !identical(history, ref.read(accountSectionHistoryProvider)) ||
+          !identical(basis, ref.read(accountReadProvider).snapshot)) {
         return;
       }
       if (repo == null) throw StateError('계좌 연결 필요');
       await history.refresh(part, repo, basis);
       if (!mounted ||
-          !identical(history, ref.read(accountSectionHistoryProvider))) {
+          !identical(history, ref.read(accountSectionHistoryProvider)) ||
+          !identical(basis, ref.read(accountReadProvider).snapshot)) {
         return;
       }
       refreshedBasis = basis;
@@ -523,11 +584,21 @@ class _LastVerifiedPartState extends ConsumerState<_LastVerifiedPart> {
         identical(history, refreshedHistory) &&
         identical(widget.basis, refreshedBasis) &&
         !failed;
-    final previous = history.last(part);
+    final cached = history.last(part);
+    final previous =
+        cached?.scopeKey == widget.basis.scopeKey &&
+            cached?.environment == widget.basis.environment
+        ? cached
+        : null;
     final stored = ref.watch(brokerObservationProvider);
-    final durable = stored.isLoading || stored.hasError
+    final candidate = stored.asData?.value;
+    final durable =
+        stored.isLoading ||
+            stored.hasError ||
+            candidate == null ||
+            candidate.observedAt.isAfter(ref.watch(orderClockProvider)())
         ? null
-        : stored.asData?.value;
+        : candidate;
     final usePrevious =
         previous != null &&
         (durable == null || !previous.fetchedAt.isBefore(durable.observedAt));
@@ -767,18 +838,25 @@ class _BalanceCard extends ConsumerWidget {
   }
 }
 
-class _RpFundingCheck extends ConsumerStatefulWidget {
+// An explicit RP inquiry belongs to exactly one refresh and configuration.
+// Its panel is temporarily unmounted while the full snapshot is loading.
+final _fundingRequestProvider =
+    StateProvider.autoDispose<Future<AccountSnapshot?>?>((ref) {
+      ref.watch(accountSectionHistoryProvider);
+      return null;
+    });
+
+class _RpFundingCheck extends ConsumerWidget {
   const _RpFundingCheck();
-  @override
-  ConsumerState<_RpFundingCheck> createState() => _RpFundingCheckState();
-}
-
-class _RpFundingCheckState extends ConsumerState<_RpFundingCheck> {
-  bool _requested = false;
 
   @override
-  Widget build(BuildContext context) {
-    final funding = _requested ? ref.watch(kisFundingCheckProvider) : null;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final request = ref.watch(_fundingRequestProvider);
+    final requested =
+        request != null &&
+        identical(request, ref.watch(accountSnapshotProvider.future)) &&
+        ref.watch(accountReadProvider).current;
+    final funding = requested ? ref.watch(kisFundingCheckProvider) : null;
     final isMock = ref.watch(kisConfigProvider).valueOrNull?.isMock ?? true;
     final window = KisRpServiceWindow(ref.watch(kisFundingClockProvider)());
     return Column(
@@ -839,9 +917,9 @@ class _RpFundingCheckState extends ConsumerState<_RpFundingCheck> {
           onPressed: funding?.isLoading == true
               ? null
               : () {
-                  ref.invalidate(accountSnapshotProvider);
                   ref.invalidate(kisFundingCheckProvider);
-                  setState(() => _requested = true);
+                  ref.read(_fundingRequestProvider.notifier).state = ref
+                      .refresh(accountSnapshotProvider.future);
                 },
           icon: const Icon(Icons.refresh, size: 18),
           label: Text(

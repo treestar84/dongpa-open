@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:trade_bot/domain/orders/order_account_scope.dart';
 import 'package:trade_bot/domain/broker/broker_types.dart';
 import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:timezone/data/latest.dart' as tz;
@@ -59,6 +61,18 @@ class _NetworkFailingKisRepository extends KisRepository {
     filledCalls++;
     window = (fromDate, toDate);
     return const [];
+  }
+}
+
+class _DelayedBalance extends _NetworkFailingKisRepository {
+  _DelayedBalance() : super(failAt: '');
+  final started = Completer<void>();
+  final result = Completer<AccountBalance>();
+
+  @override
+  Future<AccountBalance> getBalance() {
+    started.complete();
+    return result.future;
   }
 }
 
@@ -130,6 +144,80 @@ void main() {
   );
 
   test(
+    'late balance cannot refresh rates, history or remaining queries after a scope switch',
+    () async {
+      final old = _DelayedBalance();
+      final next = _NetworkFailingKisRepository(failAt: '');
+      final generation = StateProvider<int>((_) => 1);
+      final c = ProviderContainer(
+        overrides: [
+          confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          kisConfigProvider.overrideWith((_) async => realConfig),
+          orderAccountScopeProvider.overrideWith(
+            (ref) async => OrderAccountScope(
+              broker: BrokerId.kis,
+              accountId: 'fixture-${ref.watch(generation)}',
+              environment: 'live',
+            ),
+          ),
+          orderClockProvider.overrideWithValue(
+            () => DateTime.utc(2026, 3, 9, 3, 59),
+          ),
+          kisHostLookupProvider.overrideWithValue((_) async {}),
+          kisRepositoryProvider.overrideWith(
+            (ref) async => ref.watch(generation) == 1 ? old : next,
+          ),
+        ],
+      );
+      addTearDown(c.dispose);
+      c.listen(accountSnapshotProvider, (_, _) {});
+      await old.started.future;
+      final obsolete = c.read(accountSectionHistoryProvider);
+      c.read(generation.notifier).state++;
+      final fresh = await c.read(accountSnapshotProvider.future);
+      expect(fresh!.scopeKey, 'kis:live:fixture-2');
+      expect(fresh.displayUsdKrwRate, 1320);
+      expect(next.window, ('20260207', '20260308'));
+      old.result.complete(old.balance);
+      await c.pump();
+      expect(old.rateCalls + old.pendingCalls + old.filledCalls, 0);
+      expect(obsolete.last(AccountQueryPart.balance), isNull);
+      expect(
+        c.read(accountSectionHistoryProvider).last(AccountQueryPart.balance),
+        same(fresh),
+      );
+      expect(c.read(accountSnapshotProvider).requireValue, same(fresh));
+    },
+  );
+
+  test(
+    'an unavailable FX quote stays absent on the account observation',
+    () async {
+      final repo = _NetworkFailingKisRepository(failAt: 'rate');
+      final c = ProviderContainer(
+        overrides: [
+          confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          kisConfigProvider.overrideWith((_) async => realConfig),
+          orderAccountScopeProvider.overrideWith(
+            (_) async => const OrderAccountScope(
+              broker: BrokerId.kis,
+              accountId: 'fixture',
+              environment: 'live',
+            ),
+          ),
+          kisHostLookupProvider.overrideWithValue((_) async {}),
+          kisRepositoryProvider.overrideWith((_) async => repo),
+        ],
+      );
+      addTearDown(c.dispose);
+      final result = await c.read(accountSnapshotProvider.future);
+      expect(result!.displayUsdKrwRate, isNull);
+      expect(result.errors, isEmpty);
+      expect(c.read(usdKrwRateProvider).isFallback, isTrue);
+    },
+  );
+
+  test(
     'mock snapshot reuses the USD reference rate without live price-detail',
     () async {
       final repo = _NetworkFailingKisRepository(
@@ -145,6 +233,13 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          orderAccountScopeProvider.overrideWith(
+            (_) async => const OrderAccountScope(
+              broker: BrokerId.kis,
+              accountId: 'fixture',
+              environment: 'mock',
+            ),
+          ),
           kisConfigProvider.overrideWith(
             (_) async => const KisConfig(
               environment: 'mock',
@@ -162,6 +257,8 @@ void main() {
       final snapshot = await container.read(accountSnapshotProvider.future);
       expect(snapshot!.errors, isEmpty);
       expect(repo.balanceCalls, 1);
+      expect(snapshot.scopeKey, 'kis:mock:fixture');
+      expect(snapshot.displayUsdKrwRate, 1301.5);
       expect(repo.rateCalls, 0);
       expect(container.read(usdKrwRateProvider).rate, 1301.5);
       expect(container.read(usdKrwRateProvider).source, 'USD 잔고 고시환율');
@@ -173,7 +270,15 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+        orderAccountScopeProvider.overrideWith(
+          (_) async => const OrderAccountScope(
+            broker: BrokerId.kis,
+            accountId: 'fixture',
+            environment: 'live',
+          ),
+        ),
         kisConfigProvider.overrideWith((ref) async => realConfig),
+        kisHostLookupProvider.overrideWithValue((_) async {}),
         kisRepositoryProvider.overrideWith((ref) async => repo),
       ],
     );
@@ -207,6 +312,13 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          orderAccountScopeProvider.overrideWith(
+            (_) async => const OrderAccountScope(
+              broker: BrokerId.kis,
+              accountId: 'fixture',
+              environment: 'live',
+            ),
+          ),
           kisConfigProvider.overrideWith((ref) async => realConfig),
           kisHostLookupProvider.overrideWithValue((_) async {}),
           kisRepositoryProvider.overrideWith((ref) async => repo),
@@ -230,6 +342,13 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          orderAccountScopeProvider.overrideWith(
+            (_) async => const OrderAccountScope(
+              broker: BrokerId.kis,
+              accountId: 'fixture',
+              environment: 'live',
+            ),
+          ),
           kisConfigProvider.overrideWith((ref) async => realConfig),
           kisHostLookupProvider.overrideWithValue(
             (_) async => throw const NetworkError('DNS 사전 확인 실패'),
@@ -259,7 +378,15 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          orderAccountScopeProvider.overrideWith(
+            (_) async => const OrderAccountScope(
+              broker: BrokerId.kis,
+              accountId: 'fixture',
+              environment: 'live',
+            ),
+          ),
           kisConfigProvider.overrideWith((ref) async => realConfig),
+          kisHostLookupProvider.overrideWithValue((_) async {}),
           kisRepositoryProvider.overrideWith((ref) async => repo),
         ],
       );

@@ -7,6 +7,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:timezone/data/latest.dart' as tz;
+import 'package:trade_bot/providers/account_read_provider.dart';
 import 'package:trade_bot/app.dart';
 import 'package:trade_bot/core/error.dart';
 import 'package:trade_bot/data/persistence/db/app_database.dart';
@@ -94,6 +95,10 @@ void main() {
         kiwoomConfigProvider.overrideWith((_) async => null),
         orderAccountScopeProvider.overrideWith((_) async => null),
         accountSnapshotProvider.overrideWith((_) async => snapshot),
+        // A disconnected training example must never query a live identity.
+        accountReadProvider.overrideWith(
+          (_) => AccountRead(AccountReadStatus.current, snapshot),
+        ),
         dongpaStateProvider.overrideWith(
           (_) async => throw const BusinessError('연습용 미연결 상태'),
         ),
