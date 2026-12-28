@@ -106,6 +106,9 @@ class TodayExecutionStatus extends ConsumerWidget {
         account?.isConfigured == true && !orders.isLoading && !orders.hasError
         ? orders.asData?.value.where((o) => o.awaitingReceipt).length
         : null;
+    final report = account?.environment == 'real' && unknown != null
+        ? ref.watch(lastReconcileReportProvider)
+        : null;
     final haltUnknown = halt.isLoading || halt.hasError;
     final blocked = !haltUnknown && halt.asData?.value == true;
     final status = halt.isLoading
@@ -275,10 +278,9 @@ class TodayExecutionStatus extends ConsumerWidget {
           if (display.connected &&
               ref.watch(foregroundReconciliationCountProvider) > 0)
             const Text('계좌 대사 중… 증권사의 잔고·미체결·체결 기록을 확인하고 있습니다.')
-          else if ((display.connected
-                  ? ref.watch(lastReconcileReportProvider)
-                  : null)
-              case final report?) ...[
+          else if (report != null &&
+              !isStale(report.asOf) &&
+              (report.queryFailed || (complete && !stale))) ...[
             const Divider(),
             Text(
               '최근 계좌 대사 · ${localMinuteStamp(report.asOf)}',

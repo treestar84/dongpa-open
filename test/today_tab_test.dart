@@ -9,6 +9,7 @@ import 'package:trade_bot/data/account/account_reconciliation.dart';
 import 'package:trade_bot/domain/orders/manual_order_approval.dart';
 import 'package:trade_bot/domain/orders/order_account_scope.dart';
 import 'package:trade_bot/domain/orders/order_lifecycle.dart';
+import 'package:trade_bot/domain/orders/order_reconciliation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -2052,7 +2053,31 @@ void main() {
   testWidgets(
     'Today shows real-account reconciliation mismatch banner when holding/pending diverge',
     (tester) async {
-      await tester.binding.setSurfaceSize(const Size(800, 2000));
+      final observed = DateTime.utc(2026, 5, 18, 1, 30); // Sunday evening ET
+      var now = observed;
+      final current = AccountSnapshot(
+        environment: 'real',
+        fetchedAt: observed,
+        balance: _realMismatchedAccountSnapshot.balance,
+        pendingOrders: _realMismatchedAccountSnapshot.pendingOrders,
+        filledOrders: const [],
+      );
+      final journal = [
+        TrackedOrder(
+          id: 'test',
+          phase: OrderPhase.submitted,
+          method: 'LOC',
+          side: OrderSide.buy,
+          qty: 3,
+          price: 34,
+          createdAt: observed,
+          orderNo: 'sample-1',
+          tradingDate: '20260517',
+          strategyId: 'dongpa_soxl',
+        ),
+      ];
+      Future<List<TrackedOrder>> Function() read = () async => journal;
+      await tester.binding.setSurfaceSize(const Size(800, 4200));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
       await tester.pumpWidget(
@@ -2060,6 +2085,21 @@ void main() {
           overrides: [
             confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
             _testAccountScope,
+            orderClockProvider.overrideWithValue(() => now),
+            trackedOrdersProvider.overrideWith((_) => read()),
+            haltTrippedProvider.overrideWith((_) async => false),
+            unknownOrderResolutionProvider.overrideWith((_) async {}),
+            lastReconcileReportProvider.overrideWith(
+              (_) => ReconcileReport(
+                asOf: observed,
+                findings: const [],
+                changeSummary: (
+                  previousAt: null,
+                  newOrIncreasedFills: 0,
+                  pending: 1,
+                ),
+              ),
+            ),
             dongpaAccountReconciliationProvider.overrideWith(
               (ref) async => const DongpaAccountReconciliation(
                 localHoldingQty: 38,
@@ -2074,9 +2114,7 @@ void main() {
               ),
             ),
             dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
-            accountSnapshotProvider.overrideWith(
-              (ref) async => _realMismatchedAccountSnapshot,
-            ),
+            accountSnapshotProvider.overrideWith((ref) async => current),
             kisConfigProvider.overrideWith(
               (ref) async => const KisConfig(
                 environment: 'real',
@@ -2100,6 +2138,41 @@ void main() {
       );
       expect(find.textContaining('실계좌 불일치'), findsOneWidget);
       expect(find.textContaining('미체결'), findsWidgets);
+      expect(find.text('미국 2026-05-17 동파 주문'), findsOneWidget);
+      expect(find.text('주문 원장에 1건 기록'), findsOneWidget);
+      expect(find.textContaining('최근 계좌 대사 ·'), findsOneWidget);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(TodayTab)),
+        listen: false,
+      );
+      final changed = Completer<List<TrackedOrder>>();
+      read = () => changed.future;
+      container.invalidate(trackedOrdersProvider);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      void noComparison() {
+        expect(find.textContaining('실계좌 불일치'), findsNothing);
+        expect(find.textContaining('최근 계좌 대사 ·'), findsNothing);
+        expect(find.text('계좌 대사 차이 확인'), findsNothing);
+      }
+
+      noComparison();
+      expect(find.text('주문 원장에 1건 기록'), findsNothing);
+      changed.completeError(StateError('ledger unavailable'));
+      await tester.pumpAndSettle();
+      noComparison();
+      expect(find.text('주문 원장 조회 실패'), findsOneWidget);
+      read = () async => journal;
+      container.invalidate(trackedOrdersProvider);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('실계좌 불일치'), findsOneWidget);
+      expect(find.textContaining('최근 계좌 대사 ·'), findsOneWidget);
+      now = observed.add(const Duration(minutes: 2));
+      await tester.pump(const Duration(minutes: 2));
+      await tester.pumpAndSettle();
+      noComparison();
+      expect(find.text('계좌 대사 근거 확인 필요'), findsOneWidget);
+      expect(find.text('주문 원장에 1건 기록'), findsOneWidget);
     },
   );
 

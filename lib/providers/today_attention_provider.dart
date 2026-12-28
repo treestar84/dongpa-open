@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/date_format.dart';
+import '../data/account/account_reconciliation.dart';
 import '../domain/account/account_evidence.dart';
 import 'account_display_provider.dart';
 import 'account_reconciliation_provider.dart';
@@ -101,6 +102,48 @@ List<TodayAttention> prioritizeToday({
   return issues;
 }
 
+/// Status, runbook and comparison banners must agree on the evidence. Never
+/// infer a match from a cached result while the journal is being replaced.
+final todayObservationProvider = Provider.autoDispose<ObservationState>((ref) {
+  final account = ref.watch(accountDisplayProvider);
+  if (!account.connected) return ObservationState.incomplete;
+  final snapshot = ref.watch(accountSnapshotProvider);
+  final value = snapshot.asData?.value;
+  if (snapshot.isLoading) return ObservationState.fetching;
+  if (snapshot.hasError || (value?.errors.isNotEmpty ?? false)) {
+    return ObservationState.failed;
+  }
+  if (value == null ||
+      !account.accepts(value.environment) ||
+      !isCompleteAccountSnapshot(value)) {
+    return ObservationState.incomplete;
+  }
+  // Expire at the exact two-minute mark and check device-clock jumps on resume.
+  ref.watch(sessionNowEtProvider);
+  final now = ref.watch(orderClockProvider)();
+  final timestamp = value.fetchedAt;
+  if (timestamp.isAfter(now)) return ObservationState.future;
+  if (accountEvidenceRemaining(timestamp, now) == Duration.zero ||
+      !ref.watch(accountEvidenceFreshProvider(timestamp))) {
+    return ObservationState.stale;
+  }
+  return ObservationState.fresh;
+});
+
+final todayComparisonProvider =
+    Provider.autoDispose<DongpaAccountReconciliation?>((ref) {
+      if (ref.watch(accountDisplayProvider).visibility !=
+              AccountVisibility.live ||
+          ref.watch(todayObservationProvider) != ObservationState.fresh) {
+        return null;
+      }
+      final journal = ref.watch(trackedOrdersProvider);
+      if (journal.isLoading || journal.hasError || journal.asData == null) {
+        return null;
+      }
+      return ref.watch(dongpaAccountReconciliationViewProvider);
+    });
+
 final todayAttentionProvider = Provider.autoDispose<List<TodayAttention>>((
   ref,
 ) {
@@ -114,38 +157,8 @@ final todayAttentionProvider = Provider.autoDispose<List<TodayAttention>>((
   final awaiting = journal.isLoading || journal.hasError
       ? null
       : journal.asData?.value.where((order) => order.awaitingReceipt).length;
-  final snapshot = ref.watch(accountSnapshotProvider);
-  final value = snapshot.asData?.value;
-  final ObservationState observation;
-  if (snapshot.isLoading) {
-    observation = ObservationState.fetching;
-  } else if (snapshot.hasError || (value?.errors.isNotEmpty ?? false)) {
-    observation = ObservationState.failed;
-  } else if (value == null ||
-      !account.accepts(value.environment) ||
-      !isCompleteAccountSnapshot(value)) {
-    observation = ObservationState.incomplete;
-  } else {
-    // The deadline provider expires at the exact two-minute mark. The
-    // presentation tick additionally checks for device-clock jumps on resume.
-    ref.watch(sessionNowEtProvider);
-    final now = ref.watch(orderClockProvider)();
-    final timestamp = value.fetchedAt;
-    if (timestamp.isAfter(now)) {
-      observation = ObservationState.future;
-    } else if (accountEvidenceRemaining(timestamp, now) == Duration.zero ||
-        !ref.watch(accountEvidenceFreshProvider(timestamp))) {
-      observation = ObservationState.stale;
-    } else {
-      observation = ObservationState.fresh;
-    }
-  }
-  final comparison =
-      account.visibility == AccountVisibility.live &&
-          observation == ObservationState.fresh &&
-          awaiting != null
-      ? ref.watch(dongpaAccountReconciliationViewProvider)
-      : null;
+  final observation = ref.watch(todayObservationProvider);
+  final comparison = ref.watch(todayComparisonProvider);
   final state = ref.watch(dongpaStateProvider);
   final health = ref.watch(dongpaDataHealthProvider);
   final evidence = health.asData?.value;

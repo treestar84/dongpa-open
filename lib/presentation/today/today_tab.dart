@@ -32,6 +32,7 @@ import '../../providers/order_coordinator_provider.dart';
 import '../../providers/orders_provider.dart';
 import '../../providers/session_provider.dart';
 import '../../providers/today_approval_provider.dart';
+import '../../providers/today_attention_provider.dart';
 import '../widgets/order_review_action.dart';
 import 'approval_ticket.dart';
 import 'today_execution_status.dart';
@@ -221,9 +222,7 @@ class _TodayBody extends ConsumerWidget {
         state.mergedOrderLines.length +
         view.pendingPositions.length +
         view.yesterdayFills.length;
-    final reconciliation = accountSnapshot?.environment == 'real'
-        ? ref.watch(dongpaAccountReconciliationViewProvider)
-        : null;
+    final reconciliation = ref.watch(todayComparisonProvider);
     final hasReconciliationMismatch =
         reconciliation != null && reconciliation.hasMismatch;
     return RefreshIndicator(
@@ -292,13 +291,7 @@ class _TodayBody extends ConsumerWidget {
               tilePadding: const EdgeInsets.symmetric(horizontal: 20),
               title: const Text('운영 절차 확인'),
               subtitle: const Text('장 시작 전부터 마감 후까지'),
-              children: [
-                _TodayRunbookCard(
-                  state: state,
-                  snapshot: accountSnapshot,
-                  health: health,
-                ),
-              ],
+              children: [_TodayRunbookCard(state: state, health: health)],
             ),
           ),
           _AssetSummaryCard(
@@ -366,11 +359,7 @@ class _TodayBody extends ConsumerWidget {
                   children: [
                     if (view.orderCards.isNotEmpty)
                       _OrderCardsSection(cards: view.orderCards),
-                    _BrokerWarningCard(
-                      lines: state.orderLines,
-                      snapshot: accountSnapshot,
-                      state: state,
-                    ),
+                    _BrokerWarningCard(lines: state.orderLines),
                     if (state.mergedOrderLines.isNotEmpty)
                       _MergedOrdersCard(lines: state.mergedOrderLines),
                     if (state.orderLines.isNotEmpty)
@@ -2623,14 +2612,9 @@ String _orderSubmitSide(String orderType) =>
 enum _RunbookStepStatus { done, action, warn, blocked }
 
 class _TodayRunbookCard extends ConsumerWidget {
-  const _TodayRunbookCard({
-    required this.state,
-    required this.snapshot,
-    required this.health,
-  });
+  const _TodayRunbookCard({required this.state, required this.health});
 
   final DongpaState state;
-  final AccountSnapshot? snapshot;
   final DongpaDataHealth? health;
 
   @override
@@ -2680,9 +2664,7 @@ class _TodayRunbookCard extends ConsumerWidget {
     final latestPrice = state.boardSummary.latestPrice;
     final hasPriceData = state.lastPriceDate != null && latestPrice != null;
     final isPriceStale = health?.isPriceStale ?? false;
-    final reconciliation = snapshot?.environment == 'real'
-        ? ref.watch(dongpaAccountReconciliationViewProvider)
-        : null;
+    final reconciliation = ref.watch(todayComparisonProvider);
 
     return [
       if (hasPriceData && !isPriceStale)
@@ -3234,23 +3216,15 @@ class _OrderCard extends StatelessWidget {
 }
 
 class _BrokerWarningCard extends ConsumerWidget {
-  const _BrokerWarningCard({
-    required this.lines,
-    required this.snapshot,
-    required this.state,
-  });
+  const _BrokerWarningCard({required this.lines});
 
   final List<DongpaOrderLine> lines;
-  final AccountSnapshot? snapshot;
-  final DongpaState state;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final mocLines = lines.where((l) => l.orderType == 'SELL_MOC').toList();
     final reservations = lines.where((l) => l.reservationDate != null).toList();
-    final reconciliation = snapshot?.environment == 'real'
-        ? ref.watch(dongpaAccountReconciliationViewProvider)
-        : null;
+    final reconciliation = ref.watch(todayComparisonProvider);
     final warnings = <_WarningItem>[
       if (reconciliation != null)
         _WarningItem(
