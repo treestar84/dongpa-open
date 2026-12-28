@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:timezone/data/latest.dart' as zones;
 import 'package:trade_bot/core/error.dart';
+import 'package:trade_bot/data/broker/broker_dispatch.dart';
+import 'package:trade_bot/data/orders/order_cancellation.dart';
 import 'package:trade_bot/data/orders/cancellation_journal.dart';
 import 'package:trade_bot/data/orders/tracked_order_store.dart';
 import 'package:trade_bot/domain/account/account_models.dart';
@@ -63,6 +65,7 @@ class _Broker extends Fake implements BrokerAccountRepository {
   final sent = <String>[];
   Completer<void>? wait;
   bool unknown = false;
+  void Function()? onAuth;
   @override
   bool isMock = false;
   @override
@@ -84,6 +87,8 @@ class _Broker extends Fake implements BrokerAccountRepository {
     required String qty,
     required String price,
   }) async {
+    onAuth?.call();
+    await BrokerDispatch.currentCheck?.call();
     sent.add(qty);
     if (unknown) throw const NetworkError('private cancellation response');
     return CancelResult(cancelOrderNo: 'confirmed', originalOrderNo: orderNo);
@@ -220,6 +225,50 @@ class _Case {
 
 void main() {
   setUpAll(zones.initializeTimeZones);
+  for (final adapter in [false, true]) {
+    test(
+      'mock revoked at ${adapter ? "adapter" : "preflight"} leaves no published attempt and allows a fresh review',
+      () async {
+        final store = _Store();
+        var active = true;
+        var results = 0;
+        final service = OrderCancellationService(
+          store,
+          () => _stamp,
+          onMockChange: () => results++,
+        );
+        final repo = _Broker()..isMock = true;
+        if (adapter) {
+          repo.onAuth = () => active = false;
+        } else {
+          repo.rows = [];
+        }
+        final order = _pending();
+        Future<CancelResult> request() => service.cancel(
+          origin: repo,
+          original: order,
+          expectedOrderId: 'owner',
+          isCurrent: () => active,
+          isAttemptCurrent: () =>
+              service.mockAttempt(repo, cancelOrderKey(order)) == null,
+        );
+        await expectLater(request(), throwsA(isA<BusinessError>()));
+        expect(service.mockAttempt(repo, cancelOrderKey(order)), isNull);
+        expect(repo.sent, isEmpty);
+        expect(results, 0);
+        active = true;
+        repo.onAuth = null;
+        repo.rows = [_pending(remaining: '2')];
+        await request();
+        expect(
+          service.mockAttempt(repo, cancelOrderKey(order))?.receipt,
+          'confirmed',
+        );
+        expect(repo.sent, ['2']);
+        expect(results, 1);
+      },
+    );
+  }
   for (final unknown in [false, true]) {
     testWidgets(
       'mock cancellation survives account widget replacement and refresh · unknown=$unknown',
