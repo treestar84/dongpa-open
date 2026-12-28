@@ -67,7 +67,7 @@ BacktestSeries _fakeSeries() {
   final equity = [
     EquityPoint(date: DateTime(2022, 1, 3), equity: 10000),
     EquityPoint(date: DateTime(2022, 1, 10), equity: 10800),
-    EquityPoint(date: DateTime(2022, 1, 20), equity: 9500),
+    EquityPoint(date: DateTime(2022, 1, 20), equity: 9504),
     EquityPoint(date: DateTime(2022, 2, 1), equity: 11200),
   ];
   final trades = [
@@ -146,7 +146,7 @@ const _monteCarlo = MonteCarloResult(
 List<EquityPoint> _fakeBenchmarkEquity() => [
   EquityPoint(date: DateTime(2022, 1, 3), equity: 10000),
   EquityPoint(date: DateTime(2022, 1, 10), equity: 10200),
-  EquityPoint(date: DateTime(2022, 1, 20), equity: 9800),
+  EquityPoint(date: DateTime(2022, 1, 20), equity: 9180),
   EquityPoint(date: DateTime(2022, 2, 1), equity: 10800),
 ];
 
@@ -536,6 +536,40 @@ void main() {
     expect(runner.callCount, 0);
   });
 
+  testWidgets('손상된 전략 경로는 차트·파생 지표·저장을 보류하고 이유를 설명한다', (tester) async {
+    final broken = _fakeResult();
+    broken.series.equity[1] = broken.series.equity.first;
+    final history = _InMemoryHistoryStore();
+    await _pumpCard(
+      tester,
+      overrides: _providerOverrides(
+        runner: _FakeBacktestLabRunner(broken),
+        historyStore: history,
+      ),
+    );
+    final run = find.byKey(const ValueKey('backtest-lab-run-button'));
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('backtest-lab-invalid-path')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('거래일이 중복'), findsOneWidget);
+    for (final key in [
+      'equity-chart',
+      'result-basis',
+      'stats-grid',
+      'cash-statement',
+      'stress-button',
+    ]) {
+      expect(find.byKey(ValueKey('backtest-lab-$key')), findsNothing);
+    }
+    expect(history.entries, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('중간 거래일이 어긋나면 단순 보유 차이와 범례를 함께 제외한다', (tester) async {
     final runner = _FakeBacktestLabRunner(_fakeResult(aligned: false));
     await _pumpCard(
@@ -626,6 +660,16 @@ void main() {
     expect(
       find.byKey(const ValueKey('backtest-lab-result-basis')),
       findsOneWidget,
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('backtest-lab-slippage-field')),
+      '3',
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('실행 기록을 저장하지 못했습니다'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('backtest-lab-result-basis')),
+      findsNothing,
     );
   });
 
@@ -1016,55 +1060,79 @@ void main() {
     );
   });
 
-  testWidgets('실행 도중 위젯이 dispose돼도 결과는 전역 provider에 기록된다(dispose-safety)', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(700, 2600));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+  for (final later in ['none', 'prepare', 'edit', 'other result']) {
+    testWidgets('실행 도중 위젯이 dispose돼도 최신 작업만 전역 provider에 기록된다 · $later', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(700, 2600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    final runner = _PendingBacktestLabRunner(_fakeResult());
-    final container = ProviderContainer(
-      overrides: _providerOverrides(runner: runner),
-    );
-    addTearDown(container.dispose);
+      final runner = _PendingBacktestLabRunner(_fakeResult());
+      final container = ProviderContainer(
+        overrides: _providerOverrides(runner: runner),
+      );
+      addTearDown(container.dispose);
 
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const MaterialApp(
-          home: Scaffold(body: SingleChildScrollView(child: BacktestLabCard())),
+      Future<void> showLab() async {
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const MaterialApp(
+              home: Scaffold(
+                body: SingleChildScrollView(child: BacktestLabCard()),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('백테스트 랩'));
+        await tester.pumpAndSettle();
+      }
+
+      await showLab();
+      await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
+      await tester.pump();
+      expect(runner.callCount, 1);
+
+      // 실행이 pending인 상태에서 카드를 트리에서 제거한다.
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: Scaffold(body: SizedBox.shrink())),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('백테스트 랩'));
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('backtest-lab-run-button')));
-    await tester.pump();
-    expect(runner.callCount, 1);
-
-    // 실행이 pending인 상태에서 카드를 트리에서 제거한다.
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const MaterialApp(home: Scaffold(body: SizedBox.shrink())),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    // dispose 이후에 러너 실행을 완료시켜도 예외 없이 전역 provider에 기록된다.
-    runner.complete();
-    await tester.pumpAndSettle();
-
-    expect(container.read(backtestLabResultProvider), isNotNull);
-    expect(
-      container.read(backtestLabResultProvider)!.stats.totalReturnRate,
-      _fakeResult().stats.totalReturnRate,
-    );
-  });
+      BacktestRunResult? expected;
+      switch (later) {
+        case 'none':
+          expected = runner.result;
+        case 'prepare':
+          await showLab();
+          await tester.tap(
+            find.byKey(const ValueKey('backtest-lab-run-button')),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('백테스트 실행'), findsOneWidget);
+        case 'edit':
+          await showLab();
+          await tester.enterText(
+            find.byKey(const ValueKey('backtest-lab-symbol-field')),
+            'TQQQ',
+          );
+          await tester.pumpAndSettle();
+        case 'other result':
+          expected = _fakeResult(withMonteCarlo: false);
+          container.read(backtestLabResultProvider.notifier).state = expected;
+      }
+      runner.complete();
+      await tester.pumpAndSettle();
+      expect(container.read(backtestLabResultProvider), same(expected));
+      expect(tester.takeException(), isNull);
+    });
+  }
 }
 
 /// run()이 completer로 제어될 때까지 대기하는 fake — dispose-safety 회귀

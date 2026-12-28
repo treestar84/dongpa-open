@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/date_format.dart';
 import '../../data/backtest/backtest_run_history_store.dart';
 import '../../domain/backtest/backtest_engine_version.dart';
+import '../../domain/backtest/backtest_result_review.dart';
 import '../../domain/backtest/backtest_scenario.dart';
 import '../../domain/backtest/backtest_data_contract.dart';
 import '../../domain/backtest/backtest_series.dart';
@@ -34,6 +35,8 @@ import '../theme/colors.dart';
 import '../widgets/korean_text.dart';
 import '../widgets/metric_sentiment.dart';
 import '../widgets/money_text.dart' show formatUsd;
+import 'backtest_cash_review.dart';
+import 'lab_metrics.dart';
 import 'validation_panel.dart';
 
 class BacktestLabCard extends StatelessWidget {
@@ -72,8 +75,10 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
   bool _calibratingCost = false;
   String? _message;
   String? _historyError;
+  BacktestRunResult? _saveFailedFor;
   CostCalibration? _calibration;
   PreparedBacktestRun? _prepared;
+  BacktestRunResult? _executedResult;
   int _inputRevision = 0;
 
   List<BacktestRunHistoryEntry> _history = const [];
@@ -101,13 +106,13 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
 
   /// 백테스트 실행 성공 시 파라미터+통계 요약을 기록에 자동 저장한다.
   /// series(에쿼티/트레이드 전체)는 담지 않는다.
-  Future<void> _recordHistory(
+  BacktestRunHistoryEntry _historyEntry(
     BacktestScenario scenario,
     DongpaConfig? dongpaBaseConfig,
     DongpaV2Settings? dongpaV2Settings,
     BreakoutConfig? breakoutBaseConfig,
     BacktestRunResult result,
-  ) async {
+  ) {
     final configSnapshot = switch (scenario.strategy) {
       BacktestStrategy.dongpa => dongpaConfigSnapshot(
         seedSplit: dongpaBaseConfig!.seedSplit,
@@ -140,7 +145,7 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
       ),
     };
     final now = DateTime.now();
-    final entry = BacktestRunHistoryEntry(
+    return BacktestRunHistoryEntry(
       id: now.microsecondsSinceEpoch.toString(),
       executedAt: now,
       strategy: scenario.strategy,
@@ -181,7 +186,20 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
       cumulativeWithdrawals: result.cumulativeWithdrawals,
       pendingForcedExitCount: result.pendingForcedExitCount,
     );
+  }
+
+  Future<void> _recordPreparedHistory(
+    PreparedBacktestRun prepared,
+    BacktestRunResult result,
+  ) async {
     try {
+      final entry = _historyEntry(
+        prepared.scenario,
+        prepared.dongpaConfig,
+        prepared.dongpaV2Settings,
+        prepared.breakoutConfig,
+        result,
+      );
       final updated = await ref
           .read(backtestRunHistoryStoreProvider)
           .append(entry);
@@ -192,22 +210,11 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
         });
       }
     } catch (_) {
-      if (mounted) {
-        setState(() => _historyError = '계산은 끝났지만 이 기기에 실행 기록을 저장하지 못했습니다.');
+      if (mounted && identical(result, ref.read(backtestLabResultProvider))) {
+        setState(() => _saveFailedFor = result);
       }
     }
   }
-
-  Future<void> _recordPreparedHistory(
-    PreparedBacktestRun prepared,
-    BacktestRunResult result,
-  ) => _recordHistory(
-    prepared.scenario,
-    prepared.dongpaConfig,
-    prepared.dongpaV2Settings,
-    prepared.breakoutConfig,
-    result,
-  );
 
   void _toggleHistorySelection(String id) {
     setState(() {
@@ -252,10 +259,13 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
   }
 
   void _invalidatePrepared({bool clearCostSource = false}) {
+    ref.read(backtestActivityProvider).supersede();
     ref.read(backtestLabResultProvider.notifier).state = null;
     setState(() {
       _inputRevision++;
       _prepared = null;
+      _executedResult = null;
+      _saveFailedFor = null;
       _message = null;
       if (clearCostSource) _calibration = null;
     });
@@ -373,6 +383,7 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
     // await 전에 캡처 — 실행 도중 위젯이 dispose돼도 전역 provider인
     // notifier는 유효하며, dispose 후 ref를 사용하는 경로를 막는다.
     final resultNotifier = ref.read(backtestLabResultProvider.notifier);
+    final isLatest = ref.read(backtestActivityProvider).begin();
     try {
       final runner = ref.read(backtestLabRunnerProvider);
       if (_prepared == null) {
@@ -394,7 +405,7 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
           prices,
           v2,
         ).wait;
-        if (!mounted) return;
+        if (!mounted || !isLatest()) return;
         final prepared = await runner.prepare(
           scenario: scenario,
           dongpaBaseConfig: dongpaBaseConfig,
@@ -403,7 +414,7 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
           dongpaV2BaseSettings: dongpaV2BaseSettings,
         );
         if (!mounted) return;
-        if (inputRevision != _inputRevision) {
+        if (!isLatest() || inputRevision != _inputRevision) {
           setState(() {
             _prepared = null;
             _message = '입력이 변경되어 준비 결과를 폐기했습니다. 다시 점검하세요.';
@@ -418,7 +429,7 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
       final prepared = _prepared!;
       if (!prepared.canExecute) return;
       final result = await runner.execute(prepared);
-      if (inputRevision != _inputRevision) {
+      if (!isLatest() || inputRevision != _inputRevision) {
         if (mounted) {
           setState(() {
             _prepared = null;
@@ -427,16 +438,18 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
         }
         return;
       }
+      _executedResult = result;
       resultNotifier.state = result;
       if (!mounted) return;
+      if (!result.review.comparable) return;
       await _recordPreparedHistory(prepared, result);
       if (mounted) HapticFeedback.mediumImpact();
     } on FormatException catch (e) {
-      if (mounted) setState(() => _message = e.message);
+      if (mounted && isLatest()) setState(() => _message = e.message);
     } on StateError catch (e) {
-      if (mounted) setState(() => _message = e.message);
+      if (mounted && isLatest()) setState(() => _message = e.message);
     } catch (_) {
-      if (mounted) {
+      if (mounted && isLatest()) {
         setState(
           () => _message = '백테스트를 완료하지 못했습니다. 종목·기간·시세 연결을 확인하고 다시 시도하세요.',
         );
@@ -449,6 +462,15 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
   @override
   Widget build(BuildContext context) {
     final result = ref.watch(backtestLabResultProvider);
+    final review = result?.review;
+    final saveNotice = result == null || !identical(result, _executedResult)
+        ? null
+        : !review!.comparable
+        ? '대조에 필요한 자료가 부족해 이번 결과는 실행 기록에 저장하지 않았습니다.'
+        : identical(result, _saveFailedFor)
+        ? '계산은 끝났지만 이 기기에 실행 기록을 저장하지 못했습니다.'
+        : null;
+    final notice = _message ?? saveNotice ?? _historyError;
     final prepared = _prepared;
     final blocked = prepared != null && !prepared.canExecute;
     final stale =
@@ -610,23 +632,32 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
                   : '데이터 범위 점검',
             ),
           ),
-        if (_message != null || _historyError != null) ...[
+        if (notice != null) ...[
           const SizedBox(height: 8),
           Semantics(
             liveRegion: true,
             child: Text(
-              _message ?? _historyError!,
+              notice,
               key: const ValueKey('backtest-lab-error-message'),
               style: _note.copyWith(color: AppColors.indicatorDanger),
             ),
           ),
         ],
-        if (result != null) ...[
+        if (review?.strategyIssue case final problem?) ...[
           const SizedBox(height: 16),
-          if (prepared == null)
+          Text(
+            '${pathIssueMessage(problem)} 이번 성과와 그래프를 표시할 수 없습니다. 입력과 시세를 다시 점검하세요.',
+            key: const ValueKey('backtest-lab-invalid-path'),
+            style: _note.copyWith(color: AppColors.focusAmber),
+          ),
+        ] else if (result != null && review != null) ...[
+          const SizedBox(height: 16),
+          if (!identical(result, _executedResult) || prepared == null)
             const Text('이전 실행 결과 · 현재 입력과 다를 수 있습니다.', style: _note),
-          _ResultBasisBanner(result: result),
-          if (prepared != null && identical(result.scenario, prepared.scenario))
+          _ResultBasisBanner(result: result, review: review),
+          if (prepared != null &&
+              identical(result, _executedResult) &&
+              identical(result.scenario, prepared.scenario))
             _CostCheck(
               key: ObjectKey(result),
               prepared: prepared,
@@ -640,7 +671,13 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
             style: _note,
           ),
           const SizedBox(height: 12),
-          _PerformanceCharts(result: result),
+          _PerformanceCharts(result: result, aligned: review.comparable),
+          const SizedBox(height: 16),
+          AccountPerformance(
+            key: ValueKey(('cash', result)),
+            result: result,
+            cash: review.cash!,
+          ),
           const SizedBox(height: 16),
           _StatsGrid(result: result),
           if (result.pendingForcedExitCount > 0) ...[
@@ -871,7 +908,8 @@ class _PreflightPanel extends StatelessWidget {
 }
 
 class _ResultBasisBanner extends StatelessWidget {
-  const _ResultBasisBanner({required this.result});
+  const _ResultBasisBanner({required this.result, required this.review});
+  final BacktestReview review;
 
   final BacktestRunResult result;
 
@@ -881,7 +919,7 @@ class _ResultBasisBanner extends StatelessWidget {
     final provenance = result.provenance;
     final stats = result.stats;
     final hold = result.benchmark;
-    final compare = result.hasAlignedBenchmark;
+    final compare = review.comparable;
     final start = coverage?.effectiveStart ?? result.scenario.startDate;
     final end =
         coverage?.effectiveEnd ??
@@ -936,9 +974,9 @@ class _ResultBasisBanner extends StatelessWidget {
             ),
           ),
           if (!compare)
-            const Text(
-              '비교 기준일 또는 초기자본이 달라 단순 보유 대비 수치는 제외했습니다.',
-              key: ValueKey('backtest-lab-benchmark-unavailable'),
+            Text(
+              '단순 보유 비교 보류 · ${pathIssueMessage(review.benchmarkIssue!)}',
+              key: const ValueKey('backtest-lab-benchmark-unavailable'),
               style: _note,
             ),
           const Divider(height: 22, color: AppColors.border),
@@ -1126,8 +1164,9 @@ double _axisStep(double target) {
 }
 
 class _PerformanceCharts extends StatelessWidget {
-  const _PerformanceCharts({required this.result});
+  const _PerformanceCharts({required this.result, required this.aligned});
   final BacktestRunResult result;
+  final bool aligned;
 
   @override
   Widget build(BuildContext context) {
@@ -1136,7 +1175,6 @@ class _PerformanceCharts extends StatelessWidget {
       return const SizedBox.shrink();
     }
     final base = points.first.equity;
-    final aligned = result.hasAlignedBenchmark;
     final strategy = <FlSpot>[];
     final hold = <FlSpot>[];
     final losses = <FlSpot>[];
@@ -1336,26 +1374,8 @@ class _StatsGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = result.stats;
     final reliability = backtestStatReliability(s);
-    final account = result.series.equity;
     final closed = s.tradeCount > 0;
     final rows = <(String, String)>[
-      if (account.isNotEmpty) ...[
-        ('초기자본', formatUsd(account.first.equity)),
-        ('종료 평가액', formatUsd(account.last.equity)),
-        if (result.series.cashFlows.isNotEmpty) ...[
-          ('추가 입금', formatUsd(result.cumulativeContributions)),
-          ('누적 출금', formatUsd(result.cumulativeWithdrawals)),
-        ],
-        (
-          '입출금 제외 손익',
-          formatUsd(
-            account.last.equity -
-                account.first.equity +
-                result.cumulativeWithdrawals -
-                result.cumulativeContributions,
-          ),
-        ),
-      ],
       if (s.isAnnualized) ('연복리 수익률', _pct(s.cagr)),
       ('연 변동성', _pct(s.annualVolatility)),
       ('샤프 비율', s.annualVolatility > 0 ? _num(s.sharpe) : '변동 없음'),
@@ -1391,9 +1411,9 @@ class _StatsGrid extends StatelessWidget {
       key: const ValueKey('backtest-lab-stats-grid'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Text('자산과 거래 통계', style: _sectionHeading),
+        const Text('거래와 위험 통계', style: _sectionHeading),
         const SizedBox(height: 10),
-        _MetricList(rows: rows),
+        LabMetrics(rows: rows),
         const SizedBox(height: 8),
         Text(
           closed
@@ -1404,53 +1424,6 @@ class _StatsGrid extends StatelessWidget {
       ],
     );
   }
-}
-
-class _MetricList extends StatelessWidget {
-  const _MetricList({required this.rows});
-  final List<(String, String)> rows;
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, bounds) {
-      final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-      final columns = ((bounds.maxWidth + 12) / (145 * scale)).floor().clamp(
-        1,
-        4,
-      );
-      final width = (bounds.maxWidth - (columns - 1) * 12) / columns;
-      return Wrap(
-        spacing: 12,
-        runSpacing: 12,
-        children: [
-          for (final (label, value) in rows)
-            SizedBox(
-              width: width,
-              child: Semantics(
-                container: true,
-                label: '$label $value',
-                excludeSemantics: true,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(label, style: _note),
-                    Text(
-                      value,
-                      style: const TextStyle(
-                        color: AppColors.textPrimary,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-        ],
-      );
-    },
-  );
 }
 
 class _TradesTable extends StatelessWidget {
@@ -1569,7 +1542,7 @@ class _MonteCarloSection extends StatelessWidget {
           style: _note,
         ),
         const SizedBox(height: 10),
-        _MetricList(
+        LabMetrics(
           rows: [
             ('손실 경로 비율', _pct(result.lossProbability)),
             ('중앙 수익률', _pct(t.p50)),

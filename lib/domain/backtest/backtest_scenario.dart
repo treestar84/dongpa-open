@@ -7,6 +7,7 @@ import '../breakout/breakout_config.dart';
 import '../dongpa/dongpa_config.dart';
 import '../dongpa/dongpa_types.dart' show WeekMode;
 import '../dongpa_v2/dongpa_v2_config.dart';
+import 'backtest_result_review.dart';
 import 'backtest_series.dart';
 import 'backtest_stats.dart';
 import 'benchmark.dart';
@@ -162,24 +163,18 @@ class BacktestRunResult {
   /// 0 이하이면 빈 리스트.
   final List<EquityPoint> benchmarkEquity;
 
-  bool get hasAlignedBenchmark {
-    final points = performanceSeries.equity;
-    if (points.length < 2 || benchmarkEquity.length != points.length) {
-      return false;
-    }
-    if (points.first.equity <= 0 ||
-        benchmarkEquity.first.equity != points.first.equity) {
-      return false;
-    }
-    for (var i = 0; i < points.length; i++) {
-      if (points[i].date != benchmarkEquity[i].date ||
-          !points[i].equity.isFinite ||
-          !benchmarkEquity[i].equity.isFinite) {
-        return false;
-      }
-    }
-    return true;
-  }
+  BacktestReview get review => BacktestReview.inspect(
+    account: series,
+    performance: performanceSeries,
+    stats: stats,
+    benchmark: benchmark,
+    hold: benchmarkEquity,
+    coverage: coverage,
+    deposits: cumulativeContributions,
+    withdrawals: cumulativeWithdrawals,
+  );
+
+  bool get hasAlignedBenchmark => review.comparable;
 
   /// 청산 트레이드가 2건 미만이면 통계적으로 무의미하므로 null.
   final MonteCarloResult? monteCarlo;

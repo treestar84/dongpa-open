@@ -919,6 +919,28 @@ final backtestLabResultProvider = StateProvider<BacktestRunResult?>(
   (_) => null,
 );
 
+/// Independent of the panel's lifetime. Closing an otherwise uncontested run
+/// must still deliver its result, while a new edit or run owns the same slot.
+class BacktestActivity {
+  Object? _latest;
+
+  bool Function() begin() {
+    final ticket = Object();
+    _latest = ticket;
+    return () => identical(_latest, ticket);
+  }
+
+  void supersede() => _latest = null;
+}
+
+final backtestActivityProvider = Provider<BacktestActivity>((ref) {
+  final activity = BacktestActivity();
+  // A separate panel or provider client can also publish a result.
+  ref.listen(backtestLabResultProvider, (_, _) => activity.supersede());
+  ref.onDispose(activity.supersede);
+  return activity;
+});
+
 /// 백테스트 랩 실행 기록(저장·비교) 저장소. 실행 성공 시 카드가 이 저장소에
 /// 자동으로 기록을 남긴다(mock_submit_history_store와 동일 패턴 —
 /// kisMockSubmitHistoryStoreProvider 참조).
