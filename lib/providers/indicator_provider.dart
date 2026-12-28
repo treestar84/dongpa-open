@@ -49,11 +49,19 @@ final selectedMarketPairProvider = FutureProvider<MarketDailyPair?>((
           name: 'Invesco QQQ Trust',
           exchange: 'NASD',
         );
-  final bars = await repository.getIndicatorChartBars(selected);
+  final bars = repository.verifyBars(
+    await repository.getIndicatorChartBars(selected),
+    selected,
+    MarketChartInterval.oneDay,
+  );
   List<MarketChartBar> benchmarkBars;
   var failed = false;
   try {
-    benchmarkBars = await repository.getIndicatorChartBars(benchmark);
+    benchmarkBars = repository.verifyBars(
+      await repository.getIndicatorChartBars(benchmark),
+      benchmark,
+      MarketChartInterval.oneDay,
+    );
   } catch (_) {
     // Failure of the benchmark must not hide absolute-price indicators.
     failed = true;

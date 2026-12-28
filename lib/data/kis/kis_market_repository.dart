@@ -2,6 +2,7 @@ import '../../core/date_format.dart';
 import '../../core/error.dart';
 import '../../core/logger.dart';
 import '../../domain/market/market_models.dart';
+import '../../domain/market/market_bars.dart';
 import 'kis_client.dart';
 import 'kis_endpoints.dart';
 
@@ -135,33 +136,44 @@ final class KisMarketRepository {
     required int minimumBars,
   }) async {
     if (minimumBars <= 0) return const [];
-    final barsByDate = <DateTime, MarketChartBar>{};
+    final bars = <MarketChartBar>[];
     var endDate = _now();
-    for (var page = 0; page < 6 && barsByDate.length < minimumBars; page += 1) {
+    String? venue;
+    for (var page = 0; page < 6 && bars.length < minimumBars; page += 1) {
       final pageBars = await _getChartBarsPage(
         symbol,
         MarketChartInterval.oneDay,
         endDate: endDate,
+        fixedExchange: venue,
       );
       if (pageBars.isEmpty) break;
-      final beforeCount = barsByDate.length;
-      for (final bar in pageBars) {
-        barsByDate.putIfAbsent(bar.time, () => bar);
+      // The next request ends strictly before the preceding page. An
+      // overlapping or forward-moving response is not a valid continuation.
+      if (venue != null && pageBars.last.time.isAfter(endDate)) {
+        throw const FormatException('일봉 범위가 겹칩니다.');
       }
-      if (barsByDate.length == beforeCount) break;
+      venue ??= pageBars.first.source!.exchange;
+      bars.addAll(pageBars);
       endDate = pageBars.first.time.subtract(const Duration(days: 1));
     }
-    final merged = barsByDate.values.toList()
-      ..sort((a, b) => a.time.compareTo(b.time));
-    return merged;
+    return checkedMarketBars(
+      bars,
+      symbol: symbol,
+      interval: MarketChartInterval.oneDay,
+      allowAlternate: true,
+    );
   }
 
   Future<List<MarketChartBar>> _getChartBarsPage(
     MarketSymbol symbol,
     MarketChartInterval interval, {
     required DateTime endDate,
+    String? fixedExchange,
   }) async {
-    final candidates = _chartExchangeCandidates(symbol);
+    if (!symbol.hasListing) throw const FormatException('조회 종목이 없습니다.');
+    final candidates = fixedExchange == null
+        ? _chartExchangeCandidates(symbol)
+        : [fixedExchange];
     for (var index = 0; index < candidates.length; index += 1) {
       final exchangeCode = candidates[index];
       await _rateLimiter.waitTurn();
@@ -181,11 +193,11 @@ final class KisMarketRepository {
         if (index == candidates.length - 1) rethrow;
         appLogger.d(
           'KIS dailyprice retry ${symbol.normalizedSymbol} '
-          '${interval.label} $exchangeCode: ${error.message}',
+          '${interval.label} $exchangeCode',
         );
         continue;
       }
-      final bars = _mapChartBars(raw);
+      final bars = _mapChartBars(raw, symbol, interval, exchangeCode);
       appLogger.d(
         'KIS dailyprice bars ${symbol.normalizedSymbol} '
         '${interval.label} $exchangeCode: '
@@ -256,34 +268,48 @@ final class KisMarketRepository {
   }
 }
 
-List<MarketChartBar> _mapChartBars(Map<String, dynamic> raw) {
-  final output = raw['output2'];
-  final rows = output is List ? output : const [];
+List<MarketChartBar> _mapChartBars(
+  Map<String, dynamic> raw,
+  MarketSymbol symbol,
+  MarketChartInterval interval,
+  String exchange,
+) {
+  const error = FormatException('차트 응답 형식을 확인할 수 없습니다.');
+  final rows = raw['output2'];
+  if (rows is! List) throw error;
+  final origin = (
+    requested: symbol.listing,
+    exchange: exchange,
+    interval: interval,
+  );
   final bars = <MarketChartBar>[];
+  void checkSymbol(Map<String, dynamic> value) {
+    final reported = _field(value, 'rsym').trim().toUpperCase();
+    if (reported.isNotEmpty &&
+        reported != 'D$exchange${symbol.normalizedSymbol}') {
+      throw error;
+    }
+  }
+
+  if (raw['output1'] case final Map<String, dynamic> header) {
+    checkSymbol(header);
+  }
   for (final row in rows) {
-    if (row is! Map<String, dynamic>) continue;
+    if (row is! Map<String, dynamic>) throw error;
+    checkSymbol(row);
     final time = _parseYmd(_field(row, 'xymd', 'date'));
     final open = double.tryParse(_field(row, 'open', 'ovrs_nmix_oprc'));
     final high = double.tryParse(_field(row, 'high', 'ovrs_nmix_hgpr'));
     final low = double.tryParse(_field(row, 'low', 'ovrs_nmix_lwpr'));
     final close = double.tryParse(_field(row, 'clos', 'ovrs_nmix_prpr'));
-    final volume = int.tryParse(
-      _field(row, 'tvol', 'acml_vol').replaceAll(',', ''),
-    );
+    final volume = parseMarketVolume(_field(row, 'tvol', 'acml_vol'));
     if (time == null ||
         open == null ||
         high == null ||
         low == null ||
         close == null ||
-        !open.isFinite ||
-        !high.isFinite ||
-        !low.isFinite ||
-        !close.isFinite ||
-        open <= 0 ||
-        high <= 0 ||
-        low <= 0 ||
-        close <= 0) {
-      continue;
+        volume == null) {
+      throw error;
     }
     bars.add(
       MarketChartBar(
@@ -292,12 +318,17 @@ List<MarketChartBar> _mapChartBars(Map<String, dynamic> raw) {
         high: high,
         low: low,
         close: close,
-        volume: volume ?? 0,
+        volume: volume,
+        source: origin,
       ),
     );
   }
-  bars.sort((a, b) => a.time.compareTo(b.time));
-  return bars;
+  return checkedMarketBars(
+    bars,
+    symbol: symbol,
+    interval: interval,
+    allowAlternate: true,
+  );
 }
 
 int _rawChartRowCount(Map<String, dynamic> raw) {
@@ -316,7 +347,7 @@ List<String> _chartExchangeCandidates(MarketSymbol symbol) {
 }
 
 DateTime? _parseYmd(String value) {
-  if (value.length != 8) return null;
+  if (!RegExp(r'^[0-9]{8}$').hasMatch(value)) return null;
   final year = int.tryParse(value.substring(0, 4));
   final month = int.tryParse(value.substring(4, 6));
   final day = int.tryParse(value.substring(6, 8));

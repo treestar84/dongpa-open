@@ -154,7 +154,7 @@ final class MarketQuote {
     final parsedPrice = _parseDecimal(price);
     final parsedPreviousClose = _parseDecimal(previousClose);
     final parsedChangeRate = _parseDecimal(changeRate);
-    final parsedVolume = _parseInteger(volume);
+    final parsedVolume = parseMarketVolume(volume);
     final hasInvalidRequiredValue =
         parsedPrice == null ||
         parsedPrice <= 0 ||
@@ -269,6 +269,14 @@ final class MarketTradeTick {
   }
 }
 
+/// The request key and the actual KIS query venue are distinct. The interval
+/// label identifies a range policy, not necessarily a daily candle.
+typedef MarketChartSource = ({
+  MarketListing requested,
+  String exchange,
+  MarketChartInterval interval,
+});
+
 final class MarketChartBar {
   const MarketChartBar({
     required this.time,
@@ -277,6 +285,7 @@ final class MarketChartBar {
     required this.low,
     required this.close,
     required this.volume,
+    this.source,
   });
 
   final DateTime time;
@@ -285,6 +294,7 @@ final class MarketChartBar {
   final double low;
   final double close;
   final int volume;
+  final MarketChartSource? source;
 }
 
 final class MarketDetailSnapshot {
@@ -325,7 +335,7 @@ double? _parseDecimal(String value) {
   return parsed != null && parsed.isFinite ? parsed : null;
 }
 
-int? _parseInteger(String value) {
+int? parseMarketVolume(String value) {
   final raw = value.trim();
   if (!RegExp(r'^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)$').hasMatch(raw)) {
     return null;

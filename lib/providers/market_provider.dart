@@ -5,6 +5,7 @@ import '../data/kis/kis_realtime_client.dart';
 import '../data/kiwoom/kiwoom_repository.dart';
 import '../data/market/market_tape.dart';
 import '../domain/market/market_models.dart';
+import '../domain/market/market_bars.dart';
 import '../domain/market/market_watch.dart';
 import 'kis_provider.dart';
 import 'kiwoom_provider.dart';
@@ -32,6 +33,21 @@ abstract interface class MarketQuoteRepository {
   );
 
   Future<List<MarketChartBar>> getIndicatorChartBars(MarketSymbol symbol);
+}
+
+extension MarketChartChecks on MarketQuoteRepository {
+  List<MarketChartBar> verifyBars(
+    List<MarketChartBar> bars,
+    MarketSymbol symbol,
+    MarketChartInterval interval, {
+    bool priceChart = false,
+  }) => checkedMarketBars(
+    bars,
+    symbol: symbol,
+    interval: interval,
+    requireSource: this is _LiveMarketQuoteRepository,
+    allowAlternate: priceChart,
+  );
 }
 
 const defaultMarketSymbols = [
@@ -295,7 +311,13 @@ final selectedMarketChartBarsProvider = FutureProvider<List<MarketChartBar>>((
   final repository = await ref.watch(resolvedMarketSourceProvider.future);
   if (repository == null) return const [];
   final bars = await repository.getChartBars(symbol, interval);
-  return _visibleChartBars(bars, interval);
+  final sorted = repository.verifyBars(
+    bars,
+    symbol,
+    interval,
+    priceChart: true,
+  );
+  return List.unmodifiable(_visibleChartBars(sorted, interval));
 });
 
 final selectedMarketDetailSnapshotProvider =
@@ -537,18 +559,17 @@ List<MarketWatchItem> _sortRows(
 }
 
 List<MarketChartBar> _visibleChartBars(
-  List<MarketChartBar> bars,
+  List<MarketChartBar> sorted,
   MarketChartInterval interval,
 ) {
-  if (bars.isEmpty) return const [];
-  final sorted = [...bars]..sort((a, b) => a.time.compareTo(b.time));
+  if (sorted.isEmpty) return const [];
   if (interval != MarketChartInterval.oneMonth) return sorted;
 
   final policy = interval.rangePolicy;
-  final latest = sorted.last.time;
+  final latest = marketTradingDay(sorted.last.time);
   final cutoff = latest.subtract(policy.lookback);
   final recent = sorted
-      .where((bar) => !bar.time.isBefore(cutoff))
+      .where((bar) => !marketTradingDay(bar.time).isBefore(cutoff))
       .toList(growable: false);
 
   if (recent.length >= policy.minimumBars ||

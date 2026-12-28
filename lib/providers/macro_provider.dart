@@ -116,8 +116,15 @@ Future<MacroPutCallRatioSnapshot?> _safePutCallRatio(Ref ref) async {
 }
 
 Future<Map<String, List<MarketChartBar>>> _macroEtfBars(Ref ref) async {
-  final repository = await ref.watch(resolvedMarketSourceProvider.future);
-  if (repository == null) return const {};
+  final MarketQuoteRepository repository;
+  try {
+    final source = await ref.watch(resolvedMarketSourceProvider.future);
+    if (source == null) return const {};
+    repository = source;
+  } catch (_) {
+    // Unavailable broker prices do not invalidate separate macro inputs.
+    return const {};
+  }
   const symbols = [
     MarketSymbol(symbol: 'SPY', name: 'SPDR S&P 500 ETF', exchange: 'AMEX'),
     MarketSymbol(symbol: 'QQQ', name: 'Invesco QQQ Trust', exchange: 'NASD'),
@@ -191,7 +198,8 @@ Future<Map<String, List<MarketChartBar>>> _macroEtfBars(Ref ref) async {
     symbols.map((symbol) async {
       final List<MarketChartBar> bars;
       try {
-        bars = await repository.getChartBars(
+        bars = repository.verifyBars(
+          await repository.getChartBars(symbol, MarketChartInterval.oneDay),
           symbol,
           MarketChartInterval.oneDay,
         );

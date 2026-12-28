@@ -15,6 +15,7 @@ import '../theme/colors.dart';
 import '../design_system/ds_motion.dart';
 import '../widgets/async_value_view.dart';
 import 'market_format.dart';
+import 'market_bar_inspector.dart';
 
 const double _candlesticksPriceAxisWidth = 60;
 const double _candlesticksDateAxisHeight = 20;
@@ -26,149 +27,295 @@ class ChartView extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final bars = currentMarketValue(ref.watch(selectedMarketChartBarsProvider));
     final interval = ref.watch(selectedMarketChartIntervalProvider);
-    final appliedIndicators = ref.watch(appliedChartIndicatorsProvider);
+    final symbol = ref.watch(selectedMarketSymbolProvider);
+    final mode = ref.watch(marketDataModeProvider);
+    final source = ref.watch(marketQuoteRepositoryProvider);
+    final applied = ref.watch(appliedChartIndicatorsProvider);
+    final values = bars.valueOrNull;
+    final snapshot = values == null || values.isEmpty
+        ? null
+        : _ChartSelection(
+            symbol: symbol,
+            interval: interval,
+            bars: values,
+            source: source,
+            mode: mode,
+            applied: Set.unmodifiable(applied),
+          );
     return Column(
       children: [
-        Container(
-          height: 64,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: const BoxDecoration(
-            color: AppColors.surface,
-            border: Border(bottom: BorderSide(color: AppColors.border)),
-          ),
-          child: Row(
-            children: [
-              for (final item in MarketChartInterval.values) ...[
-                Expanded(
-                  child: _IntervalButton(
-                    interval: item,
-                    selected: interval == item,
+        ColoredBox(
+          color: AppColors.surface,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Row(
+              children: [
+                for (final item in MarketChartInterval.values)
+                  Expanded(
+                    child: _IntervalButton(
+                      interval: item,
+                      selected: interval == item,
+                    ),
                   ),
+                IconButton(
+                  tooltip: '캔들 차트 크게 보기',
+                  onPressed: snapshot == null || snapshot.bars.length < 2
+                      ? null
+                      : () => _openSheet(context, snapshot, inspect: false),
+                  icon: const Icon(Icons.open_in_full, size: 20),
                 ),
-                const SizedBox(width: 6),
               ],
-              IconButton(
-                tooltip: '캔들 차트 크게 보기',
-                onPressed: bars.valueOrNull?.isNotEmpty == true
-                    ? () {
-                        final symbol = ref
-                            .read(selectedMarketSymbolProvider)
-                            .normalizedSymbol;
-                        final demo =
-                            ref.read(marketQuoteRepositoryProvider) == null;
-                        showModalBottomSheet<void>(
-                          context: context,
-                          isScrollControlled: true,
-                          useSafeArea: true,
-                          showDragHandle: true,
-                          sheetAnimationStyle: DsMotion.sheet(context),
-                          builder: (context) => FractionallySizedBox(
-                            heightFactor: .94,
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(12, 0, 12, 20),
-                              child: Column(
-                                children: [
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          '$symbol · ${interval.label}',
-                                          style: Theme.of(
-                                            context,
-                                          ).textTheme.titleLarge,
-                                        ),
-                                      ),
-                                      IconButton(
-                                        tooltip: '차트 닫기',
-                                        onPressed: () =>
-                                            Navigator.of(context).pop(),
-                                        icon: const Icon(Icons.close),
-                                      ),
-                                    ],
-                                  ),
-                                  Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: Text(
-                                      demo
-                                          ? '데모 시세 · 실제 시세가 아닙니다'
-                                          : '수신한 시세 · 자동 갱신되지 않는 확대 보기',
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.bodySmall,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  _ChartInsightStrip(bars: bars.valueOrNull!),
-                                  const SizedBox(height: 8),
-                                  Expanded(
-                                    child: _MarketCandlestickChart(
-                                      bars: bars.valueOrNull!,
-                                      appliedIndicators: appliedIndicators,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        );
-                      }
-                    : null,
-                icon: const Icon(Icons.open_in_full, size: 20),
-              ),
-            ],
+            ),
           ),
         ),
         Expanded(
           child: AsyncValueView<List<MarketChartBar>>(
             value: bars,
             onRetry: () => ref.read(marketRefreshProvider)(),
-            data: (data) {
-              if (data.isEmpty) {
-                return const EmptyMarketData(message: '차트 데이터 없음');
-              }
-              return LayoutBuilder(
-                builder: (context, constraints) {
-                  final minimum =
-                      _appliedPanelIndicators(appliedIndicators).isEmpty
-                      ? 360.0
-                      : 480.0;
-                  return SingleChildScrollView(
-                    child: SizedBox(
-                      height: math.max(
-                        constraints.maxHeight,
-                        minimum +
-                            (MediaQuery.textScalerOf(context).scale(12) > 16
-                                ? 64
-                                : 0),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Column(
-                          key: const ValueKey('market-chart-visible'),
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _ChartInsightStrip(bars: data),
-                            const SizedBox(height: 8),
-                            Expanded(
-                              child: _MarketCandlestickChart(
-                                key: const ValueKey(
-                                  'market-current-price-trend',
-                                ),
-                                bars: data,
-                                appliedIndicators: appliedIndicators,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              );
-            },
+            data: (_) => snapshot == null
+                ? const EmptyMarketData(message: '차트 데이터 없음')
+                : _ChartBody(key: ObjectKey(snapshot.bars), snapshot: snapshot),
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Capture an immutable, completed response. A repeated request for the same
+/// symbol, venue and interval must still invalidate an open sheet.
+class _ChartSelection {
+  const _ChartSelection({
+    required this.symbol,
+    required this.interval,
+    required this.source,
+    required this.bars,
+    required this.mode,
+    required this.applied,
+  });
+  final MarketSymbol symbol;
+  final MarketChartInterval interval;
+  final MarketQuoteRepository? source;
+  final List<MarketChartBar> bars;
+  final MarketDataMode mode;
+  final Set<IndicatorFamily> applied;
+
+  String get venue => bars.first.source?.exchange ?? symbol.quoteExchangeCode;
+  bool get alternate => venue != symbol.quoteExchangeCode;
+  String get unit => switch (interval) {
+    MarketChartInterval.oneWeek => '주봉',
+    MarketChartInterval.oneYear => '월봉',
+    _ => '일봉',
+  };
+}
+
+Future<void> _openSheet(
+  BuildContext context,
+  _ChartSelection snapshot, {
+  required bool inspect,
+}) {
+  final container = ProviderScope.containerOf(context, listen: false);
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    sheetAnimationStyle: DsMotion.sheet(context),
+    builder: (_) => UncontrolledProviderScope(
+      container: container,
+      child: FractionallySizedBox(
+        heightFactor: .95,
+        child: SafeArea(
+          top: false,
+          child: _ChartSheet(snapshot: snapshot, inspect: inspect),
+        ),
+      ),
+    ),
+  );
+}
+
+class _ChartSheet extends ConsumerWidget {
+  const _ChartSheet({required this.snapshot, required this.inspect});
+  final _ChartSelection snapshot;
+  final bool inspect;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final current = currentMarketValue(
+      ref.watch(selectedMarketChartBarsProvider),
+    );
+    final source = ref.watch(marketQuoteRepositoryProvider);
+    final selected = ref.watch(selectedMarketSymbolProvider);
+    final interval = ref.watch(selectedMarketChartIntervalProvider);
+    final mode = ref.watch(marketDataModeProvider);
+    final valid =
+        identical(current.valueOrNull, snapshot.bars) &&
+        identical(source, snapshot.source) &&
+        selected.listing == snapshot.symbol.listing &&
+        interval == snapshot.interval &&
+        mode.isDemo == snapshot.mode.isDemo &&
+        mode.label == snapshot.mode.label;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 6, 6, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  valid
+                      ? '${snapshot.symbol.normalizedSymbol} · ${snapshot.interval.label}'
+                      : '조회 변경',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: inspect ? '가격 탐색 닫기' : '차트 닫기',
+                key: const ValueKey('market-chart-sheet-close'),
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: valid
+              ? _ChartBody(snapshot: snapshot, expanded: true, inspect: inspect)
+              : const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: EmptyMarketData(
+                    message: '조회 내용이 바뀌었습니다. 닫은 뒤 새 자료에서 다시 열어 주세요.',
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ChartBody extends StatelessWidget {
+  const _ChartBody({
+    super.key,
+    required this.snapshot,
+    this.expanded = false,
+    this.inspect = false,
+  });
+  final _ChartSelection snapshot;
+  final bool expanded;
+  final bool inspect;
+
+  @override
+  Widget build(BuildContext context) {
+    final bars = snapshot.bars;
+    final start = marketDayLabel(bars.first.time);
+    final end = marketDayLabel(bars.last.time);
+    final overlays = snapshot.alternate
+        ? <IndicatorFamily>{}
+        : snapshot.applied;
+    final panels = _appliedPanelIndicators(overlays).take(2).length;
+    final venue = snapshot.venue;
+    final request = snapshot.symbol.quoteExchangeCode;
+    final source = snapshot.mode.label;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final pad = inspect ? MediaQuery.viewInsetsOf(context).bottom : 0.0;
+        final priceHeight = math.max(
+          expanded ? 330.0 : 248.0,
+          box.maxHeight - (expanded ? 203 : 234) - panels * 64,
+        );
+        return SingleChildScrollView(
+          key: ValueKey(
+            inspect
+                ? 'market-chart-inspector-scroll'
+                : expanded
+                ? 'market-chart-expanded-scroll'
+                : 'market-chart-scroll',
+          ),
+          physics: const AlwaysScrollableScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: EdgeInsets.fromLTRB(12, 10, 12, 16 + pad),
+          child: Column(
+            key: ValueKey(
+              expanded ? 'market-chart-sheet-content' : 'market-chart-visible',
+            ),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (expanded && !inspect) ...[
+                Text(
+                  snapshot.mode.isDemo
+                      ? '데모 시세 · 실제 시세가 아닙니다'
+                      : '수신한 시세 · 자동 갱신되지 않는 확대 보기',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 6),
+              ],
+              Text(
+                snapshot.alternate
+                    ? '$source · 요청 $request · 대체 조회 $venue · 적용 지표 보류'
+                    : '$source · $venue · USD',
+                key: const ValueKey('market-chart-source'),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '${snapshot.unit} · $start – $end · ${bars.length}개 봉',
+                key: const ValueKey('market-chart-range'),
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 12,
+                ),
+              ),
+              if (inspect)
+                MarketBarInspector(bars: bars)
+              else if (bars.length == 1) ...[
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 10),
+                  child: Text('봉 1개 · 가격만 확인할 수 있습니다.'),
+                ),
+                BarReading(bar: bars.single),
+              ] else ...[
+                if (!expanded)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      key: const ValueKey('market-chart-inspect'),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      onPressed: () =>
+                          _openSheet(context, snapshot, inspect: true),
+                      icon: const Icon(Icons.manage_search_rounded),
+                      label: const Text('날짜별 가격 찾기'),
+                    ),
+                  ),
+                const SizedBox(height: 6),
+                _ChartInsightStrip(bars: bars),
+                const SizedBox(height: 6),
+                const Text(
+                  '기간등락 · 첫 시가 대비 마지막 종가',
+                  style: TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 11,
+                  ),
+                ),
+                _MarketCandlestickChart(
+                  key: const ValueKey('market-current-price-trend'),
+                  bars: bars,
+                  appliedIndicators: overlays,
+                  priceHeight: priceHeight,
+                ),
+              ],
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -219,21 +366,21 @@ class _ChartInsightStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final stats = _ChartStats.fromBars(bars);
     if (stats == null) return const SizedBox.shrink();
-    return SizedBox(
-      height: 68 * MediaQuery.textScalerOf(context).scale(12) / 12,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
         children: [
           _ChartInsightTile(
             label: '기간등락',
-            value: signedPercent(stats.periodChangePct),
-            color: signedColor(stats.periodChangePct),
+            value: barChangePercent(bars.first.open, bars.last.close),
+            color: signedColor(bars.last.close - bars.first.open),
           ),
-          _ChartInsightTile(label: '고가', value: money(stats.high)),
-          _ChartInsightTile(label: '저가', value: money(stats.low)),
-          _ChartInsightTile(label: 'MA5', value: money(stats.ma5)),
-          if (stats.ma20 != null)
-            _ChartInsightTile(label: 'MA20', value: money(stats.ma20!)),
+          _ChartInsightTile(label: '고가', value: marketPrice(stats.high)),
+          _ChartInsightTile(label: '저가', value: marketPrice(stats.low)),
+          if (stats.ma5 case final ma?)
+            _ChartInsightTile(label: 'MA5', value: money(ma)),
+          if (stats.ma20 case final ma?)
+            _ChartInsightTile(label: 'MA20', value: money(ma)),
           _ChartInsightTile(label: '평균거래량', value: compactInt(stats.avgVolume)),
         ],
       ),
@@ -255,7 +402,7 @@ class _ChartInsightTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 112,
+      constraints: const BoxConstraints(minWidth: 105),
       margin: const EdgeInsets.only(right: 6),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
       decoration: BoxDecoration(
@@ -295,7 +442,6 @@ class _ChartInsightTile extends StatelessWidget {
 
 class _ChartStats {
   const _ChartStats({
-    required this.periodChangePct,
     required this.high,
     required this.low,
     required this.ma5,
@@ -303,29 +449,27 @@ class _ChartStats {
     required this.avgVolume,
   });
 
-  final double periodChangePct;
   final double high;
   final double low;
-  final double ma5;
+  final double? ma5;
   final double? ma20;
   final int avgVolume;
 
   static _ChartStats? fromBars(List<MarketChartBar> bars) {
     if (bars.isEmpty) return null;
-    final sorted = [...bars]..sort((a, b) => a.time.compareTo(b.time));
-    final firstOpen = sorted.first.open;
-    final latestClose = sorted.last.close;
-    final periodChangePct = firstOpen == 0
-        ? 0.0
-        : (latestClose - firstOpen) / firstOpen * 100;
+    final sorted = bars;
     final high = sorted.map((bar) => bar.high).reduce((a, b) => a > b ? a : b);
     final low = sorted.map((bar) => bar.low).reduce((a, b) => a < b ? a : b);
-    final ma5 = _movingAverageClose(sorted, 5);
+    final ma5 = sorted.length >= 5 ? _movingAverageClose(sorted, 5) : null;
     final ma20 = sorted.length >= 20 ? _movingAverageClose(sorted, 20) : null;
     final avgVolume =
-        sorted.fold<int>(0, (sum, bar) => sum + bar.volume) ~/ sorted.length;
+        (sorted.fold<BigInt>(
+                  BigInt.zero,
+                  (sum, bar) => sum + BigInt.from(bar.volume),
+                ) ~/
+                BigInt.from(sorted.length))
+            .toInt();
     return _ChartStats(
-      periodChangePct: periodChangePct,
       high: high,
       low: low,
       ma5: ma5,
@@ -338,7 +482,7 @@ class _ChartStats {
 double _movingAverageClose(List<MarketChartBar> sorted, int count) {
   final start = (sorted.length - count).clamp(0, sorted.length);
   final slice = sorted.sublist(start);
-  return slice.fold<double>(0, (sum, bar) => sum + bar.close) / slice.length;
+  return slice.fold<double>(0, (sum, bar) => sum + bar.close / slice.length);
 }
 
 class _MarketCandlestickChart extends StatefulWidget {
@@ -346,10 +490,12 @@ class _MarketCandlestickChart extends StatefulWidget {
     super.key,
     required this.bars,
     required this.appliedIndicators,
+    required this.priceHeight,
   });
 
   final List<MarketChartBar> bars;
   final Set<IndicatorFamily> appliedIndicators;
+  final double priceHeight;
 
   @override
   State<_MarketCandlestickChart> createState() =>
@@ -380,99 +526,82 @@ class _MarketCandlestickChartState extends State<_MarketCandlestickChart> {
           ),
         if (selectedPanels.length > 2)
           const Text('하단 지표는 2개까지 표시합니다. 지표 상세에서 선택을 해제하세요.'),
+        if (overlays.isNotEmpty || panels.isNotEmpty)
+          _AppliedIndicatorLegend(indicators: {...overlays, ...panels}),
         const SizedBox(height: 6),
-        Expanded(
-          child: Column(
+        SizedBox(
+          height: widget.priceHeight,
+          child: Stack(
             children: [
-              Expanded(
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: Candlesticks(
-                        candles: marketCandlesFromBars(widget.bars),
-                        controller: _controller,
-                        loadingWidget: const EmptyMarketData(),
-                        style: CandleSticksStyle.dark(
-                          chartBackgroundColor: AppColors.surface,
-                          gridLineColor: AppColors.border,
-                          axisTextColor: AppColors.textMuted,
-                          candleBullColor: AppColors.marketUp,
-                          candleBearColor: AppColors.marketDown,
-                          volumeBullColor: AppColors.marketUp.withValues(
-                            alpha: 0.45,
-                          ),
-                          volumeBearColor: AppColors.marketDown.withValues(
-                            alpha: 0.45,
-                          ),
-                          crosshairLineColor: AppColors.textMuted,
-                          crosshairLabelBackgroundColor:
-                              AppColors.surfaceVariant,
-                          crosshairLabelTextColor: AppColors.textPrimary,
-                          ohlcInfoTextColor: AppColors.textSecondary,
-                          ohlcInfoBullColor: AppColors.marketUp,
-                          ohlcInfoBearColor: AppColors.marketDown,
-                          priceIndicatorBullBackgroundColor: AppColors.marketUp,
-                          priceIndicatorBearBackgroundColor:
-                              AppColors.marketDown,
-                          priceIndicatorTextColor: AppColors.textPrimary,
-                          scaleButtonActiveBackgroundColor:
-                              AppColors.marketSelection,
-                          scaleButtonActiveTextColor: AppColors.textPrimary,
-                          scaleButtonInactiveBackgroundColor:
-                              AppColors.surfaceVariant,
-                          scaleButtonInactiveTextColor: AppColors.textSecondary,
-                          loadingIndicatorColor: AppColors.marketUp,
-                        ),
-                      ),
+              Positioned.fill(
+                child: Candlesticks(
+                  candles: marketCandlesFromBars(widget.bars),
+                  controller: _controller,
+                  loadingWidget: const EmptyMarketData(),
+                  style: CandleSticksStyle.dark(
+                    chartBackgroundColor: AppColors.surface,
+                    gridLineColor: AppColors.border,
+                    axisTextColor: AppColors.textMuted,
+                    candleBullColor: AppColors.marketUp,
+                    candleBearColor: AppColors.marketDown,
+                    volumeBullColor: AppColors.marketUp.withValues(alpha: 0.45),
+                    volumeBearColor: AppColors.marketDown.withValues(
+                      alpha: 0.45,
                     ),
-                    if (overlays.isNotEmpty)
-                      Positioned.fill(
-                        child: IgnorePointer(
-                          child: AnimatedBuilder(
-                            animation: _controller,
-                            builder: (context, _) {
-                              return CustomPaint(
-                                key: const ValueKey(
-                                  'market-chart-indicator-layer',
-                                ),
-                                painter: _PriceIndicatorOverlayPainter(
-                                  bars: widget.bars,
-                                  indicators: overlays,
-                                  viewport: _controller.value,
-                                  chartWidth: _controller.chartWidth,
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                    if (widget.appliedIndicators.isNotEmpty)
-                      Positioned(
-                        left: 8,
-                        top: 8,
-                        right: 46,
-                        child: _AppliedIndicatorLegend(
-                          indicators: {...overlays, ...panels},
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              if (panels.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                SizedBox(
-                  key: const ValueKey('market-chart-indicator-panels'),
-                  height: panels.length == 1 ? 62 : 126,
-                  child: _IndicatorPanelStack(
-                    bars: widget.bars,
-                    indicators: panels,
-                    controller: _controller,
+                    crosshairLineColor: AppColors.textMuted,
+                    crosshairLabelBackgroundColor: AppColors.surfaceVariant,
+                    crosshairLabelTextColor: AppColors.textPrimary,
+                    ohlcInfoTextColor: AppColors.textSecondary,
+                    ohlcInfoBullColor: AppColors.marketUp,
+                    ohlcInfoBearColor: AppColors.marketDown,
+                    priceIndicatorBullBackgroundColor: AppColors.marketUp,
+                    priceIndicatorBearBackgroundColor: AppColors.marketDown,
+                    priceIndicatorTextColor: AppColors.textPrimary,
+                    scaleButtonActiveBackgroundColor: AppColors.marketSelection,
+                    scaleButtonActiveTextColor: AppColors.textPrimary,
+                    scaleButtonInactiveBackgroundColor:
+                        AppColors.surfaceVariant,
+                    scaleButtonInactiveTextColor: AppColors.textSecondary,
+                    loadingIndicatorColor: AppColors.marketUp,
                   ),
                 ),
-              ],
+              ),
+              if (overlays.isNotEmpty)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: AnimatedBuilder(
+                      animation: _controller,
+                      builder: (context, _) {
+                        return CustomPaint(
+                          key: const ValueKey('market-chart-indicator-layer'),
+                          painter: _PriceIndicatorOverlayPainter(
+                            bars: widget.bars,
+                            indicators: overlays,
+                            viewport: _controller.value,
+                            chartWidth: _controller.chartWidth,
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
+        if (panels.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          SizedBox(
+            key: const ValueKey('market-chart-indicator-panels'),
+            height:
+                panels.length *
+                (MediaQuery.textScalerOf(context).scale(10) > 14 ? 86.0 : 64.0),
+            child: _IndicatorPanelStack(
+              bars: widget.bars,
+              indicators: panels,
+              controller: _controller,
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -485,8 +614,8 @@ class _ChartViewportControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 48,
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
@@ -636,6 +765,7 @@ class _IndicatorPanelStack extends StatelessWidget {
                   Positioned(
                     left: 8,
                     top: 6,
+                    right: 8,
                     child: Text.rich(
                       key: ValueKey(
                         'market-chart-panel-label-${visible[index].name}',
