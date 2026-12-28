@@ -163,3 +163,26 @@ Opus가 13시 41분, Gemini가 13시 42분 이 조건을 승인했다. 공통 �
 [보유 화면 시험](../../test/holdings_card_test.dart)은 320dp에서 글자 2배로 보고액과 종목 합계가 센트 단위에서 다르게 보이는 사례, 큰 숫자, 극소 비중의 낭독 문구를 확인한다. 비중은 각 종목에서 반올림하므로 표시된 수치의 합은 100%와 조금 다를 수 있다.
 
 13시 44분 Opus가 비중 계산과 화면 낭독 처리를 검토한 뒤 승인했다. 제안에 따라 위 표본 전체의 허용·보류 수와 정수 경계 건수도 테스트에 고정했다.
+
+## 2회차 검증 결과
+
+`fce54b7` 이후 `6660c3d`까지의 앱 코드로 검사했다. HTML은 사용자 요청에 따라 브라우저나 웹뷰에서 열지 않았다.
+
+- 서울과 뉴욕 시간대에서 각각 2,679건 통과, 외부 FRED 조회 1건 제외. 커버리지 보고서에 집계된 49,355줄 중 43,795줄을 실행했다. 이번 회차에 추가된 실행 가능 코드 1,892줄 중 1,816줄을 실행했다. 전체 88.7%, 이번 회차 96.0%다.
+- Dart 파일 68개의 형식, Dart·Flutter 전체 정적 분석, 합성 시장 자료 생성 결과 비교, 변경 내역의 공백 및 비밀 정보 패턴 검사를 통과했다.
+- HTML 시안의 문서 구조와 CSS 문법, 중복 ID, 내부 참조, 외부 요청 및 실행 코드 여부를 정적으로 검사했다. 지정된 전경색과 배경색 19쌍의 최저 명암비는 6.31 대 1이었다.
+- 모의 응답·합성 자료와 임시 SQLite로 검증했다. 증권사로 주문을 전송하거나 실계좌 상태를 변경하지 않았다. 키움의 실제 네트워크 및 특정 계좌의 환율 수신은 확인 범위 밖이다.
+- Android ARM64 디버그 APK를 빌드하고 일반 앱 식별자 `com.dongpa.open`을 확인했다. 이 파일을 기기에 설치하거나 배포하지 않았다. 격리된 시험 앱은 별도 식별자를 사용한다.
+
+### 재검증
+
+기본 확인 순서는 다음과 같다. 격리 장치에서 확인하는 절차와 시나리오는 [배포 전 확인](../release-checks.md)에 있다.
+
+```sh
+dart analyze --fatal-infos
+flutter analyze --no-pub
+dart tool/generate_market_fixtures.dart --check
+TZ=Asia/Seoul RUN_FRED_LIVE_QA=false flutter test --no-pub --concurrency 4 --coverage
+TZ=America/New_York RUN_FRED_LIVE_QA=false flutter test --no-pub --concurrency 5
+flutter build apk --debug --target-platform android-arm64 --no-pub
+```

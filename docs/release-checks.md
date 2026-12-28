@@ -81,6 +81,12 @@ python3 integration_test/capture_operating_ux.py --device "$device" --output bui
 ORG_GRADLE_PROJECT_offlineQa=true flutter test --no-pub -d "$device" integration_test/rehearsal_journey_test.dart
 ```
 
+[계좌 대사 시나리오](../integration_test/account_review_test.dart)는 임시 SQLite에 두 계좌의 합성 주문을 저장하고 대사 → 단일 실행 감사 → 전체 원장 검색, 보유 비중, 체결 합계와 만료 시 취소 확인창을 점검합니다. HTTP 클라이언트 생성과 취소 호출이 없어야 하며 주문 원장과 취소 기록은 그대로 남아야 합니다.
+
+```sh
+ORG_GRADLE_PROJECT_offlineQa=true flutter test --no-pub -d "$device" integration_test/account_review_test.dart
+```
+
 ## 공개본 점검
 
 - 소스, 테스트, 문서, 이미지와 빌드 도구만 포함합니다. 개인 환경 설정, 계좌 백업, 서명 키, 기기 원장, 원본 시세 응답은 배포하지 않습니다.
