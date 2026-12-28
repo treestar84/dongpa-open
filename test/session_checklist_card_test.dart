@@ -95,8 +95,9 @@ void main() {
               () => DateTime.utc(2026, 6, 9, 13),
             ),
             sessionIdentityProvider.overrideWith((_) async {
-              if (++lookups == 1)
+              if (++lookups == 1) {
                 throw StateError('unavailable scoped identity');
+              }
               return (broker: BrokerId.kis, accountKey: 'test-account');
             }),
             sessionChecklistStoreProvider.overrideWith((ref) {

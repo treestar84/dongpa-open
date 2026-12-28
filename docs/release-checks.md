@@ -73,6 +73,14 @@ python3 integration_test/capture_operating_ux.py --device "$device" --output bui
 
 [복구 앱](../integration_test/offline_recovery_app.dart)은 HTTP 클라이언트를 만들려는 시도를 세고 차단합니다. 결과는 `build/offline-recovery-report.json`에 기록됩니다. 이번 시험에서 `intent_committed`, `transaction_open`, `passed` 모두 `httpClientAttempts=0`이었으며 자동 실행 횟수도 0이었습니다. 이 수치는 해당 앱의 Dart HTTP 클라이언트 생성 시도만 측정합니다.
 
+12월 28일 작업 브랜치에서는 같은 시험용 DB에 가상 연습도 저장합니다. 첫 종료 직전에는 접수를 마친 가상 주문이 있습니다. 다시 시작하면 실행 권한이 해제돼야 합니다. 한 단계를 명시적으로 실행해 첫날만 정산하고, 두 번째 재시작 뒤에도 접수 건수와 정산 일수가 같은지 확인합니다. 보고서의 `rehearsal` 값은 `accepted → resumed_once → paused` 순서입니다. 이 검사는 위의 태그 기록과 구분합니다.
+
+오늘 화면에서 연습으로 들어가고 나오는 과정은 같은 격리 장치에서 다음 명령으로 검사할 수 있습니다. [상세 검증 기록](improvements/01-today.md)에 계좌 전환과 마감 경계 조건도 정리했습니다.
+
+```sh
+ORG_GRADLE_PROJECT_offlineQa=true flutter test --no-pub -d "$device" integration_test/rehearsal_journey_test.dart
+```
+
 ## 공개본 점검
 
 - 소스, 테스트, 문서, 이미지와 빌드 도구만 포함합니다. 개인 환경 설정, 계좌 백업, 서명 키, 기기 원장, 원본 시세 응답은 배포하지 않습니다.

@@ -84,6 +84,13 @@ def main():
                 call('shell', 'am', 'force-stop', PACKAGE)
                 if call('shell', 'pidof', PACKAGE, check=False):
                     raise RuntimeError('Process survived force-stop')
+        phases = report['phases']
+        if [phase.get('rehearsal') for phase in phases] != ['accepted', 'resumed_once', 'paused']:
+            raise RuntimeError('The virtual clock did not recover in the expected order')
+        receipts = phases[0].get('rehearsalReceipts', 0)
+        if receipts < 1 or any(phase.get('rehearsalReceipts') != receipts or
+                               phase.get('rehearsalDays') != 1 for phase in phases[1:]):
+            raise RuntimeError('The synthetic receipt or settled day count changed on restart')
         report['httpClientAttempts'] = sum(
             phase['httpClientAttempts'] for phase in report['phases'])
         report['passed'] = True

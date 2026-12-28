@@ -3,10 +3,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:timezone/data/latest.dart' as zones;
 import 'package:trade_bot/core/error.dart';
 import 'package:trade_bot/data/bigloop/bigloop_store.dart';
+import 'package:trade_bot/data/dongpa/dongpa_rehearsal_store.dart';
 import 'package:trade_bot/data/operations/operation_audit_store.dart';
 import 'package:trade_bot/data/orders/cancellation_journal.dart';
 import 'package:trade_bot/data/orders/order_execution_policy_store.dart';
@@ -15,10 +18,13 @@ import 'package:trade_bot/data/persistence/db/app_database.dart';
 import 'package:trade_bot/data/policy/account_policy_documents.dart';
 import 'package:trade_bot/domain/account/account_models.dart';
 import 'package:trade_bot/domain/broker/broker_types.dart';
+import 'package:trade_bot/domain/dongpa/dongpa_rehearsal.dart';
+import 'package:trade_bot/domain/dongpa/rehearsal_report.dart';
 import 'package:trade_bot/domain/orders/manual_order_approval.dart';
 import 'package:trade_bot/domain/orders/order_account_scope.dart';
 import 'package:trade_bot/domain/orders/order_lifecycle.dart';
 import 'package:trade_bot/providers/dongpa_automation_provider.dart';
+import 'package:trade_bot/providers/dongpa_rehearsal_provider.dart';
 
 class _NoHttp extends HttpOverrides {
   int attempts = 0;
@@ -34,8 +40,79 @@ void check(bool value, String name) {
   if (!value) throw StateError(name);
 }
 
+// Exercise the same SQLite file as the isolated journal below. A real process
+// stop must revoke the virtual clock without losing or repeating a receipt.
+Future<Map<String, Object?>> _rehearsal(Database db, String? prior) async {
+  final store = DongpaRehearsalStore(() async => db);
+  final before = await store.latest();
+  final controller = DongpaRehearsalController(
+    store,
+    interval: const Duration(hours: 1),
+  );
+  await controller.initialize();
+  if (prior == null) {
+    check(before == null, 'rehearsal_clean_start');
+    await controller.create(RehearsalScenario.normal);
+    await controller.start();
+    final view = controller.state.requireValue;
+    final receipts = await db.query('dongpa_rehearsal_receipts');
+    check(
+      view.session!.status == 'running' &&
+          view.session!.row['run_token'] != null &&
+          view.session!.cursor == 0 &&
+          view.report!.days.single.phase == RehearsalPhase.accepted &&
+          receipts.isNotEmpty,
+      'rehearsal_accepted_before_interruption',
+    );
+    // Intentionally leave this controller active until the driver force-stops
+    // the QA process. The next scheduled tick is well beyond its timeout.
+    return {'rehearsal': 'accepted', 'rehearsalReceipts': receipts.length};
+  }
+  final interrupted = prior == 'intent_committed';
+  final recovered = controller.state.requireValue;
+  final session = recovered.session!;
+  check(
+    before!.status == (interrupted ? 'running' : 'paused') &&
+        before.id == session.id &&
+        session.status == 'paused' &&
+        session.row['run_token'] == null &&
+        session.cursor == (interrupted ? 0 : 1) &&
+        recovered.report!.next!.closing == interrupted,
+    'rehearsal_restart_requires_explicit_resume',
+  );
+  final receipts = await db.query(
+    'dongpa_rehearsal_receipts',
+    orderBy: 'line_id',
+  );
+  await controller.advance();
+  check(
+    jsonEncode(await store.days(session.id)) == jsonEncode(recovered.days),
+    'rehearsal_no_automatic_step',
+  );
+  if (interrupted) await controller.start(continuous: false);
+  final settled = controller.state.requireValue;
+  check(
+    settled.session!.status == 'paused' &&
+        settled.session!.cursor == 1 &&
+        settled.report!.days.single.phase == RehearsalPhase.completed &&
+        receipts.isNotEmpty &&
+        jsonEncode(receipts) ==
+            jsonEncode(
+              await db.query('dongpa_rehearsal_receipts', orderBy: 'line_id'),
+            ),
+    'rehearsal_exactly_one_settlement',
+  );
+  controller.dispose();
+  return {
+    'rehearsal': interrupted ? 'resumed_once' : 'paused',
+    'rehearsalReceipts': receipts.length,
+    'rehearsalDays': settled.session!.cursor,
+  };
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  zones.initializeTimeZones();
   final network = _NoHttp();
   HttpOverrides.global = network;
   runApp(
@@ -103,6 +180,7 @@ Future<void> main() async {
           'ok',
       'sqlite_integrity',
     );
+    final rehearsal = await _rehearsal(db, prior as String?);
     if (prior == null) {
       await documents.write('bigloop', BigLoopStore.emptyPolicy());
       final now = DateTime.utc(2026, 10, 5, 19, 40);
@@ -144,7 +222,7 @@ Future<void> main() async {
         event: OperationEvent.started,
       );
       await cancellations.claim(partialOrder, 2, now);
-      await report('intent_committed');
+      await report('intent_committed', rehearsal);
       // External driver force-stops the process after durable intent, before receipt.
       await Completer<void>().future;
     }
@@ -236,7 +314,7 @@ Future<void> main() async {
           where: 'scope = ? AND name = ?',
           whereArgs: [scope.key, 'bigloop'],
         );
-        await report('transaction_open');
+        await report('transaction_open', rehearsal);
         // External driver force-stops while the WAL transaction is uncommitted.
         await Completer<void>().future;
       });
@@ -251,6 +329,7 @@ Future<void> main() async {
         'uncommitted_write_rolled_back',
       );
       await report('passed', {
+        ...rehearsal,
         'schema': await db.getVersion(),
         'interruptedRunLogPreserved': true,
         'journalRows': orders.length,
