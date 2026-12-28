@@ -543,6 +543,7 @@ void main() {
       double? scenarioBps,
       double? capital,
       DongpaConfig? effective,
+      DateTime? engineStart,
       DateTime? end,
     }) => PreparedBacktestRun(
       scenario: scenarioBps == null
@@ -562,11 +563,34 @@ void main() {
       coverage: source.coverage,
       provenance: source.provenance,
       costModel: source.costModel,
-      dongpaConfig: effective ?? source.dongpaConfig,
+      dongpaConfig: engineStart == null
+          ? effective ?? source.dongpaConfig
+          : source.dongpaConfig?.copyWith(startDate: engineStart),
       dongpaV2Settings: source.dongpaV2Settings,
       v2CostBasis: basis,
-      breakoutConfig: source.breakoutConfig,
+      breakoutConfig: engineStart == null
+          ? source.breakoutConfig
+          : source.breakoutConfig?.copyWith(startDate: engineStart),
     );
+
+    test('동파 V1과 돌파의 추가 비용 비교에서 설정 시작일이 하루라도 달라지면 멈춘다', () async {
+      for (final kind in [BacktestStrategy.dongpa, BacktestStrategy.breakout]) {
+        final input = await prepare(kind, 7);
+        final start = input.scenario.startDate;
+        for (final delta in [-1, 1]) {
+          final different = start.add(Duration(days: delta));
+          await expectLater(
+            runner.stressCosts(replace(input, engineStart: different)),
+            throwsStateError,
+            reason: '$kind · $delta',
+          );
+        }
+        final expected = await runner.execute(await prepare(kind, 17));
+        final actual = await runner.stressCosts(input, additionalBps: 10);
+        expect(actual.totalReturnRate, expected.stats.totalReturnRate);
+        expect(actual.tradeCount, expected.stats.tradeCount);
+      }
+    });
 
     test('V2 원본이나 후반기 수수료가 다르면 추가 실험만 보류하고 원래 실행을 보존', () async {
       final input = await prepare(BacktestStrategy.dongpaV2, 2);

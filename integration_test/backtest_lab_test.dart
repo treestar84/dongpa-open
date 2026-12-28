@@ -121,12 +121,19 @@ void main() {
     });
     const history = BacktestRunHistoryStore();
     final input = _prices();
+    var source = input.copyWith(
+      prices: [
+        input.prices.first,
+        ('SYNTHETIC-PRIVATE', 42.0),
+        ...input.prices.skip(2),
+      ],
+    );
     final file = File(await AppPaths.backtestRunHistoryFile());
     expect(file.parent.absolute.path, scratch.absolute.path);
     await t.pumpWidget(
       ProviderScope(
         overrides: [
-          dongpaPriceDataProvider.overrideWith((_) async => input),
+          dongpaPriceDataProvider.overrideWith((_) async => source),
           dongpaEffectiveConfigProvider.overrideWith(
             (_) async => DongpaConfig.defaultConfig,
           ),
@@ -202,18 +209,30 @@ void main() {
 
     await settle();
     await tap(find.text('백테스트 랩'));
+    final scope = ProviderScope.containerOf(
+      t.element(find.byType(BacktestLabCard)),
+      listen: false,
+    );
     await tap(key('run-button'));
-    expect(key('preflight'), findsOneWidget);
+    await waitFor(key('error-message'));
+    expect(find.textContaining('일봉 2번째 행'), findsOneWidget);
+    expect(find.textContaining('SYNTHETIC-PRIVATE'), findsNothing);
+    expect(key('preflight'), findsNothing);
+    expect(scope.read(backtestLabResultProvider), isNull);
+    expect(await file.exists(), isFalse);
+
+    source = input;
+    scope.invalidate(dongpaPriceDataProvider);
+    await tap(key('run-button'));
+    await waitFor(key('preflight'));
+    expect(key('error-message'), findsNothing);
+    debugPrint('LAB_QA invalid row blocked with no history, retry prepared');
     await show(key('run-button'), .92);
     await frame('24-input');
     await tap(key('run-button'));
     await waitFor(key('result-basis'));
     expect(key('benchmark-unavailable'), findsNothing);
     expect(key('cash-statement'), findsOneWidget);
-    final scope = ProviderScope.containerOf(
-      t.element(find.byType(BacktestLabCard)),
-      listen: false,
-    );
     final base = scope.read(backtestLabResultProvider)!;
     final trades = base.series.trades;
     final timeline = BacktestTimeline(base);

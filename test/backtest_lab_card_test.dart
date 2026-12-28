@@ -15,6 +15,7 @@ import 'package:trade_bot/core/date_format.dart';
 import 'package:trade_bot/data/backtest/backtest_price_cache.dart';
 import 'package:trade_bot/data/backtest/backtest_price_service.dart';
 import 'package:trade_bot/data/backtest/backtest_run_history_store.dart';
+import 'package:trade_bot/domain/backtest/backtest_result_review.dart';
 import 'package:trade_bot/domain/backtest/backtest_scenario.dart';
 import 'package:trade_bot/domain/backtest/backtest_data_contract.dart';
 import 'package:trade_bot/domain/backtest/backtest_series.dart';
@@ -158,12 +159,19 @@ List<EquityPoint> _fakeBenchmarkEquity() => [
 BacktestRunResult _fakeResult({
   bool withMonteCarlo = true,
   bool aligned = true,
+  BacktestSeries? account,
+  BacktestSeries? performance,
+  DateTime? until,
+  double deposits = 0,
 }) => BacktestRunResult(
   scenario: BacktestScenario(
     strategy: BacktestStrategy.dongpa,
     startDate: DateTime(2022, 1, 3),
   ),
-  series: _fakeSeries(),
+  series: account ?? _fakeSeries(),
+  performanceSeries: performance,
+  simulationEnd: until,
+  cumulativeContributions: deposits,
   stats: _fakeStats(),
   benchmark: _benchmark,
   benchmarkEquity: aligned
@@ -689,39 +697,79 @@ void main() {
     expect(runner.callCount, 0);
   });
 
-  testWidgets('손상된 전략 경로는 차트·파생 지표·저장을 보류하고 이유를 설명한다', (tester) async {
-    final broken = _fakeResult();
-    broken.series.equity[1] = broken.series.equity.first;
-    final history = _InMemoryHistoryStore();
-    await _pumpCard(
-      tester,
-      overrides: _providerOverrides(
-        runner: _FakeBacktestLabRunner(broken),
-        historyStore: history,
-      ),
-    );
-    final run = find.byKey(const ValueKey('backtest-lab-run-button'));
-    await tester.tap(run);
-    await tester.pumpAndSettle();
-    await tester.tap(run);
-    await tester.pumpAndSettle();
-    expect(
-      find.byKey(const ValueKey('backtest-lab-invalid-path')),
-      findsOneWidget,
-    );
-    expect(find.textContaining('거래일이 중복'), findsOneWidget);
-    for (final key in [
-      'equity-chart',
-      'result-basis',
-      'stats-grid',
-      'cash-statement',
-      'stress-button',
-    ]) {
-      expect(find.byKey(ValueKey('backtest-lab-$key')), findsNothing);
-    }
-    expect(history.entries, isEmpty);
-    expect(tester.takeException(), isNull);
-  });
+  for (final (issue, detail) in [
+    (BacktestPathIssue.missing, '일별 자료 수'),
+    (BacktestPathIssue.sessions, '거래일이 중복'),
+    (BacktestPathIssue.range, '계산에 사용한 기간'),
+    (BacktestPathIssue.initialCapital, '시작 자본'),
+    (BacktestPathIssue.value, '계산에 사용할 수 없는 금액'),
+    (BacktestPathIssue.cashFlows, '입출금의 날짜와 합계'),
+    (BacktestPathIssue.performance, '입출금으로 확인한 성과'),
+    (BacktestPathIssue.summary, '수익률·낙폭 요약'),
+  ]) {
+    testWidgets('손상된 전략 경로 · $detail 안내 후 차트·파생 지표·저장을 보류한다', (tester) async {
+      final account = _fakeSeries();
+      final path = account.equity;
+      void setEquity(int at, double value) {
+        path[at] = EquityPoint(date: path[at].date, equity: value);
+      }
+
+      switch (issue) {
+        case BacktestPathIssue.missing:
+          path.removeRange(1, path.length);
+        case BacktestPathIssue.sessions:
+          path[1] = path.first;
+        case BacktestPathIssue.initialCapital:
+          setEquity(0, 0);
+        case BacktestPathIssue.value:
+          setEquity(1, double.infinity);
+        case BacktestPathIssue.performance:
+          setEquity(1, 10799);
+        case BacktestPathIssue.summary:
+          setEquity(path.length - 1, 11201);
+        case BacktestPathIssue.range:
+        case BacktestPathIssue.cashFlows:
+          break;
+      }
+      final broken = _fakeResult(
+        account: account,
+        performance: issue == BacktestPathIssue.performance
+            ? _fakeSeries()
+            : null,
+        until: issue == BacktestPathIssue.range ? DateTime(2022, 2, 2) : null,
+        deposits: issue == BacktestPathIssue.cashFlows ? 100 : 0,
+      );
+      final history = _InMemoryHistoryStore();
+      await _pumpCard(
+        tester,
+        overrides: _providerOverrides(
+          runner: _FakeBacktestLabRunner(broken),
+          historyStore: history,
+        ),
+      );
+      final run = find.byKey(const ValueKey('backtest-lab-run-button'));
+      await tester.tap(run);
+      await tester.pumpAndSettle();
+      await tester.tap(run);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('backtest-lab-invalid-path')),
+        findsOneWidget,
+      );
+      expect(find.textContaining(detail), findsOneWidget);
+      for (final key in [
+        'equity-chart',
+        'result-basis',
+        'stats-grid',
+        'cash-statement',
+        'stress-button',
+      ]) {
+        expect(find.byKey(ValueKey('backtest-lab-$key')), findsNothing);
+      }
+      expect(history.entries, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('중간 거래일이 어긋나면 단순 보유 차이와 범례를 함께 제외한다', (tester) async {
     final runner = _FakeBacktestLabRunner(_fakeResult(aligned: false));
@@ -1061,6 +1109,80 @@ void main() {
         findsNothing,
       );
     }
+  });
+
+  testWidgets('V2 이력의 입출금과 자금 부족·미청산 건수는 구버전의 빈 수치와 구분한다', (t) async {
+    final store = _InMemoryHistoryStore();
+    final raw = saved(
+      'current',
+      at: DateTime.utc(2026, 11, 2),
+      strategy: BacktestStrategy.dongpaV2,
+    ).toJson();
+    final stats = raw['stats'] as Map<String, dynamic>;
+    stats['isAnnualized'] = true;
+    stats['cashBlockedBuys'] = 17;
+    stats['cagr'] = .055;
+    raw['totalWealthStats'] = {...stats, 'totalReturnRate': .0325};
+    raw['cumulativeContributions'] = 1234.5;
+    raw['cumulativeWithdrawals'] = 43.21;
+    raw['pendingForcedExitCount'] = 3;
+    store.entries.addAll([
+      BacktestRunHistoryEntry.fromJson(raw),
+      saved('legacy', schema: 1, strategy: BacktestStrategy.dongpaV2),
+    ]);
+    await _pumpCard(
+      t,
+      overrides: _providerOverrides(historyStore: store),
+      largeText: true,
+    );
+    Future<void> tap(Finder f) async {
+      await t.ensureVisible(f);
+      await t.pumpAndSettle();
+      await t.tap(f);
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    }
+
+    await tap(find.text('실행 기록'));
+    await tap(find.byType(Checkbox).first);
+    await tap(find.byType(Checkbox).last);
+    await tap(
+      find.byKey(const ValueKey('backtest-lab-history-compare-button')),
+    );
+    expect(
+      find.byKey(const ValueKey('lab-history-dialog-reason-legacy')),
+      findsOneWidget,
+    );
+    final table = find.byKey(
+      const ValueKey('backtest-lab-compare-stats-table'),
+    );
+    Finder cell(String value) =>
+        find.descendant(of: table, matching: find.text(value));
+    for (final value in [
+      '연복리 수익률',
+      '자금 부족 매수 제외',
+      '17건',
+      '순손익 / 초기자본',
+      '누적 입금',
+      r'$1,234.50',
+      '누적 출금',
+      r'$43.21',
+      '예정일 도래 미청산',
+      '3건',
+    ]) {
+      expect(cell(value), findsOneWidget, reason: value);
+    }
+    expect(cell('산출 제외'), findsAtLeastNWidgets(5));
+    expect(cell(r'$0.00'), findsNothing);
+    expect(
+      find.descendant(of: table, matching: find.textContaining('5.50%')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: table, matching: find.textContaining('3.25%')),
+      findsOneWidget,
+    );
+    await tap(find.text('닫기'));
   });
 
   testWidgets('320dp·두 배 글꼴 · 세 기록을 검색해 선택하고 다른 조건만 해제한 뒤 비교한다', (t) async {

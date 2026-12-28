@@ -329,6 +329,70 @@ void main() {
     });
   });
 
+  test('미국 거래일은 날짜를 보존하고 실행·비용 산출 시각은 같은 순간으로 변환한다', () {
+    final row = saved('offset').toJson();
+    const justAfterMidnight = '2026-03-02T00:15:00+09:00';
+    final restored = BacktestRunHistoryEntry.fromJson({
+      ...row,
+      'executedAt': justAfterMidnight,
+      'startDate': justAfterMidnight,
+      'costModel': {
+        ...row['costModel'] as Map<String, dynamic>,
+        'valueSource': 'fillsP75',
+        'calibrationSymbol': 'SOXL',
+        'calibrationBuySamples': 20,
+        'calibrationSellSamples': 24,
+        'calibrationBuyP75Bps': 1.75,
+        'calibrationSellP75Bps': 2.0,
+        'calibrationQuantile': .75,
+        'calibratedAtUtc': '2026-03-01T10:15:00-0500',
+      },
+    });
+    expect(restored.startDate, DateTime.utc(2026, 3, 2));
+    expect(restored.executedAt, DateTime.utc(2026, 3, 1, 15, 15));
+    final cost = restored.costModel!;
+    expect(cost.calibratedAtUtc, restored.executedAt);
+    expect([cost.calibrationBuySamples, cost.calibrationSellSamples], [20, 24]);
+    expect(
+      [cost.calibrationBuyP75Bps, cost.calibrationSellP75Bps],
+      [1.75, 2.0],
+    );
+    final serialized = jsonEncode(restored.toJson());
+    expect(
+      BacktestRunHistoryEntry.fromJson(jsonDecode(serialized)).toJson(),
+      restored.toJson(),
+    );
+  });
+
+  test('수익과 낙폭의 분위수는 동률을 허용하고 역순이면 기록을 보류한다', () {
+    final row = saved('percentiles').toJson();
+    const summary = {
+      'pathCount': 500,
+      'tradeCount': 2,
+      'totalReturnP05': -.1,
+      'totalReturnP50': .03,
+      'totalReturnP95': .03,
+      'maxDrawdownP05': .02,
+      'maxDrawdownP50': .02,
+      'maxDrawdownP95': .3,
+      'lossProbability': .14,
+    };
+    BacktestRunHistoryEntry parse(Map<String, num> delta) =>
+        BacktestRunHistoryEntry.fromJson({
+          ...row,
+          'monteCarlo': {...summary, ...delta},
+        });
+    expect(parse({}).toJson()['monteCarlo'], summary);
+    for (final invalid in [
+      {'totalReturnP05': .04},
+      {'totalReturnP95': .02},
+      {'maxDrawdownP05': .03},
+      {'maxDrawdownP95': .01},
+    ]) {
+      expect(() => parse(invalid), throwsFormatException, reason: '$invalid');
+    }
+  });
+
   test('새 형식의 범위·비용·주간 캘리브레이션과 모르는 확장 필드를 검증한다', () {
     final row = saved('test', brokerScope: 'sensitive-scope').toJson();
     final input = jsonDecode(jsonEncode(row)) as Map<String, dynamic>;
@@ -362,6 +426,11 @@ void main() {
       ('costModel', 'calibrationQuantile', 1.1),
       ('costModel', 'calibrationSellSamples', 1.1),
       ('costModel', 'calibratedAtUtc', '2026-04-32'),
+      ('stats', 'winCount', 2),
+      ('stats', 'maxConsecutiveWins', 3),
+      ('stats', 'maxConsecutiveLosses', 3),
+      ('stats', 'totalReturnRate', 1e307),
+      ('stats', 'cagr', 1e307),
     ]) {
       expect(
         () => BacktestRunHistoryEntry.fromJson({
