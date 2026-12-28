@@ -1,3 +1,5 @@
+import 'package:timezone/data/latest.dart' as zones;
+import 'package:timezone/timezone.dart' as tz;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trade_bot/data/orders/order_cancellation.dart';
 import 'package:trade_bot/data/orders/cancellation_journal.dart';
@@ -88,6 +90,7 @@ PendingOrder row({
   tradingDate: date,
 );
 void main() {
+  setUpAll(zones.initializeTimeZones);
   for (final (name, original, rows) in [
     (
       'same dispatch parameters on different dates',
@@ -154,6 +157,9 @@ void main() {
     String id, {
     String? date = '20261002',
     String method = 'LIMIT',
+    String? symbol = 'SOXL',
+    String? exchange = 'AMEX',
+    String no = 'A02',
     OrderPhase phase = OrderPhase.submitted,
   }) => TrackedOrder(
     id: id,
@@ -162,9 +168,9 @@ void main() {
     side: OrderSide.buy,
     qty: 8,
     price: 40,
-    orderNo: 'A02',
-    symbol: 'SOXL',
-    exchange: 'AMEX',
+    orderNo: no,
+    symbol: symbol,
+    exchange: exchange,
     tradingDate: date,
     createdAt: DateTime.utc(2026, 10, 2, 16),
   );
@@ -185,13 +191,77 @@ void main() {
     expect(repo.transmissions, 1);
   });
 
+  for (final (equivalent, exchange, symbol) in <(String, String?, String?)>[
+    ('A02', null, 'SOXL'),
+    ('A02', 'AMEX', null),
+    ('a02', 'AMEX', 'SOXL'),
+    ('A02', 'AMEX', 'soxl'),
+    (' A02 ', 'amex', 'SOXL'),
+  ]) {
+    test(
+      'unreliable legacy attributes cannot bypass the KIS deadline · $equivalent $exchange $symbol',
+      () async {
+        final store = _Orders()
+          ..items.add(
+            known(
+              'old',
+              method: 'LOC',
+              no: equivalent,
+              symbol: symbol,
+              exchange: exchange,
+            ),
+          );
+        await expectLater(
+          checkKisCancellationWindow(
+            store,
+            () => DateTime.utc(2026, 10, 2, 20),
+            orderNo: 'A02',
+            symbol: 'SOXL',
+            exchange: 'AMEX',
+          ),
+          throwsA(isA<BusinessError>()),
+        );
+      },
+    );
+  }
+
+  for (final zone in ['UTC', 'Asia/Seoul', 'America/New_York']) {
+    for (final mock in [true, false]) {
+      test('same cutoff instant in $zone · mock=$mock', () async {
+        final instant = DateTime.utc(2026, 10, 2, 19, 50);
+        final cutoff = tz.TZDateTime.from(instant, tz.getLocation(zone));
+        final repo = _Broker([row()])..isMock = mock;
+        final store = _Orders()..items.add(known('owned', method: 'LOC'));
+        final journal = _Journal();
+        var now = cutoff.add(const Duration(microseconds: 1));
+        final service = OrderCancellationService(
+          store,
+          () => now,
+          journal: journal,
+        );
+        Future<CancelResult> run(String id) => service.cancel(
+          origin: repo,
+          original: row(),
+          isCurrent: () => true,
+          expectedOrderId: id,
+        );
+        await expectLater(run('owned'), throwsA(isA<BusinessError>()));
+        now = cutoff;
+        await expectLater(run('replacement'), throwsA(isA<BusinessError>()));
+        expect([journal.claims, repo.transmissions], [0, 0]);
+        await run('owned');
+        expect([journal.claims, repo.transmissions], [mock ? 0 : 1, 1]);
+      });
+    }
+  }
+
   for (final method in ['LOC', 'MOC']) {
     for (final after in [true, false]) {
       test(
         '$method cutoff is enforced ${after ? "after" : "before"} claiming',
         () async {
           final repo = _Broker([row()]);
-          final cutoff = DateTime(2026, 10, 2, 15, 50);
+          final cutoff = DateTime.utc(2026, 10, 2, 19, 50);
           final late = cutoff.add(const Duration(microseconds: 1));
           var now = after ? cutoff : late;
           final store = _Orders()..items.add(known('owned', method: method));

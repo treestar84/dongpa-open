@@ -1,3 +1,5 @@
+import 'package:timezone/data/latest.dart' as zones;
+import 'package:trade_bot/core/time.dart';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -88,9 +90,10 @@ Future<OrderSubmitResult> _submitMoc(BrokerAccountRepository repo) =>
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(zones.initializeTimeZones);
 
   // 2026-07-14는 화요일(휴장일 아님).
-  DateTime clockAt(int h, int m) => DateTime(2026, 7, 14, h, m);
+  DateTime clockAt(int h, int m) => toEt(DateTime.utc(2026, 7, 14, h + 4, m));
 
   late Directory tempDir;
   late TrackedOrderStore store;

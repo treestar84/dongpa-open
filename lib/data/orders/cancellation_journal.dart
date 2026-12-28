@@ -20,7 +20,9 @@ CancelOrderKey cancelOrderKey(PendingOrder order) => (
 /// A missing cancel receipt across process death must never authorize a replay.
 class CancellationJournal {
   const CancellationJournal(this.scope, this.database);
-  final Future<OrderAccountScope?> Function() scope;
+  // Resolve the same captured identity for claim, release and acknowledgement,
+  // even if a different account becomes active during an HTTP request.
+  final Future<OrderAccountScope?> scope;
   final Future<Database> Function() database;
 
   static const table = 'order_cancel_attempts';
@@ -38,7 +40,7 @@ class CancellationJournal {
       'scope = ? AND trade_date = ? AND exchange = ? AND symbol = ? AND order_no = ?';
 
   Future<List<String>> _key(CancelOrderKey order) async {
-    final account = await scope();
+    final account = await scope;
     if (account == null ||
         account.environment != 'live' ||
         order.date == null) {
@@ -105,7 +107,7 @@ class CancellationJournal {
   }
 
   Future<List<Map<String, Object?>>> recent() async {
-    final account = await scope();
+    final account = await scope;
     if (account == null || account.environment != 'live') return const [];
     return (await database()).query(
       table,

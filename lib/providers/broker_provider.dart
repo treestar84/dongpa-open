@@ -117,10 +117,7 @@ final trackedOrderStoreProvider = Provider<TrackedOrderStore>((ref) {
 
 final cancellationJournalProvider = Provider<CancellationJournal>((ref) {
   final scope = ref.watch(orderAccountScopeProvider.future);
-  return CancellationJournal(
-    () => scope,
-    ref.watch(orderDatabaseOpenerProvider),
-  );
+  return CancellationJournal(scope, ref.watch(orderDatabaseOpenerProvider));
 });
 
 final cancelAttemptProvider = FutureProvider.autoDispose
@@ -132,17 +129,20 @@ final recentCancellationsProvider = FutureProvider.autoDispose(
   (ref) => ref.watch(cancellationJournalProvider).recent(),
 );
 
-final orderCancellationProvider = Provider<OrderCancellationService>(
-  (ref) => OrderCancellationService(
+final orderCancellationProvider = Provider<OrderCancellationService>((ref) {
+  var active = true;
+  ref.onDispose(() => active = false);
+  return OrderCancellationService(
     ref.watch(trackedOrderStoreProvider),
     ref.watch(orderClockProvider),
     journal: ref.watch(cancellationJournalProvider),
     onChange: () {
+      if (!active) return;
       ref.invalidate(cancelAttemptProvider);
       ref.invalidate(recentCancellationsProvider);
     },
-  ),
-);
+  );
+});
 
 final brokerObservationStoreProvider = Provider<BrokerObservationStore>((ref) {
   final scope = ref.watch(orderAccountScopeProvider.future);

@@ -1,3 +1,5 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:trade_bot/providers/broker_provider.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -58,6 +60,7 @@ class _CancelBroker extends Fake implements BrokerAccountRepository {
   BrokerId get brokerId => BrokerId.kis;
   int calls = 0;
   void Function()? afterQuery;
+  void Function()? afterDispatch;
   static PendingOrder pending(String remaining) => PendingOrder(
     orderNo: '71',
     symbol: 'SOXL',
@@ -85,6 +88,7 @@ class _CancelBroker extends Fake implements BrokerAccountRepository {
   }) async {
     expect(qty, '3');
     calls++;
+    afterDispatch?.call();
     if (loseResponse) throw const NetworkError('fixture');
     return CancelResult(cancelOrderNo: '72', originalOrderNo: orderNo);
   }
@@ -117,12 +121,83 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  for (final toMock in [true, false]) {
+    for (final afterSend in [true, false]) {
+      test(
+        'a cancellation stays on its original live account · mock=$toMock afterSend=$afterSend',
+        () async {
+          final a = scope('a'), b = scope('b');
+          final selected = StateProvider<OrderAccountScope>((_) => a);
+          final c = ProviderContainer(
+            overrides: [
+              orderAccountScopeProvider.overrideWith(
+                (ref) async => ref.watch(selected),
+              ),
+              orderDatabaseOpenerProvider.overrideWithValue(() async => db),
+            ],
+          );
+          addTearDown(c.dispose);
+          final order = _CancelBroker.pending('3');
+          final key = cancelOrderKey(order);
+          final originJournal = c.read(cancellationJournalProvider);
+          final otherJournal = CancellationJournal(
+            Future.value(b),
+            () async => db,
+          );
+          await otherJournal.claim(order, 3, DateTime.now());
+          void changeAccount() {
+            c.read(selected.notifier).state = toMock
+                ? scope('m', environment: 'mock')
+                : b;
+            expect(
+              c.read(cancellationJournalProvider),
+              isNot(same(originJournal)),
+            );
+          }
+
+          final broker = _CancelBroker();
+          if (afterSend) broker.afterDispatch = changeAccount;
+          var first = true;
+          final service = OrderCancellationService(
+            store(a),
+            DateTime.now,
+            journal: originJournal,
+            onChange: () {
+              if (first && !afterSend) changeAccount();
+              first = false;
+            },
+          );
+          final result = service.cancel(
+            origin: broker,
+            original: order,
+            isCurrent: () => c.read(selected).key == a.key,
+          );
+          if (afterSend) {
+            expect((await result).cancelOrderNo, '72');
+          } else {
+            await expectLater(result, throwsA(isA<BusinessError>()));
+          }
+          expect(broker.calls, afterSend ? 1 : 0);
+          expect(
+            await originJournal.find(key),
+            afterSend ? {'receipt': '72'} : null,
+          );
+          expect(await otherJournal.find(key), {'receipt': null});
+          expect(
+            await c.read(cancellationJournalProvider).recent(),
+            toMock ? isEmpty : hasLength(1),
+          );
+        },
+      );
+    }
+  }
+
   test(
     'partial fill cancel survives timeout, reopen and backup, without crossing accounts',
     () async {
       final origin = _CancelBroker(loseResponse: true);
       CancellationJournal journal(String key) =>
-          CancellationJournal(() async => scope(key), () async => db);
+          CancellationJournal(Future.value(scope(key)), () async => db);
       OrderCancellationService service(String key) => OrderCancellationService(
         store(scope(key)),
         DateTime.now,

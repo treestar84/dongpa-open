@@ -1,4 +1,5 @@
 import '../../core/error.dart';
+import '../../core/time.dart';
 import '../../core/broker_fields.dart';
 import '../../domain/orders/pending_identity.dart';
 import '../../domain/account/account_models.dart';
@@ -77,6 +78,11 @@ class OrderCancellationService {
       final remaining = exactShares(fresh.remainingQty)!;
       // Read the same ownership and deadline evidence before reserving a
       // durable attempt and at each subsequent broker dispatch checkpoint.
+      final needsOwnerCheck =
+          !origin.isMock ||
+          original.tradingDate != null ||
+          expectedOrderId != null;
+      var verified = false;
       String? ownerId;
       Future<DateTime> validateOwner() async {
         final ownership = pendingOwnership(await store.load(), original);
@@ -84,10 +90,11 @@ class OrderCancellationService {
         final id = ownership.owner?.id;
         if (!ownership.safe ||
             (expectedOrderId != null && id != expectedOrderId) ||
-            (claimed && id != ownerId)) {
+            (verified && id != ownerId)) {
           throw const BusinessError('원주문 기록이 변경되었거나 모호합니다. 원장을 다시 확인하세요.');
         }
         ownerId = id;
+        verified = true;
         final now = clock();
         if (origin.brokerId == BrokerId.kis && ownership.owner != null) {
           _checkKisDeadline(ownership.owner!, now, original.exchange);
@@ -95,20 +102,22 @@ class OrderCancellationService {
         return now;
       }
 
-      if (!origin.isMock) {
-        final persistence = journal;
-        if (persistence == null) {
-          throw const StorageError('계좌별 취소 기록 저장소가 필요합니다.');
-        }
+      if (needsOwnerCheck) {
         final at = await validateOwner();
         checkAccount();
-        await persistence.claim(original, remaining, at);
-        claimed = true;
-        onChange?.call();
+        if (!origin.isMock) {
+          final persistence = journal;
+          if (persistence == null) {
+            throw const StorageError('계좌별 취소 기록 저장소가 필요합니다.');
+          }
+          await persistence.claim(original, remaining, at);
+          claimed = true;
+          onChange?.call();
+        }
       }
       final result = await BrokerDispatch.checked(
         () async {
-          if (!origin.isMock) await validateOwner();
+          if (needsOwnerCheck) await validateOwner();
           checkAccount();
         },
         () {
@@ -165,16 +174,32 @@ Future<void> checkKisCancellationWindow(
   required String exchange,
   String? tradingDate,
 }) async {
-  final matches = (await store.load())
-      .where(
-        (o) =>
-            o.orderNo == orderNo &&
-            o.symbol == symbol &&
-            o.exchange == exchange &&
-            (o.phase == OrderPhase.submitted ||
-                o.phase == OrderPhase.partiallyFilled),
-      )
-      .toList();
+  if (!hasBrokerIdentifier(orderNo) ||
+      !hasBrokerIdentifier(symbol) ||
+      !hasBrokerIdentifier(exchange)) {
+    throw const BusinessError('원주문번호와 종목·거래소를 확인하세요.');
+  }
+  final matches = <TrackedOrder>[];
+  for (final order in await store.load()) {
+    if (order.phase != OrderPhase.submitted &&
+        order.phase != OrderPhase.partiallyFilled)
+      continue;
+    if (order.orderNo?.trim().toUpperCase() != orderNo.toUpperCase()) continue;
+    if (!hasBrokerIdentifier(order.symbol) ||
+        !hasBrokerIdentifier(order.exchange) ||
+        brokerDate(order.recordedTradingDate) == null) {
+      throw const BusinessError('원주문 식별 정보가 불완전합니다. 거래일·접수 내역을 확인하세요.');
+    }
+    if (order.symbol!.toUpperCase() != symbol.toUpperCase() ||
+        order.exchange!.toUpperCase() != exchange.toUpperCase())
+      continue;
+    if (order.orderNo != orderNo ||
+        order.symbol != symbol ||
+        order.exchange != exchange) {
+      throw const BusinessError('원주문 식별 정보가 일치하지 않습니다.');
+    }
+    matches.add(order);
+  }
   if (matches.length > 1) {
     throw const BusinessError('취소할 주문 식별이 모호합니다. 거래일·접수 내역을 확인하세요.');
   }
@@ -194,7 +219,7 @@ void _checkKisDeadline(TrackedOrder order, DateTime now, String exchange) {
   final method = order.method.trim().toUpperCase();
   if (const {'LOC', 'MOC'}.contains(method) &&
       !canSubmitLocMoc(
-        nowEt: now,
+        nowEt: toEt(now.toUtc()),
         tradingDate: day,
         method: method,
         broker: BrokerId.kis,
