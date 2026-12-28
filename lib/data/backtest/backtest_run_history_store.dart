@@ -9,15 +9,21 @@
 // lib/domain/backtest/sweep_*는 이 작업에서 건드리지 않는다).
 import 'dart:convert';
 
+import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
 
+import '../../core/error.dart';
+import '../../domain/backtest/backtest_result_review.dart';
 import '../../domain/backtest/backtest_scenario.dart';
 import '../../domain/backtest/backtest_data_contract.dart';
 import '../../domain/backtest/backtest_stats.dart';
 import '../../domain/backtest/benchmark.dart';
 import '../../domain/backtest/monte_carlo.dart';
+import '../../domain/dongpa_v2/dongpa_v2_config.dart';
 import '../persistence/json_store.dart';
 import '../persistence/paths.dart';
+
+part 'backtest_history_reader.dart';
 
 /// 몬테카를로 결과 중 분위수 요약만 남긴 값(경로 전체는 버림).
 class BacktestHistoryMonteCarloSummary {
@@ -69,19 +75,9 @@ class BacktestHistoryMonteCarloSummary {
     'lossProbability': lossProbability,
   };
 
-  factory BacktestHistoryMonteCarloSummary.fromJson(Map<String, dynamic> json) {
-    return BacktestHistoryMonteCarloSummary(
-      pathCount: (json['pathCount'] as num?)?.toInt() ?? 0,
-      tradeCount: (json['tradeCount'] as num?)?.toInt() ?? 0,
-      totalReturnP05: (json['totalReturnP05'] as num?)?.toDouble() ?? 0,
-      totalReturnP50: (json['totalReturnP50'] as num?)?.toDouble() ?? 0,
-      totalReturnP95: (json['totalReturnP95'] as num?)?.toDouble() ?? 0,
-      maxDrawdownP05: (json['maxDrawdownP05'] as num?)?.toDouble() ?? 0,
-      maxDrawdownP50: (json['maxDrawdownP50'] as num?)?.toDouble() ?? 0,
-      maxDrawdownP95: (json['maxDrawdownP95'] as num?)?.toDouble() ?? 0,
-      lossProbability: (json['lossProbability'] as num?)?.toDouble() ?? 0,
-    );
-  }
+  factory BacktestHistoryMonteCarloSummary.fromJson(
+    Map<String, dynamic> json,
+  ) => _monteCarloFromJson(json);
 }
 
 /// 단일 백테스트 실행 기록. 저장·비교 UI는 이 리스트만 보고 렌더한다.
@@ -108,12 +104,113 @@ class BacktestRunHistoryEntry {
     this.cumulativeWithdrawals = 0,
     this.pendingForcedExitCount = 0,
     this.configHash,
+    this.sourceRevision,
   });
+
+  /// Only the summary and immutable settings go into history. The complete
+  /// engine settings distinguish V2 runs with different later periods.
+  factory BacktestRunHistoryEntry.fromPrepared(
+    PreparedBacktestRun prepared,
+    BacktestRunResult result, {
+    required DateTime now,
+  }) {
+    final scenario = prepared.scenario;
+    final dongpaBaseConfig = prepared.dongpaConfig;
+    final dongpaV2Settings = prepared.dongpaV2Settings;
+    final breakoutBaseConfig = prepared.breakoutConfig;
+    final configSnapshot = switch (scenario.strategy) {
+      BacktestStrategy.dongpa => dongpaConfigSnapshot(
+        seedSplit: dongpaBaseConfig!.seedSplit,
+        initialCapital: dongpaBaseConfig.initialCapital,
+        safeBuyRate: dongpaBaseConfig.safeBuyRate,
+        safeSellRate: dongpaBaseConfig.safeSellRate,
+        safeHoldDays: dongpaBaseConfig.safeHoldDays,
+        aggressiveBuyRate: dongpaBaseConfig.aggressiveBuyRate,
+        aggressiveSellRate: dongpaBaseConfig.aggressiveSellRate,
+        aggressiveHoldDays: dongpaBaseConfig.aggressiveHoldDays,
+        renewalPeriod: dongpaBaseConfig.renewalPeriod,
+        profitCompoundRate: dongpaBaseConfig.profitCompoundRate,
+        lossCompoundRate: dongpaBaseConfig.lossCompoundRate,
+        commissionRate: dongpaBaseConfig.commissionRate,
+      ),
+      BacktestStrategy.dongpaV2 => _dongpaV2ConfigSnapshot(
+        dongpaV2Settings!,
+        scenario.startDate,
+      ),
+      BacktestStrategy.breakout => breakoutConfigSnapshot(
+        initialCapital: breakoutBaseConfig!.initialCapital,
+        entryChannelDays: breakoutBaseConfig.entryChannelDays,
+        exitChannelDays: breakoutBaseConfig.exitChannelDays,
+        atrPeriod: breakoutBaseConfig.atrPeriod,
+        riskPerTradeRate: breakoutBaseConfig.riskPerTradeRate,
+        stopLossAtrMultiple: breakoutBaseConfig.stopLossAtrMultiple,
+        maxUnits: breakoutBaseConfig.maxUnits,
+        pyramidSpacingAtrMultiple: breakoutBaseConfig.pyramidSpacingAtrMultiple,
+        commissionRate: breakoutBaseConfig.commissionRate,
+      ),
+    };
+
+    final engineConfig = switch (scenario.strategy) {
+      BacktestStrategy.dongpa => dongpaBaseConfig!.toJson(),
+      BacktestStrategy.dongpaV2 => dongpaV2Settings!.toJson(),
+      BacktestStrategy.breakout => breakoutBaseConfig!.toJson(),
+    };
+    return BacktestRunHistoryEntry(
+      id: now.microsecondsSinceEpoch.toString(),
+      executedAt: now.toUtc(),
+      strategy: scenario.strategy,
+      symbol: scenario.symbol,
+      startDate: scenario.startDate,
+      endDate: scenario.endDate,
+      slippageBps: scenario.extraCostPerSideBps,
+      configSnapshot: configSnapshot,
+      configHash: computeBacktestConfigHash(
+        symbol: scenario.symbol,
+        startDate: scenario.startDate,
+        endDate: scenario.endDate,
+        slippageBps: scenario.extraCostPerSideBps,
+        configSnapshot: configSnapshot,
+        engineConfigSnapshot: engineConfig,
+      ),
+      stats: result.stats,
+      benchmark: result.benchmark,
+      monteCarlo: result.monteCarlo == null
+          ? null
+          : BacktestHistoryMonteCarloSummary.fromResult(result.monteCarlo!),
+      schemaVersion:
+          result.coverage != null &&
+              result.provenance != null &&
+              result.costModel != null
+          ? 3
+          : 1,
+      // Prepared configs already include the one-way surcharge.
+      engineConfigSnapshot: engineConfig,
+      coverage: result.coverage,
+      provenance: result.provenance,
+      costModel: result.costModel,
+      totalWealthStats: result.totalWealthStats,
+      cumulativeContributions: result.cumulativeContributions,
+      cumulativeWithdrawals: result.cumulativeWithdrawals,
+      pendingForcedExitCount: result.pendingForcedExitCount,
+    );
+  }
 
   /// 실행 입력(설정 스냅샷·기간·비용)의 결정론적 해시 — 두 실행이 같은
   /// 입력이었는지 사후 감사에서 즉시 판별한다(run-card 재현성 계약).
   /// 레거시 기록은 null.
   final String? configHash;
+
+  /// Only used to check deletion and selection against the exact loaded row.
+  /// It includes unknown fields, and is neither persisted nor displayed.
+  final String? sourceRevision;
+
+  bool sameRecord(BacktestRunHistoryEntry other) {
+    if (id != other.id) return false;
+    if (sourceRevision != null || other.sourceRevision != null) {
+      return sourceRevision == other.sourceRevision;
+    }
+    return const DeepCollectionEquality().equals(toJson(), other.toJson());
+  }
 
   /// 실행 시각(마이크로초) 문자열 — 정렬·삭제 키로 쓴다.
   final String id;
@@ -176,73 +273,14 @@ class BacktestRunHistoryEntry {
     'pendingForcedExitCount': pendingForcedExitCount,
   };
 
-  factory BacktestRunHistoryEntry.fromJson(Map<String, dynamic> json) {
-    final mc = json['monteCarlo'];
-    return BacktestRunHistoryEntry(
-      id: json['id'] as String? ?? '',
-      executedAt:
-          DateTime.tryParse(json['executedAt'] as String? ?? '') ??
-          DateTime.fromMillisecondsSinceEpoch(0),
-      strategy: BacktestStrategy.values.firstWhere(
-        (e) => e.name == json['strategy'],
-        orElse: () => BacktestStrategy.dongpa,
-      ),
-      symbol: json['symbol'] as String? ?? '',
-      startDate:
-          DateTime.tryParse(json['startDate'] as String? ?? '') ??
-          DateTime.fromMillisecondsSinceEpoch(0),
-      endDate: json['endDate'] == null
-          ? null
-          : DateTime.tryParse(json['endDate'] as String),
-      slippageBps: (json['slippageBps'] as num?)?.toDouble() ?? 0.0,
-      configSnapshot: ((json['configSnapshot'] as Map?) ?? const {}).map(
-        (k, v) => MapEntry(k as String, (v as num?) ?? 0),
-      ),
-      stats: _statsFromJson((json['stats'] as Map?) ?? const {}),
-      benchmark: _benchmarkFromJson((json['benchmark'] as Map?) ?? const {}),
-      monteCarlo: mc == null
-          ? null
-          : BacktestHistoryMonteCarloSummary.fromJson(
-              Map<String, dynamic>.from(mc as Map),
-            ),
-      schemaVersion: (json['schemaVersion'] as num?)?.toInt() ?? 1,
-      configHash: json['configHash'] as String?,
-      engineConfigSnapshot: json['engineConfigSnapshot'] is Map
-          ? Map<String, dynamic>.from(json['engineConfigSnapshot'] as Map)
-          : null,
-      coverage: json['coverage'] is Map
-          ? _coverageFromJson(json['coverage'] as Map)
-          : null,
-      provenance: json['provenance'] is Map
-          ? _provenanceFromJson(json['provenance'] as Map)
-          : null,
-      costModel: json['costModel'] is Map
-          ? _costModelFromJson(json['costModel'] as Map)
-          : null,
-      totalWealthStats: json['totalWealthStats'] is Map
-          ? _statsFromJson(json['totalWealthStats'] as Map)
-          : null,
-      cumulativeContributions: _d(json, 'cumulativeContributions'),
-      cumulativeWithdrawals: _d(json, 'cumulativeWithdrawals'),
-      pendingForcedExitCount: _i(json, 'pendingForcedExitCount'),
-    );
-  }
+  factory BacktestRunHistoryEntry.fromJson(Map<String, dynamic> json) =>
+      _readEntry(json);
 }
 
 dynamic _jsonDouble(double value) {
   if (value.isFinite) return value;
   if (value.isNaN) return 'NaN';
   return value.isNegative ? '-Infinity' : 'Infinity';
-}
-
-double _doubleValue(dynamic value) {
-  if (value is num) return value.toDouble();
-  return switch (value) {
-    'Infinity' => double.infinity,
-    '-Infinity' => double.negativeInfinity,
-    'NaN' => double.nan,
-    _ => 0.0,
-  };
 }
 
 Map<String, dynamic> _statsToJson(BacktestStats s) => {
@@ -278,53 +316,11 @@ Map<String, dynamic> _statsToJson(BacktestStats s) => {
   'lossCount': s.lossCount,
 };
 
-double _d(Map json, String key) => _doubleValue(json[key]);
-int _i(Map json, String key) => (json[key] as num?)?.toInt() ?? 0;
-
-BacktestStats _statsFromJson(Map json) => BacktestStats(
-  totalReturnRate: _d(json, 'totalReturnRate'),
-  cagr: _d(json, 'cagr'),
-  sharpe: _d(json, 'sharpe'),
-  sortino: _d(json, 'sortino'),
-  calmar: _d(json, 'calmar'),
-  maxDrawdownRate: _d(json, 'maxDrawdownRate'),
-  maxDrawdownDays: _i(json, 'maxDrawdownDays'),
-  sqn: _d(json, 'sqn'),
-  meanProfitPValue: json['meanProfitPValue'] == null
-      ? null
-      : _doubleValue(json['meanProfitPValue']),
-  profitFactor: _d(json, 'profitFactor'),
-  winRate: _d(json, 'winRate'),
-  maxConsecutiveWins: _i(json, 'maxConsecutiveWins'),
-  maxConsecutiveLosses: _i(json, 'maxConsecutiveLosses'),
-  tradeCount: _i(json, 'tradeCount'),
-  cashBlockedBuys: _i(json, 'cashBlockedBuys'),
-  annualVolatility: _d(json, 'annualVolatility'),
-  exposureTimeRate: _d(json, 'exposureTimeRate'),
-  avgHoldingDays: _d(json, 'avgHoldingDays'),
-  bestTradePnl: _d(json, 'bestTradePnl'),
-  worstTradePnl: _d(json, 'worstTradePnl'),
-  avgWinPnl: _d(json, 'avgWinPnl'),
-  avgLossPnl: _d(json, 'avgLossPnl'),
-  expectancy: _d(json, 'expectancy'),
-  kellyFraction: _d(json, 'kellyFraction'),
-  spanDays: _i(json, 'spanDays'),
-  isAnnualized: json['isAnnualized'] as bool? ?? false,
-  winCount: _i(json, 'winCount'),
-  lossCount: _i(json, 'lossCount'),
-);
-
 Map<String, dynamic> _benchmarkToJson(BenchmarkStats b) => {
   'totalReturnRate': _jsonDouble(b.totalReturnRate),
   'cagr': _jsonDouble(b.cagr),
   'maxDrawdownRate': _jsonDouble(b.maxDrawdownRate),
 };
-
-BenchmarkStats _benchmarkFromJson(Map json) => BenchmarkStats(
-  totalReturnRate: _d(json, 'totalReturnRate'),
-  cagr: _d(json, 'cagr'),
-  maxDrawdownRate: _d(json, 'maxDrawdownRate'),
-);
 
 Map<String, dynamic> _coverageToJson(BacktestDataCoverage value) => {
   'requestedStart': value.requestedStart.toIso8601String(),
@@ -349,41 +345,6 @@ Map<String, dynamic> _coverageToJson(BacktestDataCoverage value) => {
       .toList(),
 };
 
-DateTime _dateOrEpoch(dynamic value) =>
-    DateTime.tryParse(value as String? ?? '') ??
-    DateTime.fromMillisecondsSinceEpoch(0);
-
-BacktestDataCoverage _coverageFromJson(Map json) {
-  final issues = ((json['issues'] as List?) ?? const [])
-      .whereType<Map>()
-      .map(
-        (e) => BacktestDataIssue(
-          code: e['code'] as String? ?? '',
-          severity: e['severity'] == BacktestIssueSeverity.blocking.name
-              ? BacktestIssueSeverity.blocking
-              : BacktestIssueSeverity.warning,
-          message: e['message'] as String? ?? '',
-        ),
-      )
-      .toList(growable: false);
-  return BacktestDataCoverage(
-    requestedStart: _dateOrEpoch(json['requestedStart']),
-    requestedEnd: json['requestedEnd'] == null
-        ? null
-        : _dateOrEpoch(json['requestedEnd']),
-    availableStart: _dateOrEpoch(json['availableStart']),
-    availableEnd: _dateOrEpoch(json['availableEnd']),
-    effectiveStart: _dateOrEpoch(json['effectiveStart']),
-    effectiveEnd: _dateOrEpoch(json['effectiveEnd']),
-    baselineDate: _dateOrEpoch(json['baselineDate']),
-    engineInputBarCount: _i(json, 'engineInputBarCount'),
-    warmupBarCount: _i(json, 'warmupBarCount'),
-    resultBarCount: _i(json, 'resultBarCount'),
-    largestGapCalendarDays: _i(json, 'largestGapCalendarDays'),
-    issues: issues,
-  );
-}
-
 Map<String, dynamic> _provenanceToJson(BacktestDataProvenance value) => {
   'source': value.source,
   'sourceVersion': value.sourceVersion,
@@ -391,16 +352,6 @@ Map<String, dynamic> _provenanceToJson(BacktestDataProvenance value) => {
   'marketDataSha256': value.marketDataSha256,
   'engineVersion': value.engineVersion,
 };
-
-BacktestDataProvenance _provenanceFromJson(Map json) => BacktestDataProvenance(
-  source: json['source'] as String? ?? '',
-  sourceVersion: json['sourceVersion'] as String?,
-  fetchedAtUtc: json['fetchedAtUtc'] == null
-      ? null
-      : _dateOrEpoch(json['fetchedAtUtc']).toUtc(),
-  marketDataSha256: json['marketDataSha256'] as String? ?? '',
-  engineVersion: json['engineVersion'] as String? ?? '',
-);
 
 Map<String, dynamic> _costModelToJson(BacktestCostModelSnapshot value) => {
   'model': value.model,
@@ -421,33 +372,23 @@ Map<String, dynamic> _costModelToJson(BacktestCostModelSnapshot value) => {
   'calibratedAtUtc': value.calibratedAtUtc?.toIso8601String(),
 };
 
-BacktestCostModelSnapshot _costModelFromJson(Map json) =>
-    BacktestCostModelSnapshot(
-      model: json['model'] as String? ?? '',
-      baseCommissionRate: _d(json, 'baseCommissionRate'),
-      extraCostPerSideBps: _d(json, 'extraCostPerSideBps'),
-      effectiveCommissionRate: _d(json, 'effectiveCommissionRate'),
-      secFeeRate: _d(json, 'secFeeRate'),
-      valueSource: json['valueSource'] as String? ?? '',
-      calibrationId: json['calibrationId'] as String?,
-      calibrationPolicyVersion: json['calibrationPolicyVersion'] as String?,
-      calibrationBrokerScope: json['calibrationBrokerScope'] as String?,
-      calibrationSymbol: json['calibrationSymbol'] as String?,
-      calibrationBuySamples: (json['calibrationBuySamples'] as num?)?.toInt(),
-      calibrationSellSamples: (json['calibrationSellSamples'] as num?)?.toInt(),
-      calibrationBuyP75Bps: json['calibrationBuyP75Bps'] == null
-          ? null
-          : _d(json, 'calibrationBuyP75Bps'),
-      calibrationSellP75Bps: json['calibrationSellP75Bps'] == null
-          ? null
-          : _d(json, 'calibrationSellP75Bps'),
-      calibrationQuantile: json['calibrationQuantile'] == null
-          ? null
-          : _d(json, 'calibrationQuantile'),
-      calibratedAtUtc: json['calibratedAtUtc'] == null
-          ? null
-          : _dateOrEpoch(json['calibratedAtUtc']).toUtc(),
-    );
+/// A first run is an empty writable list. An unreadable file is not.
+class BacktestHistoryRead
+    extends UnmodifiableListView<BacktestRunHistoryEntry> {
+  BacktestHistoryRead(
+    Iterable<BacktestRunHistoryEntry> entries, {
+    this.rejected = 0,
+    this.unreadable = false,
+  }) : super(List<BacktestRunHistoryEntry>.unmodifiable(entries));
+  final int rejected;
+  final bool unreadable;
+  bool get blocked => unreadable || rejected > 0;
+}
+
+typedef _HistoryFile = ({
+  BacktestHistoryRead state,
+  Map<String, Map<String, dynamic>> raw,
+});
 
 /// 백테스트 랩 실행 기록 저장소. `backtest_run_history.json` 하나에 최근
 /// [maxEntries]건을 최신순으로 담는다 — 계좌 무관 전역 파일(리플레이 실험
@@ -471,50 +412,151 @@ class BacktestRunHistoryStore {
 
   Future<String> _filePath() => AppPaths.backtestRunHistoryFile();
 
-  /// 최신순으로 정렬된 전체 기록.
-  Future<List<BacktestRunHistoryEntry>> load() async {
-    final raw = await JsonStore.readList(await _filePath());
-    if (raw == null) return const [];
-    final entries = raw
-        .whereType<Map<String, dynamic>>()
-        .map(BacktestRunHistoryEntry.fromJson)
-        .where((e) => e.id.isNotEmpty)
-        .toList();
-    entries.sort((a, b) => b.executedAt.compareTo(a.executedAt));
-    return entries;
+  Future<_HistoryFile> _readAt(String path) async {
+    final List<dynamic> list;
+    try {
+      list = await JsonStore.readListStrict(path) ?? const [];
+    } on StorageError {
+      return (
+        state: BacktestHistoryRead(const [], unreadable: true),
+        raw: const <String, Map<String, dynamic>>{},
+      );
+    }
+    final counts = <String, int>{};
+    // Count IDs even on invalid rows. A malformed duplicate makes the
+    // otherwise valid occurrence ambiguous too.
+    for (final row in list) {
+      if (row is Map && row['id'] is String) {
+        final id = row['id'] as String;
+        counts[id] = (counts[id] ?? 0) + 1;
+      }
+    }
+    final raw = <String, Map<String, dynamic>>{};
+    final entries = <BacktestRunHistoryEntry>[];
+    for (final row in list) {
+      if (row is! Map<String, dynamic> || counts[row['id']] != 1) continue;
+      try {
+        final entry = BacktestRunHistoryEntry.fromJson(row);
+        entries.add(entry);
+        raw[entry.id] = row;
+      } on FormatException {
+        // Keep the source untouched and expose only the rejection count.
+      }
+    }
+    entries.sort(_newestFirst);
+    return (
+      state: BacktestHistoryRead(
+        entries,
+        rejected: list.length - entries.length,
+      ),
+      raw: raw,
+    );
   }
 
-  /// [entry]를 맨 앞에 추가하고 최신 [limit]건만 남긴다(오래된 것은 삭제).
+  static int _newestFirst(
+    BacktestRunHistoryEntry a,
+    BacktestRunHistoryEntry b,
+  ) {
+    final time = b.executedAt.compareTo(a.executedAt);
+    return time == 0 ? b.id.compareTo(a.id) : time;
+  }
+
+  /// Partial reads are useful for inspection but cannot authorize writes.
+  Future<BacktestHistoryRead> load() async {
+    final path = await _filePath();
+    return _serialized(path, () async => (await _readAt(path)).state);
+  }
+
+  Future<_HistoryFile> _writable(String path) async {
+    final current = await _readAt(path);
+    if (current.state.blocked) {
+      throw const StorageError('실행 기록을 복구한 뒤 다시 시도하세요.');
+    }
+    return current;
+  }
+
   Future<List<BacktestRunHistoryEntry>> append(
     BacktestRunHistoryEntry entry, {
     int limit = maxEntries,
   }) async {
+    RangeError.checkValueInInterval(limit, 1, maxEntries, 'limit');
     final path = await _filePath();
     return _serialized(path, () async {
-      final existing = await load();
-      final updated = [entry, ...existing].take(limit).toList();
-      await _saveAt(path, updated);
+      final file = await _writable(path);
+      if (file.raw.containsKey(entry.id)) {
+        throw const StorageError('이미 같은 실행 기록이 있습니다.');
+      }
+      final encoded = entry.toJson();
+      final BacktestRunHistoryEntry checked;
+      try {
+        checked = BacktestRunHistoryEntry.fromJson(encoded);
+      } on FormatException {
+        throw const StorageError('새 실행 기록의 내용을 확인할 수 없습니다.');
+      }
+      final sorted = [checked, ...file.state]..sort(_newestFirst);
+      final updated = BacktestHistoryRead(sorted.take(limit));
+      file.raw[entry.id] = encoded;
+      await _saveAt(path, updated, file.raw);
       return updated;
     });
   }
 
-  /// [id]에 해당하는 기록 하나를 지운다.
-  Future<List<BacktestRunHistoryEntry>> delete(String id) async {
+  Future<List<BacktestRunHistoryEntry>> delete(
+    String id, {
+    BacktestRunHistoryEntry? expected,
+  }) async {
     final path = await _filePath();
     return _serialized(path, () async {
-      final existing = await load();
-      final updated = existing.where((e) => e.id != id).toList();
-      await _saveAt(path, updated);
+      final file = await _writable(path);
+      final row = file.state.where((e) => e.id == id).firstOrNull;
+      if (expected != null && (row == null || !expected.sameRecord(row))) {
+        throw const StorageError('선택한 실행 기록이 변경됐습니다. 다시 확인하세요.');
+      }
+      if (row == null) return file.state;
+      final updated = BacktestHistoryRead(file.state.where((e) => e.id != id));
+      await _saveAt(path, updated, file.raw);
       return updated;
     });
   }
 
+  // Unknown extension fields and absent legacy fields survive an unrelated
+  // append or delete. Re-encoding all rows via toJson would discard them.
   Future<void> _saveAt(
     String path,
-    List<BacktestRunHistoryEntry> entries,
+    BacktestHistoryRead entries,
+    Map<String, Map<String, dynamic>> raw,
   ) async {
-    await JsonStore.write(path, entries.map((e) => e.toJson()).toList());
+    try {
+      await JsonStore.write(path, [
+        for (final e in entries) raw[e.id]!,
+      ], sensitive: true);
+    } on StorageError {
+      throw const StorageError('실행 기록을 저장하지 못했습니다.');
+    }
   }
+}
+
+Map<String, num> _dongpaV2ConfigSnapshot(
+  DongpaV2Settings settings,
+  DateTime startDate,
+) {
+  final period = settings.effectiveAt(startDate);
+  return {
+    'initialCapital': settings.initialCapital,
+    'maxHorses': period.maxHorses,
+    'safeBuyRate': period.safeBuyRate,
+    'safeSellRate': period.safeSellRate,
+    'safeHoldDays': period.safeHoldDays,
+    'aggressiveBuyRate': period.aggressiveBuyRate,
+    'aggressiveSellRate': period.aggressiveSellRate,
+    'aggressiveHoldDays': period.aggressiveHoldDays,
+    'renewalPeriod': period.renewalPeriod,
+    'profitCompoundRate': period.profitCompoundRate,
+    'lossCompoundRate': period.lossCompoundRate,
+    'monthlyWithdrawalRate': period.monthlyWithdrawalRate,
+    'commissionRate': period.commissionRate,
+    'secFeeRate': period.secFeeRate,
+  };
 }
 
 /// 동파 [DongpaConfig] 주요 필드 요약(비교 UI용). 원본은

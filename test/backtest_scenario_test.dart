@@ -13,6 +13,7 @@ import 'package:http/testing.dart';
 import 'package:trade_bot/core/trading_date.dart';
 import 'package:trade_bot/data/backtest/backtest_price_cache.dart';
 import 'package:trade_bot/data/backtest/backtest_price_service.dart';
+import 'package:trade_bot/data/backtest/backtest_run_history_store.dart';
 import 'package:trade_bot/data/backtest/us_equity_calendar.dart';
 import 'package:trade_bot/domain/backtest/backtest_scenario.dart';
 import 'package:trade_bot/domain/breakout/breakout_config.dart';
@@ -461,6 +462,34 @@ void main() {
       expect(() => input.prices.clear(), throwsUnsupportedError);
       final stressed = await runner.stressCosts(input);
       final rerun = await runner.execute(await at(17));
+      final capture = BacktestRunHistoryEntry.fromPrepared(
+        input,
+        await runner.execute(input),
+        now: DateTime.utc(2026, 12, 28, 3, 0),
+      );
+      final stored = BacktestRunHistoryEntry.fromJson(
+        jsonDecode(jsonEncode(capture.toJson())) as Map<String, dynamic>,
+      );
+      expect(stored.isLegacy, isFalse);
+      expect(stored.schemaVersion, 3);
+      expect(stored.costModel!.extraCostPerSideBps, 7);
+      expect(stored.coverage!.effectiveEnd, input.simulationEnd);
+      expect(
+        stored.provenance!.marketDataSha256,
+        input.provenance.marketDataSha256,
+      );
+      expect(stored.toJson(), capture.toJson());
+      expect(
+        stored.configHash,
+        computeBacktestConfigHash(
+          symbol: stored.symbol,
+          startDate: stored.startDate,
+          endDate: stored.endDate,
+          slippageBps: stored.slippageBps,
+          configSnapshot: stored.configSnapshot,
+          engineConfigSnapshot: stored.engineConfigSnapshot,
+        ),
+      );
       expect(rerun.hasAlignedBenchmark, isTrue);
       expect(rerun.simulationEnd, rerun.coverage!.effectiveEnd);
       expect(rerun.tradeBook.unverifiedCount, 0);

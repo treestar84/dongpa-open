@@ -10,6 +10,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/date_format.dart';
+import '../../core/record_search.dart';
+import '../../data/backtest/backtest_history_comparison.dart';
 import '../../data/backtest/backtest_run_history_store.dart';
 import '../../domain/backtest/backtest_engine_version.dart';
 import '../../domain/backtest/backtest_result_review.dart';
@@ -19,8 +21,6 @@ import '../../domain/backtest/backtest_series.dart';
 import '../../domain/backtest/backtest_trade_book.dart';
 import '../../domain/backtest/backtest_stat_reliability.dart';
 import '../../domain/backtest/monte_carlo.dart';
-import '../../domain/breakout/breakout_config.dart';
-import '../../domain/dongpa/dongpa_config.dart';
 import '../../domain/dongpa_v2/dongpa_v2_config.dart';
 import '../../domain/strategy/decay_state_machine.dart';
 import '../../domain/strategy/run_history_decay.dart';
@@ -37,10 +37,13 @@ import '../widgets/metric_sentiment.dart';
 import '../widgets/money_text.dart' show formatUsd;
 import 'backtest_cash_review.dart';
 import 'backtest_cost_trials.dart';
+import 'backtest_history_session.dart';
 import 'backtest_timeline_card.dart';
 import 'backtest_trades_card.dart';
 import 'lab_metrics.dart';
 import 'validation_panel.dart';
+
+part 'backtest_history_panel.dart';
 
 class BacktestLabCard extends StatelessWidget {
   const BacktestLabCard({super.key});
@@ -77,15 +80,13 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
   bool _running = false;
   bool _calibratingCost = false;
   String? _message;
-  String? _historyError;
   BacktestRunResult? _saveFailedFor;
   CostCalibration? _calibration;
   PreparedBacktestRun? _prepared;
   BacktestRunResult? _executedResult;
   int _inputRevision = 0;
 
-  List<BacktestRunHistoryEntry> _history = const [];
-  final Set<String> _selectedHistoryIds = {};
+  late final BacktestHistorySession _history;
 
   @override
   void initState() {
@@ -94,101 +95,8 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
     _slippageCtrl = TextEditingController(text: '0');
     final now = DateTime.now();
     _startDate = DateTime(now.year - 1, now.month, now.day);
-    _loadHistory();
-  }
-
-  Future<void> _loadHistory() async {
-    try {
-      final loaded = await ref.read(backtestRunHistoryStoreProvider).load();
-      if (!mounted) return;
-      setState(() => _history = loaded);
-    } catch (_) {
-      if (mounted) setState(() => _historyError = '기기에서 실행 기록을 불러오지 못했습니다.');
-    }
-  }
-
-  /// 백테스트 실행 성공 시 파라미터+통계 요약을 기록에 자동 저장한다.
-  /// series(에쿼티/트레이드 전체)는 담지 않는다.
-  BacktestRunHistoryEntry _historyEntry(
-    BacktestScenario scenario,
-    DongpaConfig? dongpaBaseConfig,
-    DongpaV2Settings? dongpaV2Settings,
-    BreakoutConfig? breakoutBaseConfig,
-    BacktestRunResult result,
-  ) {
-    final configSnapshot = switch (scenario.strategy) {
-      BacktestStrategy.dongpa => dongpaConfigSnapshot(
-        seedSplit: dongpaBaseConfig!.seedSplit,
-        initialCapital: dongpaBaseConfig.initialCapital,
-        safeBuyRate: dongpaBaseConfig.safeBuyRate,
-        safeSellRate: dongpaBaseConfig.safeSellRate,
-        safeHoldDays: dongpaBaseConfig.safeHoldDays,
-        aggressiveBuyRate: dongpaBaseConfig.aggressiveBuyRate,
-        aggressiveSellRate: dongpaBaseConfig.aggressiveSellRate,
-        aggressiveHoldDays: dongpaBaseConfig.aggressiveHoldDays,
-        renewalPeriod: dongpaBaseConfig.renewalPeriod,
-        profitCompoundRate: dongpaBaseConfig.profitCompoundRate,
-        lossCompoundRate: dongpaBaseConfig.lossCompoundRate,
-        commissionRate: dongpaBaseConfig.commissionRate,
-      ),
-      BacktestStrategy.dongpaV2 => _dongpaV2ConfigSnapshot(
-        dongpaV2Settings!,
-        scenario.startDate,
-      ),
-      BacktestStrategy.breakout => breakoutConfigSnapshot(
-        initialCapital: breakoutBaseConfig!.initialCapital,
-        entryChannelDays: breakoutBaseConfig.entryChannelDays,
-        exitChannelDays: breakoutBaseConfig.exitChannelDays,
-        atrPeriod: breakoutBaseConfig.atrPeriod,
-        riskPerTradeRate: breakoutBaseConfig.riskPerTradeRate,
-        stopLossAtrMultiple: breakoutBaseConfig.stopLossAtrMultiple,
-        maxUnits: breakoutBaseConfig.maxUnits,
-        pyramidSpacingAtrMultiple: breakoutBaseConfig.pyramidSpacingAtrMultiple,
-        commissionRate: breakoutBaseConfig.commissionRate,
-      ),
-    };
-    final now = DateTime.now();
-    return BacktestRunHistoryEntry(
-      id: now.microsecondsSinceEpoch.toString(),
-      executedAt: now,
-      strategy: scenario.strategy,
-      symbol: scenario.symbol,
-      startDate: scenario.startDate,
-      endDate: scenario.endDate,
-      slippageBps: scenario.extraCostPerSideBps,
-      configSnapshot: configSnapshot,
-      configHash: computeBacktestConfigHash(
-        symbol: scenario.symbol,
-        startDate: scenario.startDate,
-        endDate: scenario.endDate,
-        slippageBps: scenario.extraCostPerSideBps,
-        configSnapshot: configSnapshot,
-      ),
-      stats: result.stats,
-      benchmark: result.benchmark,
-      monteCarlo: result.monteCarlo == null
-          ? null
-          : BacktestHistoryMonteCarloSummary.fromResult(result.monteCarlo!),
-      schemaVersion:
-          result.coverage != null &&
-              result.provenance != null &&
-              result.costModel != null
-          ? 3
-          : 1,
-      // Prepared configs already include the one-way surcharge.
-      engineConfigSnapshot: switch (scenario.strategy) {
-        BacktestStrategy.dongpa => dongpaBaseConfig!.toJson(),
-        BacktestStrategy.dongpaV2 => dongpaV2Settings!.toJson(),
-        BacktestStrategy.breakout => breakoutBaseConfig!.toJson(),
-      },
-      coverage: result.coverage,
-      provenance: result.provenance,
-      costModel: result.costModel,
-      totalWealthStats: result.totalWealthStats,
-      cumulativeContributions: result.cumulativeContributions,
-      cumulativeWithdrawals: result.cumulativeWithdrawals,
-      pendingForcedExitCount: result.pendingForcedExitCount,
-    );
+    _history = BacktestHistorySession(ref.read(backtestRunHistoryStoreProvider))
+      ..reload();
   }
 
   Future<void> _recordPreparedHistory(
@@ -196,66 +104,23 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
     BacktestRunResult result,
   ) async {
     try {
-      final entry = _historyEntry(
-        prepared.scenario,
-        prepared.dongpaConfig,
-        prepared.dongpaV2Settings,
-        prepared.breakoutConfig,
+      final entry = BacktestRunHistoryEntry.fromPrepared(
+        prepared,
         result,
+        now: DateTime.now(),
       );
-      final updated = await ref
-          .read(backtestRunHistoryStoreProvider)
-          .append(entry);
-      if (mounted) {
-        setState(() {
-          _history = updated;
-          _historyError = null;
-        });
-      }
+      if (await _history.append(entry)) return;
     } catch (_) {
-      if (mounted && identical(result, ref.read(backtestLabResultProvider))) {
-        setState(() => _saveFailedFor = result);
-      }
+      // Keep the calculation visible without exposing storage details.
     }
-  }
-
-  void _toggleHistorySelection(String id) {
-    setState(() {
-      if (_selectedHistoryIds.contains(id)) {
-        _selectedHistoryIds.remove(id);
-      } else if (_selectedHistoryIds.length < 3) {
-        _selectedHistoryIds.add(id);
-      }
-    });
-  }
-
-  Future<void> _deleteHistoryEntry(String id) async {
-    final store = ref.read(backtestRunHistoryStoreProvider);
-    try {
-      final updated = await store.delete(id);
-      if (!mounted) return;
-      setState(() {
-        _history = updated;
-        _selectedHistoryIds.remove(id);
-        _historyError = null;
-      });
-    } catch (_) {
-      if (mounted) setState(() => _historyError = '실행 기록을 삭제하지 못했습니다.');
+    if (mounted && identical(result, ref.read(backtestLabResultProvider))) {
+      setState(() => _saveFailedFor = result);
     }
-  }
-
-  void _openCompareModal() {
-    final selected =
-        _history.where((e) => _selectedHistoryIds.contains(e.id)).toList()
-          ..sort((a, b) => a.executedAt.compareTo(b.executedAt));
-    showDialog<void>(
-      context: context,
-      builder: (_) => _CompareDialog(entries: selected),
-    );
   }
 
   @override
   void dispose() {
+    _history.dispose();
     _symbolCtrl.dispose();
     _slippageCtrl.dispose();
     super.dispose();
@@ -483,7 +348,7 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
         : identical(result, _saveFailedFor)
         ? '계산은 끝났지만 이 기기에 실행 기록을 저장하지 못했습니다.'
         : null;
-    final notice = _message ?? saveNotice ?? _historyError;
+    final notice = _message ?? saveNotice;
     final prepared = _prepared;
     final blocked = prepared != null && !prepared.canExecute;
     final stale =
@@ -723,24 +588,7 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
           ],
         ],
         const SizedBox(height: 16),
-        PageStorage(
-          bucket: PageStorageBucket(),
-          child: DsExpandable(
-            title: '실행 기록',
-            subtitle: _history.isEmpty
-                ? '기록 없음'
-                : '최근 ${_history.length}건 · 2~3건 선택해 비교',
-            children: [
-              _HistoryList(
-                history: _history,
-                selectedIds: _selectedHistoryIds,
-                onToggle: _toggleHistorySelection,
-                onDelete: _deleteHistoryEntry,
-                onCompare: _openCompareModal,
-              ),
-            ],
-          ),
-        ),
+        _HistoryPanel(session: _history, running: _running),
       ],
     );
   }
@@ -1406,596 +1254,6 @@ class _MonteCarloSection extends StatelessWidget {
     );
   }
 }
-
-/// 실행 기록 목록. 체크박스로 2~3건 선택해 비교할 수 있다.
-class _HistoryList extends StatelessWidget {
-  const _HistoryList({
-    required this.history,
-    required this.selectedIds,
-    required this.onToggle,
-    required this.onDelete,
-    required this.onCompare,
-  });
-
-  final List<BacktestRunHistoryEntry> history;
-  final Set<String> selectedIds;
-  final ValueChanged<String> onToggle;
-  final ValueChanged<String> onDelete;
-  final VoidCallback onCompare;
-
-  @override
-  Widget build(BuildContext context) {
-    if (history.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 8),
-        child: Text(
-          '실행 기록 없음',
-          style: TextStyle(color: AppColors.textMuted, fontSize: 12),
-        ),
-      );
-    }
-    // 같은 configHash를 2건 이상 공유하는 그룹만 감쇠 상태를 파생한다
-    // (반복 실행 성과 추이). report-only 표시용.
-    String? groupKey(BacktestRunHistoryEntry entry) => entry.configHash == null
-        ? null
-        : '${entry.strategy.name}/${entry.provenance?.engineVersion}/${entry.configHash}';
-    final groups = <String, List<BacktestRunHistoryEntry>>{};
-    for (final e in history) {
-      final hash = groupKey(e);
-      if (hash != null) groups.putIfAbsent(hash, () => []).add(e);
-    }
-    final decayByHash = <String, DecayState>{};
-    groups.forEach((hash, list) {
-      if (list.length < 2) return;
-      final state = deriveRunHistoryDecayState([
-        for (final e in list)
-          RunHistoryDecayPoint(
-            executedAt: e.executedAt,
-            sharpe: e.stats.sharpe,
-          ),
-      ]);
-      if (state != null) decayByHash[hash] = state;
-    });
-
-    return Column(
-      key: const ValueKey('backtest-lab-history-list'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (final entry in history)
-          _HistoryRow(
-            key: ValueKey('backtest-lab-history-row-${entry.id}'),
-            entry: entry,
-            selected: selectedIds.contains(entry.id),
-            decayState: decayByHash[groupKey(entry)],
-            onToggle: () => onToggle(entry.id),
-            onDelete: () => onDelete(entry.id),
-          ),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(
-          key: const ValueKey('backtest-lab-history-compare-button'),
-          onPressed: selectedIds.length >= 2 ? onCompare : null,
-          icon: const Icon(Icons.compare_arrows, size: 16),
-          label: Text('비교 (${selectedIds.length}/3)'),
-          style: OutlinedButton.styleFrom(
-            foregroundColor: AppColors.accentLight,
-            side: const BorderSide(color: AppColors.border),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _HistoryRow extends StatelessWidget {
-  const _HistoryRow({
-    super.key,
-    required this.entry,
-    required this.selected,
-    required this.decayState,
-    required this.onToggle,
-    required this.onDelete,
-  });
-
-  final BacktestRunHistoryEntry entry;
-  final bool selected;
-
-  /// 같은 configHash 그룹(2건 이상)에서 파생한 감쇠 상태. 단일 실행이거나
-  /// 기준선이 무의미하면 null(칩 미표시).
-  final DecayState? decayState;
-
-  final VoidCallback onToggle;
-  final VoidCallback onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    final strategyLabel = _strategyLabel(entry.strategy);
-    final start = entry.coverage?.effectiveStart ?? entry.startDate;
-    final end = entry.coverage?.effectiveEnd ?? entry.endDate;
-    final hash = entry.configHash;
-    final title = '$strategyLabel · ${entry.symbol}';
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Checkbox(
-            semanticLabel: '$title ${_dateTime(entry.executedAt)} 비교 선택',
-            value: selected,
-            onChanged: (_) => onToggle(),
-          ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: _note.copyWith(
-                    color: AppColors.textPrimary,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                _FactLine([
-                  dateDash(start),
-                  end == null ? '~ 종료 미확인' : '~ ${dateDash(end)}',
-                ]),
-                _FactLine([
-                  '수익 ${_pct(entry.stats.totalReturnRate)}',
-                  '낙폭 ${_pct(-entry.stats.maxDrawdownRate)}',
-                ]),
-                _FactLine([
-                  '실행 ${_dateTime(entry.executedAt)}',
-                  if (hash != null)
-                    '#${hash.substring(0, math.min(8, hash.length))}',
-                ]),
-                if (decayState != null) _DecayChip(state: decayState!),
-              ],
-            ),
-          ),
-          IconButton(
-            key: ValueKey('backtest-lab-history-delete-${entry.id}'),
-            tooltip: '실행 기록 삭제',
-            icon: const Icon(Icons.delete_outline, size: 18),
-            color: AppColors.textMuted,
-            onPressed: onDelete,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 반복 실행 성과의 감쇠 상태 칩(report-only 표시). 색은 상태 심각도에 따라
-/// 초록(활성)→주황(관찰)→진주황(감쇠)→빨강(중지)으로 강해진다.
-class _DecayChip extends StatelessWidget {
-  const _DecayChip({required this.state});
-
-  final DecayState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final (label, color) = switch (state) {
-      DecayState.active => ('활성', AppColors.statusOk),
-      DecayState.monitoring => ('관찰', AppColors.warning),
-      DecayState.decayed => ('감쇠', AppColors.indicatorCaution),
-      DecayState.disabled => ('중지', AppColors.statusError),
-    };
-    return Container(
-      key: ValueKey('backtest-lab-decay-chip-${state.name}'),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: color.withValues(alpha: 0.5)),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: color,
-          fontSize: 10,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
-    );
-  }
-}
-
-/// 선택한 2~3건의 파라미터 차이 + 통계를 나란히 보여주는 비교 모달.
-/// 파라미터는 모든 선택 건에서 값이 같으면 표시하지 않는다(ADR-0001 — 같은
-/// 정보 중복 표시 금지).
-String _dataId(BacktestDataProvenance? provenance) {
-  final hash = provenance?.marketDataSha256 ?? '';
-  return hash.isEmpty ? '미확인' : hash.substring(0, math.min(10, hash.length));
-}
-
-// Only compare performance across the same inputs. A requested end of
-// "latest" can represent different sessions in different runs.
-bool _canCompare(List<BacktestRunHistoryEntry> entries) {
-  final first = entries.first;
-  return entries.every((entry) {
-    final provenance = entry.provenance;
-    final range = entry.coverage;
-    return !entry.isLegacy &&
-        entry.symbol == first.symbol &&
-        entry.strategy == first.strategy &&
-        range != null &&
-        range.effectiveStart == first.coverage?.effectiveStart &&
-        range.effectiveEnd == first.coverage?.effectiveEnd &&
-        range.baselineDate == first.coverage?.baselineDate &&
-        provenance != null &&
-        provenance.engineVersion.isNotEmpty &&
-        provenance.engineVersion == first.provenance?.engineVersion &&
-        provenance.marketDataSha256.isNotEmpty &&
-        provenance.marketDataSha256 == first.provenance?.marketDataSha256;
-  });
-}
-
-class _CompareDialog extends StatelessWidget {
-  const _CompareDialog({required this.entries});
-
-  final List<BacktestRunHistoryEntry> entries;
-
-  @override
-  Widget build(BuildContext context) {
-    final comparable = _canCompare(entries);
-    final header = ['항목', for (final e in entries) _dateTime(e.executedAt)];
-    final diffRows = _buildParamDiffRows(entries);
-    return Dialog(
-      key: const ValueKey('backtest-lab-compare-dialog'),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 24),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640, maxHeight: 560),
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  '시나리오 비교',
-                  style: TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                if (!comparable)
-                  KoreanText(
-                    '전략·종목·실제 기간·시세·엔진이 다르거나 확인되지 않아 우열을 표시하지 않습니다.',
-                    key: const ValueKey('backtest-lab-comparison-warning'),
-                    style: _note.copyWith(color: AppColors.focusAmber),
-                  )
-                else
-                  const KoreanText(
-                    '같은 시세와 기간입니다. 첫 번째 기록을 기준으로 차이를 표시합니다.',
-                    style: _note,
-                  ),
-                const SizedBox(height: 4),
-                const KoreanText('표를 좌우로 밀어 각 기록을 확인하세요.', style: _note),
-                const SizedBox(height: 12),
-                if (diffRows.isNotEmpty) ...[
-                  const Text(
-                    '파라미터 차이',
-                    style: TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  _CompareTable(
-                    key: const ValueKey('backtest-lab-compare-params-table'),
-                    header: header,
-                    rows: diffRows,
-                  ),
-                  const SizedBox(height: 16),
-                ],
-                const Text(
-                  '통계',
-                  style: TextStyle(
-                    color: AppColors.textSecondary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                _CompareTable(
-                  key: const ValueKey('backtest-lab-compare-stats-table'),
-                  header: header,
-                  rows: _buildStatsRows(entries),
-                ),
-                const SizedBox(height: 16),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('닫기'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 비교 표의 셀 한 칸. [color]가 null이면 기본색으로 렌더한다(델타 방향
-/// 강조가 필요한 통계 셀만 색을 채운다).
-class _CompareCell {
-  const _CompareCell(this.text, [this.color]);
-  final String text;
-  final Color? color;
-}
-
-List<List<_CompareCell>> _buildParamDiffRows(
-  List<BacktestRunHistoryEntry> entries,
-) {
-  final rows = <List<_CompareCell>>[];
-  void addIfDiffers(String label, List<String> values) {
-    if (values.toSet().length > 1) {
-      rows.add([_CompareCell(label), for (final v in values) _CompareCell(v)]);
-    }
-  }
-
-  addIfDiffers('전략', [for (final e in entries) _strategyLabel(e.strategy)]);
-  addIfDiffers('심볼', [for (final e in entries) e.symbol]);
-  addIfDiffers('시작일', [for (final e in entries) dateDash(e.startDate)]);
-  addIfDiffers('종료일', [
-    for (final e in entries) e.endDate == null ? '최신' : dateDash(e.endDate!),
-  ]);
-  addIfDiffers('실제 시작', [
-    for (final e in entries)
-      e.coverage == null ? '미확인' : dateDash(e.coverage!.effectiveStart),
-  ]);
-  addIfDiffers('실제 종료', [
-    for (final e in entries)
-      e.coverage == null ? '미확인' : dateDash(e.coverage!.effectiveEnd),
-  ]);
-  addIfDiffers('기준일', [
-    for (final e in entries)
-      e.coverage == null ? '미확인' : dateDash(e.coverage!.baselineDate),
-  ]);
-  addIfDiffers('엔진', [
-    for (final e in entries) e.provenance?.engineVersion ?? '미확인',
-  ]);
-  addIfDiffers('시세 식별자', [for (final e in entries) _dataId(e.provenance)]);
-  addIfDiffers('편도 추가(bp)', [
-    for (final e in entries) e.slippageBps.toStringAsFixed(1),
-  ]);
-
-  final allKeys = <String>{};
-  for (final e in entries) {
-    allKeys.addAll(e.configSnapshot.keys);
-  }
-  for (final key in allKeys) {
-    addIfDiffers(key, [
-      for (final e in entries) '${e.configSnapshot[key] ?? '-'}',
-    ]);
-  }
-  return rows;
-}
-
-Map<String, num> _dongpaV2ConfigSnapshot(
-  DongpaV2Settings settings,
-  DateTime startDate,
-) {
-  final period = settings.effectiveAt(startDate);
-  return {
-    'initialCapital': settings.initialCapital,
-    'maxHorses': period.maxHorses,
-    'safeBuyRate': period.safeBuyRate,
-    'safeSellRate': period.safeSellRate,
-    'safeHoldDays': period.safeHoldDays,
-    'aggressiveBuyRate': period.aggressiveBuyRate,
-    'aggressiveSellRate': period.aggressiveSellRate,
-    'aggressiveHoldDays': period.aggressiveHoldDays,
-    'renewalPeriod': period.renewalPeriod,
-    'profitCompoundRate': period.profitCompoundRate,
-    'lossCompoundRate': period.lossCompoundRate,
-    'monthlyWithdrawalRate': period.monthlyWithdrawalRate,
-    'commissionRate': period.commissionRate,
-    'secFeeRate': period.secFeeRate,
-  };
-}
-
-String _strategyLabel(BacktestStrategy strategy) => switch (strategy) {
-  BacktestStrategy.dongpa => '동파 V1',
-  BacktestStrategy.dongpaV2 => '동파 V2',
-  BacktestStrategy.breakout => '돌파',
-};
-
-/// 통계 비교 행. 첫 열은 기준선(중립), 이후 열은 기준선 대비 델타를 지표
-/// 방향([metricHigherIsBetter])에 맞춰 색으로 강조한다. 방향이 무의미한
-/// 지표([kind]=null)는 색을 채우지 않는다.
-List<_CompareCell> _statRow(
-  List<BacktestRunHistoryEntry> entries,
-  String label,
-  MetricKind? kind,
-  double Function(BacktestRunHistoryEntry) value,
-  String Function(double) fmt,
-) {
-  final baseline = value(entries.first);
-  final compare = kind != null && _canCompare(entries);
-  return [
-    _CompareCell(label),
-    for (var i = 0; i < entries.length; i++)
-      _CompareCell(
-        value(entries[i]).isFinite ? fmt(value(entries[i])) : '산출 제외',
-        (i == 0 ||
-                !compare ||
-                !baseline.isFinite ||
-                !value(entries[i]).isFinite)
-            ? null
-            : metricSentimentColor(
-                metricDeltaSentiment(kind, baseline, value(entries[i])),
-              ),
-      ),
-  ];
-}
-
-List<List<_CompareCell>> _buildStatsRows(
-  List<BacktestRunHistoryEntry> entries,
-) {
-  return [
-    _statRow(
-      entries,
-      '총수익률',
-      MetricKind.totalReturn,
-      (e) => e.stats.totalReturnRate,
-      _pct,
-    ),
-    if (entries.any((e) => e.stats.isAnnualized))
-      _statRow(
-        entries,
-        '연복리 수익률',
-        MetricKind.cagr,
-        (e) => e.stats.isAnnualized ? e.stats.cagr : double.nan,
-        _pct,
-      ),
-    _statRow(
-      entries,
-      '샤프 비율',
-      MetricKind.sharpe,
-      (e) => e.stats.annualVolatility > 0 ? e.stats.sharpe : double.nan,
-      _num,
-    ),
-    // 최대낙폭은 크기(양수)로 방향을 판정하고, 표기는 음수로 보여준다.
-    _statRow(
-      entries,
-      '최대낙폭',
-      MetricKind.maxDrawdown,
-      (e) => e.stats.maxDrawdownRate,
-      (v) => _pct(-v),
-    ),
-    _statRow(
-      entries,
-      '총이익 / 총손실',
-      MetricKind.profitFactor,
-      (e) => e.stats.lossCount > 0 ? e.stats.profitFactor : double.nan,
-      _num,
-    ),
-    _statRow(
-      entries,
-      '승률',
-      MetricKind.winRate,
-      (e) => e.stats.tradeCount > 0 ? e.stats.winRate : double.nan,
-      _pct,
-    ),
-    _statRow(
-      entries,
-      '거래 수',
-      null,
-      (e) => e.stats.tradeCount.toDouble(),
-      (v) => '${v.toInt()}건',
-    ),
-    if (entries.any((entry) => entry.stats.cashBlockedBuys > 0))
-      _statRow(
-        entries,
-        '자금 부족 매수 제외',
-        null,
-        (e) =>
-            e.provenance?.engineVersion == backtestEngineVersion &&
-                e.strategy != BacktestStrategy.breakout
-            ? e.stats.cashBlockedBuys.toDouble()
-            : double.nan,
-        (v) => '${v.toInt()}건',
-      ),
-    if (entries.any((entry) => entry.totalWealthStats != null))
-      _statRow(
-        entries,
-        '순손익 / 초기자본',
-        MetricKind.totalReturn,
-        (e) => e.totalWealthStats?.totalReturnRate ?? double.nan,
-        _pct,
-      ),
-    if (entries.any((entry) => entry.cumulativeWithdrawals != 0))
-      _statRow(
-        entries,
-        '누적 출금',
-        null,
-        (e) => e.cumulativeWithdrawals,
-        formatUsd,
-      ),
-  ];
-}
-
-class _CompareTable extends StatelessWidget {
-  const _CompareTable({super.key, required this.header, required this.rows});
-
-  final List<String> header;
-  final List<List<_CompareCell>> rows;
-
-  @override
-  Widget build(BuildContext context) {
-    final unit = MediaQuery.textScalerOf(context).scale(13);
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Table(
-        border: TableBorder.all(color: AppColors.border, width: 0.5),
-        columnWidths: {
-          0: FixedColumnWidth(unit * 8.5),
-          for (var i = 1; i < header.length; i++)
-            i: FixedColumnWidth(unit * 10.5),
-        },
-        children: [
-          TableRow(
-            decoration: const BoxDecoration(color: AppColors.surfaceVariant),
-            children: [
-              for (final h in header)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 6,
-                  ),
-                  child: Text(
-                    h,
-                    style: const TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          for (final row in rows)
-            TableRow(
-              children: [
-                for (var i = 0; i < row.length; i++)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 6,
-                    ),
-                    child: Text(
-                      row[i].text,
-                      style: TextStyle(
-                        color:
-                            row[i].color ??
-                            (i == 0
-                                ? AppColors.textPrimary
-                                : AppColors.textSecondary),
-                        fontSize: 13,
-                        fontWeight: i == 0
-                            ? FontWeight.w600
-                            : FontWeight.normal,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-String _dateTime(DateTime d) =>
-    '${dateDash(d)} ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
 
 String _pct(double v) {
   if (!v.isFinite) return '산출 제외';

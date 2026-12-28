@@ -146,7 +146,15 @@ class JsonStore {
     try {
       return jsonDecode(content) as List<dynamic>;
     } catch (e) {
-      appLogger.e('JsonStore.readList 손상 파일 감지, 격리 후 null 반환: $path', error: e);
+      if (strict) {
+        // Parser exceptions can contain both the file path and row content.
+        appLogger.e('JsonStore.readListStrict 목록 손상 감지, 격리 후 읽기 중지');
+      } else {
+        appLogger.e(
+          'JsonStore.readList 손상 파일 감지, 격리 후 null 반환: $path',
+          error: e,
+        );
+      }
       await _quarantine(path);
       if (strict) throw const StorageError('손상된 원장의 복구 확인이 필요합니다.');
       return null;
@@ -170,21 +178,33 @@ class JsonStore {
   }
 
   /// 원자적 쓰기: tmp 파일에 쓴 뒤 rename
-  static Future<void> write(String path, Object data) =>
-      _serialized(path, () => _write(path, data));
+  static Future<void> write(
+    String path,
+    Object data, {
+    bool sensitive = false,
+  }) => _serialized(path, () => _write(path, data, sensitive: sensitive));
 
-  static Future<void> _write(String path, Object data) async {
+  static Future<void> _write(
+    String path,
+    Object data, {
+    required bool sensitive,
+  }) async {
     final tmp = '$path.tmp.${_uniqueSuffix()}';
     try {
       final content = const JsonEncoder.withIndent('  ').convert(data);
       await File(tmp).writeAsString(content, flush: true);
       await File(tmp).rename(path);
     } catch (e) {
-      appLogger.e('JsonStore.write 실패: $path', error: e);
+      if (sensitive) {
+        appLogger.e('JsonStore.write 기록 저장 실패');
+      } else {
+        appLogger.e('JsonStore.write 실패: $path', error: e);
+      }
       // tmp 파일 정리 시도
       try {
         await File(tmp).delete();
       } catch (_) {}
+      if (sensitive) throw const StorageError('기록 저장 실패');
       throw StorageError('파일 쓰기 실패: $path ($e)');
     }
   }

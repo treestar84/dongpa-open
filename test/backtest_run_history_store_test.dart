@@ -1,8 +1,10 @@
 // BacktestRunHistoryStore 단위 테스트. 직렬화 라운드트립, 최근 N건 상한,
 // 손상 파일 폴백(JsonStore의 자가치유에 위임)을 검증한다.
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:trade_bot/core/error.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:trade_bot/data/backtest/backtest_run_history_store.dart';
 import 'package:trade_bot/data/persistence/paths.dart';
@@ -224,6 +226,113 @@ void main() {
       expect(restored.pendingForcedExitCount, 1);
     });
 
+    test('정상 구버전 필드 누락과 명시적 손상은 구분하고 날짜 라벨을 유지한다', () {
+      final row = _entry(id: 'legacy').toJson()
+        ..remove('schemaVersion')
+        ..remove('cumulativeContributions')
+        ..remove('cumulativeWithdrawals')
+        ..remove('pendingForcedExitCount')
+        ..['startDate'] = '2020-02-29'
+        ..['executedAt'] = '2026-07-15T10:35:27.134567+09:00';
+      final stats = row['stats'] as Map;
+      for (final key in [
+        'cashBlockedBuys',
+        'spanDays',
+        'isAnnualized',
+        'winCount',
+        'lossCount',
+        'meanProfitPValue',
+        'annualVolatility',
+        'exposureTimeRate',
+        'avgHoldingDays',
+        'bestTradePnl',
+        'worstTradePnl',
+        'avgWinPnl',
+        'avgLossPnl',
+        'expectancy',
+        'kellyFraction',
+      ]) {
+        stats.remove(key);
+      }
+      final entry = BacktestRunHistoryEntry.fromJson(row);
+      expect(entry.schemaVersion, 1);
+      expect(entry.isLegacy, isTrue);
+      expect(entry.stats.totalReturnRate, .12);
+      expect(entry.stats.meanProfitPValue, isNull);
+      expect(entry.startDate, DateTime(2020, 2, 29));
+      expect(entry.executedAt, DateTime.utc(2026, 7, 15, 1, 35, 27, 134, 567));
+      expect(entry.stats.cashBlockedBuys, 0);
+      expect(entry.pendingForcedExitCount, 0);
+    });
+
+    test('행의 누락·역전·숫자 범위와 잘못된 날짜를 정상 통계로 복원하지 않는다', () {
+      final row = _entry(id: 'entry').toJson();
+      for (final (key, value) in <(String, Object?)>[
+        ('id', ''),
+        ('id', '  '),
+        ('id', 'x\ny'),
+        ('id', 10),
+        ('executedAt', '2024-13-01T09:00:00.000'),
+        ('executedAt', '2024-01-01T24:05:00.000'),
+        ('executedAt', '2024-01-01T10:62:01.003'),
+        ('executedAt', '2024-01-01T10:00:65.000Z'),
+        ('executedAt', '2024-01-01T10:00:05.000+30:01'),
+        ('startDate', '2023-02-29'),
+        ('endDate', '2009-01-01'),
+        ('symbol', ''),
+        ('symbol', '/bad/path'),
+        ('schemaVersion', 2.4),
+        ('strategy', false),
+        ('slippageBps', -5),
+        ('slippageBps', 'NaN'),
+        ('slippageBps', 1001),
+        ('configSnapshot', {'fee': null}),
+        ('configSnapshot', {'fee': double.nan}),
+        ('stats', []),
+        ('benchmark', {}),
+        ('monteCarlo', {}),
+        ('coverage', {}),
+        ('provenance', 'bad'),
+        ('costModel', {}),
+        ('pendingForcedExitCount', -1),
+        ('cumulativeWithdrawals', -2),
+        ('cumulativeContributions', double.infinity),
+        ('totalWealthStats', {}),
+        ('engineConfigSnapshot', []),
+      ]) {
+        expect(
+          () => BacktestRunHistoryEntry.fromJson({...row, key: value}),
+          throwsFormatException,
+          reason: '$key=$value',
+        );
+      }
+      for (final (key, value) in <(String, Object?)>[
+        ('totalReturnRate', 'Infinity'),
+        ('totalReturnRate', 'NaN'),
+        ('sharpe', null),
+        ('profitFactor', '-Infinity'),
+        ('calmar', 'NaN'),
+        ('winRate', 1.01),
+        ('tradeCount', -1),
+        ('maxDrawdownRate', -1),
+        ('maxDrawdownDays', 3.5),
+        ('cashBlockedBuys', -1),
+        ('isAnnualized', 'false'),
+        ('meanProfitPValue', -.1),
+        ('cagr', double.nan),
+        ('annualVolatility', 'x'),
+      ]) {
+        expect(
+          () => BacktestRunHistoryEntry.fromJson({
+            ...row,
+            'stats': {...row['stats'] as Map<String, dynamic>, key: value},
+          }),
+          throwsFormatException,
+          reason: '$key=$value',
+        );
+      }
+    });
+
     test('Infinity Calmar/Profit Factor는 JSON 문자열로 안전하게 왕복한다', () {
       final base = _entry(id: 'nonfinite');
       final entry = BacktestRunHistoryEntry(
@@ -341,7 +450,296 @@ void main() {
       expect(ids, {for (var i = 0; i < 12; i++) 'concurrent-$i'});
     });
 
-    test('손상된 JSON 파일은 JsonStore 자가치유로 빈 리스트를 반환한다', () async {
+    for (final field in [
+      'strategy',
+      'executedAt',
+      'startDate',
+      'stats',
+      'schemaVersion',
+    ]) {
+      test(
+        'unrecognized $field does not become a different strategy or a zero result',
+        () {
+          final row = _entry(id: 'test').toJson();
+          row[field] = switch (field) {
+            'strategy' => 'unknown-version',
+            'executedAt' => 'not-a-date',
+            'startDate' => '2026-02-30T00:00:00.000',
+            'stats' => <String, dynamic>{},
+            _ => 2047,
+          };
+          expect(
+            () => BacktestRunHistoryEntry.fromJson(row),
+            throwsFormatException,
+          );
+        },
+      );
+    }
+
+    for (final mode in ['duplicate', 'data', 'shape']) {
+      test(
+        '30 good runs plus bad $mode stay readable without rewriting history',
+        () async {
+          const store = BacktestRunHistoryStore();
+          final file = File(await AppPaths.backtestRunHistoryFile());
+          await file.parent.create(recursive: true);
+          final broken = _entry(id: 'damaged').toJson();
+          final raw = jsonEncode([
+            for (var i = 0; i < 30; i++) _entry(id: 'run-$i').toJson(),
+            if (mode == 'shape') 'bad row',
+            if (mode == 'data') {...broken, 'strategy': 'unknown-version'},
+            if (mode == 'duplicate') ...[broken, broken],
+          ]);
+          await file.writeAsString(raw);
+          final loaded = await store.load();
+          expect(loaded, hasLength(30));
+          expect(loaded.map((e) => e.id), isNot(contains('damaged')));
+          await expectLater(
+            store.append(_entry(id: 'extra')),
+            throwsA(isA<StorageError>()),
+          );
+          await expectLater(
+            store.delete('run-3'),
+            throwsA(isA<StorageError>()),
+          );
+          await expectLater(
+            store.delete('damaged'),
+            throwsA(isA<StorageError>()),
+          );
+          expect(await file.readAsString(), raw);
+        },
+      );
+    }
+    for (final damaged in ['[{"id":"a"', '{}', 'null']) {
+      test('전체 파일 손상과 번호가 붙은 격리본은 다시 읽어도 쓰기 금지 · $damaged', () async {
+        const store = BacktestRunHistoryStore();
+        final file = File(await AppPaths.backtestRunHistoryFile());
+        await file.parent.create(recursive: true);
+        await file.writeAsString(damaged);
+        final first = await store.load();
+        expect(first.blocked, isTrue);
+        expect(first.unreadable, isTrue);
+        expect(first, isEmpty);
+        expect(await file.exists(), isFalse);
+        final kept = await File(
+          '${file.path}.corrupt',
+        ).rename('${file.path}.corrupt.248');
+        for (var i = 0; i < 2; i++) {
+          final again = await const BacktestRunHistoryStore().load();
+          expect(again.blocked, isTrue);
+          await expectLater(
+            store.append(_entry(id: 'new')),
+            throwsA(isA<StorageError>()),
+          );
+          await expectLater(
+            store.delete('missing'),
+            throwsA(isA<StorageError>()),
+          );
+        }
+        expect(await file.exists(), isFalse);
+        expect(await kept.readAsString(), damaged);
+        await file.writeAsString(jsonEncode([_entry(id: 'restored').toJson()]));
+        final restored = await store.load();
+        expect(restored.blocked, isFalse);
+        expect(restored.single.id, 'restored');
+        await store.append(_entry(id: 'new'));
+        expect(await store.load(), hasLength(2));
+        expect(await kept.readAsString(), damaged);
+      });
+    }
+
+    test('손상된 행의 ID와 일치하는 정상 행도 선택하지 않는다. 원본 복원 뒤에만 수정을 허용한다', () async {
+      const store = BacktestRunHistoryStore();
+      final file = File(await AppPaths.backtestRunHistoryFile());
+      await file.parent.create(recursive: true);
+      final valid = _entry(id: 'same').toJson();
+      final raw = jsonEncode([
+        valid,
+        {'id': 'same'},
+        _entry(id: 'ok').toJson(),
+        false,
+      ]);
+      await file.writeAsString(raw);
+      final partial = await store.load();
+      expect(partial.map((e) => e.id), ['ok']);
+      expect(partial.rejected, 3);
+      expect(partial.blocked, isTrue);
+      expect(partial.unreadable, isFalse);
+      expect(partial.clear, throwsUnsupportedError);
+      await expectLater(store.delete('ok'), throwsA(isA<StorageError>()));
+      expect(await file.readAsString(), raw);
+      await file.writeAsString(jsonEncode([valid]));
+      final updated = await store.append(_entry(id: 'two'));
+      expect(updated.map((e) => e.id), unorderedEquals(['same', 'two']));
+    });
+
+    test('검사한 후 바뀐 파일이나 같은 ID의 다른 내용은 지우지 않는다', () async {
+      const store = BacktestRunHistoryStore();
+      await store.append(_entry(id: 'one'));
+      final file = File(await AppPaths.backtestRunHistoryFile());
+      final original = (await store.load()).single;
+      final replaced = jsonEncode([
+        {
+          ...original.toJson(),
+          'future': {'extra': 'preserve'},
+        },
+      ]);
+      await file.writeAsString(replaced);
+      await expectLater(
+        store.delete('one', expected: original),
+        throwsA(isA<StorageError>()),
+      );
+      expect(await file.readAsString(), replaced);
+      final fresh = (await store.load()).single;
+      await expectLater(
+        store.delete('other', expected: fresh),
+        throwsA(isA<StorageError>()),
+      );
+      expect(await file.readAsString(), replaced);
+      expect(await store.delete('one', expected: fresh), isEmpty);
+    });
+
+    test('추가 전에 모든 행을 다시 검사하고 새 항목 오류·중복·잘못된 상한에서 원본을 보존한다', () async {
+      const store = BacktestRunHistoryStore();
+      await store.append(_entry(id: 'one'));
+      final file = File(await AppPaths.backtestRunHistoryFile());
+      final before = await file.readAsString();
+      await expectLater(
+        store.append(_entry(id: '')),
+        throwsA(isA<StorageError>()),
+      );
+      await expectLater(
+        store.append(_entry(id: 'two'), limit: 0),
+        throwsArgumentError,
+      );
+      expect(await file.readAsString(), before);
+      final raw = jsonEncode([_entry(id: 'one').toJson(), {}]);
+      await file.writeAsString(raw);
+      await expectLater(
+        store.append(_entry(id: 'two')),
+        throwsA(isA<StorageError>()),
+      );
+      expect(await file.readAsString(), raw);
+    });
+
+    test('늦은 응답의 과거 기록이 새 기록을 밀어내지 않는다', () async {
+      const store = BacktestRunHistoryStore();
+      for (final day in [4, 7, 1]) {
+        await store.append(
+          _entry(id: 'day-$day', executedAt: DateTime(2026, 7, day)),
+          limit: 2,
+        );
+      }
+      expect((await store.load()).map((e) => e.id), ['day-7', 'day-4']);
+    });
+
+    test('기록 쓰기가 거부되더라도 운영체제 오류와 경로를 외부로 전달하지 않는다', () async {
+      const store = BacktestRunHistoryStore();
+      final file = await AppPaths.backtestRunHistoryFile();
+      await Directory(file).create(recursive: true);
+      await expectLater(
+        store.append(_entry(id: 'blocked-write')),
+        throwsA(
+          isA<StorageError>().having(
+            (e) => e.toString(),
+            'message',
+            allOf(
+              isNot(contains(tempDir.path)),
+              isNot(contains('FileSystemException')),
+              isNot(contains('backtest_run_history.json')),
+            ),
+          ),
+        ),
+      );
+      expect(await Directory(file).exists(), isTrue);
+      expect(
+        await tempDir
+            .list()
+            .where((entry) => entry.path.contains('.tmp.'))
+            .isEmpty,
+        isTrue,
+      );
+    });
+
+    test('완전한 원본을 읽은 적 없는 같은 ID의 객체로는 알려지지 않은 필드를 삭제할 수 없다', () async {
+      const store = BacktestRunHistoryStore();
+      final file = File(await AppPaths.backtestRunHistoryFile());
+      await file.parent.create(recursive: true);
+      final unsaved = _entry(id: 'unread');
+      final raw = jsonEncode([
+        {...unsaved.toJson(), 'other': 42},
+      ]);
+      await file.writeAsString(raw);
+      final read = (await store.load()).single;
+      expect(read.sameRecord(unsaved), isFalse);
+      expect(unsaved.sameRecord(read), isFalse);
+      await expectLater(
+        store.delete('unread', expected: unsaved),
+        throwsA(isA<StorageError>()),
+      );
+      expect(await file.readAsString(), raw);
+      expect(await store.delete('unread', expected: read), isEmpty);
+    });
+
+    test('현지와 UTC 표현이 섞인 같은 거래일과 서로 다른 오프셋의 실제 실행 시각을 분리한다', () async {
+      const store = BacktestRunHistoryStore();
+      for (final (start, end) in [
+        ('2026-03-09T00:00:00.000', '2026-03-09T00:00:00.000Z'),
+        ('2026-03-09T00:00:00.000Z', '2026-03-09T00:00:00.000'),
+        ('2026-03-09T00:00:00+09:00', '2026-03-09T23:59:00-04:00'),
+      ]) {
+        final entry = BacktestRunHistoryEntry.fromJson({
+          ..._entry(id: 'day').toJson(),
+          'startDate': start,
+          'endDate': end,
+        });
+        expect(entry.startDate.day, 9);
+        expect(entry.endDate!.day, 9);
+      }
+      final file = File(await AppPaths.backtestRunHistoryFile());
+      await file.parent.create(recursive: true);
+      await file.writeAsString(
+        jsonEncode([
+          for (final (id, at) in [
+            ('earlier', '2026-11-01T01:59:00-04:00'),
+            ('later', '2026-11-01T01:01:00-05:00'),
+          ])
+            {..._entry(id: id).toJson(), 'executedAt': at},
+        ]),
+      );
+      await store.append(
+        _entry(id: 'middle', executedAt: DateTime.utc(2026, 11, 1, 6, 0)),
+        limit: 2,
+      );
+      expect((await store.load()).map((e) => e.id), ['later', 'middle']);
+    });
+
+    test('two writers cannot create the same run ID', () async {
+      const store = BacktestRunHistoryStore();
+      await store.append(_entry(id: 'r'));
+      await expectLater(
+        store.append(_entry(id: 'r')),
+        throwsA(isA<StorageError>()),
+      );
+      expect(await store.load(), hasLength(1));
+    });
+    test(
+      'saving and deleting a different experiment preserves older unrecognized fields',
+      () async {
+        const store = BacktestRunHistoryStore();
+        final file = File(await AppPaths.backtestRunHistoryFile());
+        await file.parent.create(recursive: true);
+        final existing = {
+          ..._entry(id: 'existing').toJson(),
+          'extraNote': {'tag': 'fixture'},
+        };
+        await file.writeAsString(jsonEncode([existing]));
+        await store.append(_entry(id: 'another'));
+        await store.delete('another');
+        expect(jsonDecode(await file.readAsString()), [existing]);
+      },
+    );
+    test('잘린 JSON은 격리하고 빈 조회 결과에서도 덮어쓰기를 차단한다', () async {
       const store = BacktestRunHistoryStore();
       final path = await AppPaths.backtestRunHistoryFile();
       await File(path).parent.create(recursive: true);
@@ -350,6 +748,12 @@ void main() {
       final all = await store.load();
       expect(all, isEmpty);
       expect(File('$path.corrupt').existsSync(), isTrue);
+      await expectLater(
+        store.append(_entry(id: 'extra')),
+        throwsA(isA<StorageError>()),
+      );
+      expect(await File(path).exists(), isFalse);
+      expect(await File('$path.corrupt').readAsString(), '{ not valid json');
     });
   });
 

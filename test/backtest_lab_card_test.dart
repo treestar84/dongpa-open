@@ -9,6 +9,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:trade_bot/core/date_format.dart';
 import 'package:trade_bot/data/backtest/backtest_price_cache.dart';
 import 'package:trade_bot/data/backtest/backtest_price_service.dart';
 import 'package:trade_bot/data/backtest/backtest_run_history_store.dart';
@@ -33,6 +34,8 @@ import 'package:trade_bot/providers/dongpa_provider.dart';
 import 'package:trade_bot/providers/dongpa_v2_provider.dart';
 import 'package:trade_bot/providers/regime_provider.dart';
 import 'package:trade_bot/providers/execution_cost_calibration_provider.dart';
+
+import 'support/lab_history.dart';
 
 final _dongpaConfig = DongpaConfig(
   startDate: DateTime(2022, 1, 3),
@@ -373,10 +376,10 @@ class _InMemoryHistoryStore extends BacktestRunHistoryStore {
   final List<BacktestRunHistoryEntry> entries = [];
 
   @override
-  Future<List<BacktestRunHistoryEntry>> load() async {
+  Future<BacktestHistoryRead> load() async {
     final copy = [...entries]
       ..sort((a, b) => b.executedAt.compareTo(a.executedAt));
-    return copy;
+    return BacktestHistoryRead(copy);
   }
 
   @override
@@ -393,9 +396,44 @@ class _InMemoryHistoryStore extends BacktestRunHistoryStore {
   }
 
   @override
-  Future<List<BacktestRunHistoryEntry>> delete(String id) async {
+  Future<List<BacktestRunHistoryEntry>> delete(
+    String id, {
+    BacktestRunHistoryEntry? expected,
+  }) async {
     entries.removeWhere((e) => e.id == id);
     return load();
+  }
+}
+
+class _GuardedHistory extends _InMemoryHistoryStore {
+  bool badRoot = false;
+  int badRows = 0;
+  int appendCalls = 0;
+  String? checkedDelete;
+
+  @override
+  Future<BacktestHistoryRead> load() async => BacktestHistoryRead(
+    badRoot ? [] : await super.load(),
+    unreadable: badRoot,
+    rejected: badRows,
+  );
+
+  @override
+  Future<List<BacktestRunHistoryEntry>> append(
+    BacktestRunHistoryEntry entry, {
+    int limit = 30,
+  }) {
+    appendCalls++;
+    return super.append(entry, limit: limit);
+  }
+
+  @override
+  Future<List<BacktestRunHistoryEntry>> delete(
+    String id, {
+    BacktestRunHistoryEntry? expected,
+  }) {
+    checkedDelete = expected?.id;
+    return super.delete(id, expected: expected);
   }
 }
 
@@ -879,6 +917,197 @@ void main() {
     runner.complete();
     await tester.pumpAndSettle();
   });
+
+  testWidgets('UTC로 기록된 자정 전후 두 실행은 기기 달력의 실행 날짜로 검색한다', (t) async {
+    final midnight = DateTime(2026, 11, 1);
+    final before = midnight.subtract(const Duration(seconds: 1));
+    final store = _InMemoryHistoryStore();
+    store.entries.addAll([
+      saved('earlier', at: before.toUtc()),
+      saved('later', at: midnight.toUtc()),
+    ]);
+    await _pumpCard(t, overrides: _providerOverrides(historyStore: store));
+    await t.tap(find.text('실행 기록'));
+    await t.pumpAndSettle();
+    final query = find.byKey(const ValueKey('lab-history-query'));
+    await t.ensureVisible(query);
+    for (final (day, expected, hidden) in [
+      (dateDash(before), 'earlier', 'later'),
+      (dateCompact(midnight), 'later', 'earlier'),
+    ]) {
+      await t.enterText(query, day);
+      await t.pumpAndSettle();
+      expect(
+        find.byKey(ValueKey('backtest-lab-history-row-$expected')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(ValueKey('backtest-lab-history-row-$hidden')),
+        findsNothing,
+      );
+    }
+  });
+
+  testWidgets('320dp·두 배 글꼴 · 세 기록을 검색해 선택하고 다른 조건만 해제한 뒤 비교한다', (t) async {
+    final store = _InMemoryHistoryStore();
+    store.entries.addAll([
+      saved(
+        'runA',
+        at: DateTime(2026, 7, 10),
+        brokerScope: 'do-not-show-scope',
+      ),
+      saved(
+        'runB',
+        at: DateTime(2026, 7, 11),
+        parts: 7,
+        fee: 7,
+        rate: .09,
+        full: {'seed_split': 7, 'note': 'private-test-note'},
+      ),
+      saved(
+        'runC',
+        at: DateTime(2026, 7, 12),
+        last: 12,
+        digest: '${"a" * 63}b',
+        engine: 'backtest-engine-v2',
+        rate: -.06,
+      ),
+      saved(
+        'runD',
+        at: DateTime(2026, 7, 13),
+        strategy: BacktestStrategy.breakout,
+        symbol: 'QQQ',
+      ),
+    ]);
+    await _pumpCard(
+      t,
+      overrides: _providerOverrides(historyStore: store),
+      largeText: true,
+    );
+    t.platformDispatcher.textScaleFactorTestValue = 2;
+    await t.pumpAndSettle();
+    Finder key(String name) => find.byKey(ValueKey(name));
+    Finder box(String id) => find.descendant(
+      of: key('backtest-lab-history-row-$id'),
+      matching: find.byType(Checkbox),
+    );
+    Future<void> tap(Finder target) async {
+      await t.ensureVisible(target);
+      await t.pumpAndSettle();
+      await t.tap(target);
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    }
+
+    await tap(find.text('실행 기록'));
+    final query = key('lab-history-query');
+    Future<void> search(String value) async {
+      await t.ensureVisible(query);
+      await t.enterText(query, value);
+      await t.pumpAndSettle();
+    }
+
+    await search('dongpa soxl 20260710');
+    expect(find.text('전체 4건 중 1건 표시'), findsOneWidget);
+    await tap(box('runA'));
+    await search('동파 V1 2026-07-11');
+    await tap(box('runB'));
+    expect(find.textContaining('저장된 엔진 설정에 차이'), findsOneWidget);
+    expect(find.textContaining('편도 추가 비용이 다릅니다.'), findsOneWidget);
+    await search('runC');
+    await tap(box('runC'));
+    for (final reason in ['period', 'market', 'engine']) {
+      expect(key('lab-history-reason-$reason'), findsOneWidget);
+    }
+    expect(find.text('기록 3 · 사용한 시세가 다릅니다.'), findsOneWidget);
+    await search('qqq 돌파');
+    expect(t.widget<Checkbox>(box('runD')).onChanged, isNull);
+    await search('nonexistent');
+    expect(find.textContaining('검색 결과가 없습니다.'), findsOneWidget);
+    expect(find.text('비교 (3/3)'), findsOneWidget);
+    final compare = key('backtest-lab-history-compare-button');
+    await tap(compare);
+    expect(key('backtest-lab-comparison-warning'), findsOneWidget);
+    expect(key('lab-history-dialog-reason-period'), findsOneWidget);
+    expect(key('lab-history-dialog-reason-engine'), findsOneWidget);
+    expect(key('lab-history-dialog-reason-market'), findsOneWidget);
+    expect(find.textContaining('do-not-show'), findsNothing);
+    expect(find.textContaining('private-test'), findsNothing);
+    await tap(find.text('닫기'));
+    await tap(key('lab-history-remove-runC'));
+    expect(find.text('비교 (2/3)'), findsOneWidget);
+    expect(key('lab-history-reason-market'), findsNothing);
+    await tap(compare);
+    expect(key('backtest-lab-comparison-warning'), findsNothing);
+    expect(find.text('편도 추가(bp)'), findsOneWidget);
+    await tap(find.text('닫기'));
+    await tap(find.byTooltip('기록 검색 지우기'));
+    expect(t.widget<Checkbox>(box('runD')).onChanged, isNotNull);
+    await tap(key('backtest-lab-history-delete-runA'));
+    expect(find.text('비교 (1/3)'), findsOneWidget);
+    expect(t.widget<OutlinedButton>(compare).onPressed, isNull);
+    expect(store.entries.map((e) => e.id), isNot(contains('runA')));
+  });
+
+  for (final damagedRoot in [true, false]) {
+    testWidgets('읽기 전용 이력에서 계산을 보존하고 복구한 파일만 편집한다. 전체 손상 $damagedRoot', (
+      t,
+    ) async {
+      final store = _GuardedHistory()
+        ..badRoot = damagedRoot
+        ..badRows = damagedRoot ? 0 : 2;
+      store.entries.addAll([saved('g1'), saved('g2')]);
+      await _pumpCard(
+        t,
+        overrides: _providerOverrides(
+          runner: _FakeBacktestLabRunner(_fakeResult()),
+          historyStore: store,
+        ),
+      );
+      Finder key(String name) => find.byKey(ValueKey(name));
+      Future<void> tap(Finder target) async {
+        await t.ensureVisible(target);
+        await t.pumpAndSettle();
+        await t.tap(target);
+        await t.pumpAndSettle();
+      }
+
+      await tap(find.text('실행 기록'));
+      expect(key('lab-history-readonly'), findsOneWidget);
+      final remove = key('backtest-lab-history-delete-g1');
+      if (damagedRoot) {
+        expect(remove, findsNothing);
+        expect(find.text('실행 기록 없음'), findsNothing);
+      } else {
+        expect(t.widget<IconButton>(remove).onPressed, isNull);
+        expect(find.textContaining('기록 2건을 확인할 수 없습니다.'), findsOneWidget);
+        await tap(find.byType(Checkbox).first);
+        await tap(find.byType(Checkbox).last);
+        await tap(key('backtest-lab-history-compare-button'));
+        expect(key('backtest-lab-compare-dialog'), findsOneWidget);
+        await tap(find.text('닫기'));
+      }
+      final run = key('backtest-lab-run-button');
+      await tap(run);
+      await tap(run);
+      expect(key('backtest-lab-result-basis'), findsOneWidget);
+      expect(find.textContaining('실행 기록을 저장하지 못했습니다'), findsOneWidget);
+      expect(store.appendCalls, 0);
+      expect(store.entries, hasLength(2));
+      await tap(key('lab-history-reload'));
+      expect(key('lab-history-readonly'), findsOneWidget);
+      store.badRoot = false;
+      store.badRows = 0;
+      await tap(key('lab-history-reload'));
+      expect(key('lab-history-readonly'), findsNothing);
+      expect(t.widget<IconButton>(remove).onPressed, isNotNull);
+      expect(store.appendCalls, 0);
+      await tap(remove);
+      expect(store.checkedDelete, 'g1');
+      expect(store.entries.single.id, 'g2');
+      expect(t.takeException(), isNull);
+    });
+  }
 
   testWidgets('실행 기록 삭제 버튼으로 개별 기록을 지운다', (tester) async {
     final store = _InMemoryHistoryStore();
