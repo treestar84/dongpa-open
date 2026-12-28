@@ -87,6 +87,12 @@ ORG_GRADLE_PROJECT_offlineQa=true flutter test --no-pub -d "$device" integration
 ORG_GRADLE_PROJECT_offlineQa=true flutter test --no-pub -d "$device" integration_test/account_review_test.dart
 ```
 
+[백테스트 랩 시나리오](../integration_test/backtest_lab_test.dart)는 합성 일봉과 임시 이력 파일을 사용합니다. 잘못된 날짜가 든 자료로 실행하면 결과나 파일을 만들지 않고, 올바른 자료로 바꿔 다시 실행할 수 있어야 합니다. V1의 낙폭 저점과 거래 상세, 추가 비용 네 조건을 확인합니다. 비용 비교 전후에 기준 실행과 파일 내용이 보존되는지 대조합니다. 손상된 이력의 삭제 차단과 복구, V2 입출금, 서로 다른 전략 세 개의 비교 경고도 검사합니다. 마지막 출력에서 `LAB_QA three strategies separated, HTTP=0`과 시험 통과 여부를 확인하세요.
+
+```sh
+ORG_GRADLE_PROJECT_offlineQa=true flutter test --no-pub -d "$device" integration_test/backtest_lab_test.dart
+```
+
 ## 공개본 점검
 
 - 소스, 테스트, 문서, 이미지와 빌드 도구만 포함합니다. 개인 환경 설정, 계좌 백업, 서명 키, 기기 원장, 원본 시세 응답은 배포하지 않습니다.
