@@ -10,6 +10,7 @@ import 'package:trade_bot/domain/market/market_models.dart';
 import 'package:trade_bot/presentation/indicators/market_signals_tab.dart';
 import 'package:trade_bot/presentation/market/market_tab.dart';
 import 'package:trade_bot/presentation/shell/app_shell.dart';
+import 'package:trade_bot/presentation/shell/nav_state.dart';
 import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:trade_bot/providers/kis_provider.dart';
 import 'package:trade_bot/providers/kiwoom_provider.dart';
@@ -52,7 +53,193 @@ GoRouter _router(String path) => GoRouter(
   ],
 );
 
+Widget _marketHost(
+  GoRouter router,
+  SampleQuotes quotes,
+  TapeFeed feed, {
+  MarketSymbol symbol = nas,
+  MarketSection section = MarketSection.watch,
+  bool largeText = false,
+}) => ProviderScope(
+  overrides: [
+    securitySettingsProvider.overrideWith(
+      (_) async => SecuritySettings.defaults,
+    ),
+    confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+    activeBrokerRepositoryProvider.overrideWith((_) async => null),
+    paperSettleOnEntryProvider.overrideWith((_) async => 0),
+    kisConfigProvider.overrideWith((_) async => null),
+    kiwoomConfigProvider.overrideWith((_) async => null),
+    marketQuoteRepositoryProvider.overrideWithValue(quotes),
+    selectedMarketSymbolProvider.overrideWith((_) => symbol),
+    marketSectionProvider.overrideWith((_) => section),
+    marketRealtimeClientProvider.overrideWithValue(feed),
+  ],
+  child: MaterialApp.router(
+    routerConfig: router,
+    builder: !largeText
+        ? null
+        : (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: const TextScaler.linear(2),
+              disableAnimations: true,
+            ),
+            child: child!,
+          ),
+  ),
+);
+
 void main() {
+  for (final path in ['/market', '/insights']) {
+    for (final section in [
+      MarketSection.current,
+      MarketSection.trades,
+      MarketSection.chart,
+    ]) {
+      testWidgets('$path 긴 종목 안내와 ${section.name} 조작에 320×540dp 두 배 글자로 접근한다', (
+        t,
+      ) async {
+        await t.binding.setSurfaceSize(const Size(320, 540));
+        addTearDown(() => t.binding.setSurfaceSize(null));
+        final router = _router(path);
+        addTearDown(router.dispose);
+        final symbol = defaultMarketSymbols.firstWhere(
+          (s) => s.symbol == 'JEPQ',
+        );
+        final quotes = SampleQuotes(
+          [exampleRow(symbol, 101)],
+          bars: [sampleBar(1), sampleBar(2)],
+        );
+        final feed = TapeFeed();
+        addTearDown(feed.dispose);
+        await t.pumpWidget(
+          _marketHost(
+            router,
+            quotes,
+            feed,
+            symbol: symbol,
+            section: section,
+            largeText: true,
+          ),
+        );
+        await t.pumpAndSettle();
+        feed.stream.add(exampleTick(25, symbol: symbol));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        final note = find.byKey(const ValueKey('market-symbol-reading-note'));
+        expect(t.widget<Text>(note).data, symbol.observationNote);
+        expect(note.hitTestable(at: const Alignment(0, -.95)), findsOneWidget);
+        // The note may be taller than the chart viewport. Read its last
+        // line, also bringing the next lazy list item into the built range.
+        await Scrollable.ensureVisible(t.element(note), alignment: 1);
+        await t.pumpAndSettle();
+        expect(note.hitTestable(at: const Alignment(0, .95)), findsOneWidget);
+        final action = find.byKey(
+          ValueKey(switch (section) {
+            MarketSection.current => 'market-pin-${symbol.realtimeKey}',
+            MarketSection.trades => 'market-tape-pause',
+            MarketSection.chart => 'market-chart-inspect',
+            _ => throw StateError('expected a detail section'),
+          }),
+        );
+        if (section == MarketSection.current && action.evaluate().isEmpty) {
+          await t.scrollUntilVisible(
+            action,
+            110,
+            scrollable: find
+                .ancestor(of: note, matching: find.byType(Scrollable))
+                .first,
+            maxScrolls: 8,
+          );
+        }
+        await t.ensureVisible(action);
+        await t.pumpAndSettle();
+        expect(action.hitTestable(), findsOneWidget);
+        expect(t.getSize(action).height, greaterThanOrEqualTo(48));
+        await t.tap(action);
+        await t.pumpAndSettle();
+        if (section == MarketSection.current) {
+          expect(find.byTooltip('JEPQ · NAS  고정 해제'), findsOneWidget);
+        } else if (section == MarketSection.trades) {
+          feed.stream.add(exampleTick(33, symbol: symbol));
+          await t.pumpAndSettle();
+          expect(find.text('정지 중 · 새 체결 1건'), findsOneWidget);
+        } else {
+          expect(
+            find.byKey(const ValueKey('market-bar-reading')),
+            findsOneWidget,
+          );
+        }
+        expect(quotes.watchCount, 1);
+        expect(quotes.chartCount, 1);
+        expect(t.takeException(), isNull);
+      });
+    }
+  }
+
+  for (final section in [MarketSection.current, MarketSection.chart]) {
+    testWidgets('긴 안내 뒤 ${section.name} 오류에서 재시도하면 유효 자료로 복구된다', (t) async {
+      await t.binding.setSurfaceSize(const Size(320, 540));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final router = _router('/insights');
+      addTearDown(router.dispose);
+      final symbol = defaultMarketSymbols.firstWhere((s) => s.symbol == 'QYLD');
+      final feed = TapeFeed(offline: true);
+      addTearDown(feed.dispose);
+      final quotes = SampleQuotes(
+        [exampleRow(symbol, 102)],
+        bars: [sampleBar(1), sampleBar(2)],
+      );
+      if (section == MarketSection.current) {
+        quotes.watch = () async => throw StateError('INTERNAL_DEBUG');
+      } else {
+        quotes.chart = (_, _) async => throw StateError('INTERNAL_DEBUG');
+      }
+      await t.pumpWidget(
+        _marketHost(
+          router,
+          quotes,
+          feed,
+          symbol: symbol,
+          section: section,
+          largeText: true,
+        ),
+      );
+      await t.pumpAndSettle();
+      final note = find.byKey(const ValueKey('market-symbol-reading-note'));
+      expect(t.widget<Text>(note).data, symbol.observationNote);
+      expect(find.textContaining('INTERNAL_DEBUG'), findsNothing);
+      final retry = find.textContaining('다시 시도');
+      await t.ensureVisible(retry);
+      await t.pumpAndSettle();
+      quotes.watch = null;
+      quotes.chart = null;
+      await t.tap(retry);
+      await t.pumpAndSettle();
+      expect(retry, findsNothing);
+      expect(t.widget<Text>(note).data, symbol.observationNote);
+      final restored = section == MarketSection.current
+          ? find.text('102')
+          : find.byKey(const ValueKey('market-chart-inspect'));
+      if (restored.evaluate().isEmpty) {
+        await t.scrollUntilVisible(
+          restored,
+          110,
+          scrollable: find
+              .ancestor(of: note, matching: find.byType(Scrollable))
+              .first,
+          maxScrolls: 10,
+        );
+      }
+      await t.ensureVisible(restored);
+      await t.pumpAndSettle();
+      expect(restored.hitTestable(), findsOneWidget);
+      expect(quotes.watchCount, 2);
+      expect(quotes.chartCount, 2);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   for (final path in ['/market', '/insights']) {
     testWidgets('$path 상단과 안팎 당김 동작이 진행 중인 하나의 요청을 기다린다', (t) async {
       final router = _router(path);
@@ -60,24 +247,7 @@ void main() {
       final quotes = SampleQuotes([exampleRow(nas, 101)]);
       final feed = TapeFeed(offline: true);
       addTearDown(feed.dispose);
-      await t.pumpWidget(
-        ProviderScope(
-          overrides: [
-            securitySettingsProvider.overrideWith(
-              (_) async => SecuritySettings.defaults,
-            ),
-            confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
-            activeBrokerRepositoryProvider.overrideWith((_) async => null),
-            paperSettleOnEntryProvider.overrideWith((_) async => 0),
-            kisConfigProvider.overrideWith((_) async => null),
-            kiwoomConfigProvider.overrideWith((_) async => null),
-            marketQuoteRepositoryProvider.overrideWithValue(quotes),
-            selectedMarketSymbolProvider.overrideWith((_) => nas),
-            marketRealtimeClientProvider.overrideWithValue(feed),
-          ],
-          child: MaterialApp.router(routerConfig: router),
-        ),
-      );
+      await t.pumpWidget(_marketHost(router, quotes, feed));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       expect(quotes.watchCount, 1);

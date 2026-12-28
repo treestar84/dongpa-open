@@ -8,9 +8,10 @@ import '../kis/kis_realtime_client.dart';
 /// deliberately independent of ticker and time; a reconnect can deliver its
 /// first trade before Flutter has rendered the disconnect.
 final class MarketTapeFrame extends UnmodifiableListView<MarketRealtimeEvent> {
-  MarketTapeFrame._(this.connection, this.received, super.events);
+  MarketTapeFrame._(this.listing, this.connection, this.received, super.events);
 
   static const capacity = 200;
+  final MarketListing listing;
   final Object connection;
   final int received;
   bool get disconnected =>
@@ -28,15 +29,19 @@ final class _Window {
   Object _connection = Object();
   int _received = 0;
 
-  MarketTapeFrame snapshot() =>
-      MarketTapeFrame._(_connection, _received, [?_book, ..._trades]);
+  MarketTapeFrame snapshot() => MarketTapeFrame._(
+    symbol.listing,
+    _connection,
+    _received,
+    [?_book, ..._trades],
+  );
 
   MarketTapeFrame disconnect() {
     _book = null;
     _trades.clear();
     _received = 0;
     _connection = Object();
-    return MarketTapeFrame._(_connection, 0, [
+    return MarketTapeFrame._(symbol.listing, _connection, 0, [
       MarketRealtimeUnavailableEvent(symbol: symbol, reason: '연결 중단'),
     ]);
   }

@@ -79,7 +79,7 @@
     </figure>
   </section>
   <section class="pair" id="d3">
-    <div><span class="ordinal">D3　/　호가</span><h2>수신한 호가만 표시</h2><p>값이 없거나 종목이 다를 때 임의 가격과 잔량을 만들지 않습니다.</p></div>
+    <div><span class="ordinal">D3　/　호가</span><h2>수신한 호가만 표시</h2><p>값이 없거나 종목이 다를 때 임의 가격과 잔량을 만들지 않습니다. 긴 종목 설명은 고정 머리말에서 본문으로 옮겨 가격과 함께 스크롤합니다.</p></div>
     <figure><figcaption>기존</figcaption>
       <div class="screen">
         <div class="panel">
@@ -89,6 +89,7 @@
         <div class="line"><span class="loss">매수</span><strong>44.20</strong><span>1,800주</span></div>
         <p class="warn">자료가 비어 있을 때도 임의의 매수·매도 호가를 만들었습니다.</p>
         </div>
+        <details><summary>작은 화면에서 긴 안내가 있는 종목</summary><p>상단에 고정한 전체 안내문 아래에서 현재가·체결·차트가 잘립니다.</p></details>
       </div>
     </figure>
     <figure><figcaption>변경</figcaption>
@@ -103,6 +104,7 @@
         <p>표시 잔량　매도 2,100주 · 매수 3,100주</p>
         <details><summary>연결 시세에 호가가 없으면</summary><p class="warn">호가 자료가 없습니다.</p><p>확인할 수 있는 현재가만 남깁니다. 누락된 호가 차이나 잔량은 산출하지 않습니다.</p></details>
         </div>
+        <details><summary>작은 화면 예시 · 긴 종목 안내</summary><div class="panel"><div class="line"><b>JEPQ</b><span>현재가</span></div><p>액티브 주식·ELN 옵션 인컴으로 ELN 발행사·유동성 위험도 있습니다. 분배율은 확정 수익률이 아니며, 가격 차트·지표는 분배금 재투자 총수익을 계산하지 않습니다.</p><p>↓ 안내 뒤에 현재가와 호가가 이어집니다.</p></div></details>
       </div>
     </figure>
   </section>
@@ -135,7 +137,7 @@
     </figure>
   </section>
   <section class="pair" id="d5">
-    <div><span class="ordinal">D5　/　가격 기록</span><h2>선택한 봉과 직전 종가 대조</h2><p>시가·고가·저가·종가·거래량과 가격 변화를 한 거래일 단위로 확인합니다.</p></div>
+    <div><span class="ordinal">D5　/　가격 기록</span><h2>선택한 봉과 직전 종가 대조</h2><p>시가·고가·저가·종가·거래량과 가격 변화를 한 거래일 단위로 확인합니다. 가격 차트는 대체 조회처를 밝혀 표시하고, 지표는 요청한 거래소만 조회합니다.</p></div>
     <figure><figcaption>기존</figcaption>
       <div class="screen">
         <div class="panel">
@@ -159,6 +161,7 @@
         <div class="tags"><span class="tag">이전</span><span class="tag chosen">최신</span></div>
         <details><summary>평균을 표시하는 조건</summary><p>5개 봉이 모인 시점부터 MA5를 계산합니다. 현재는 일봉 두 개라서 계산을 보류합니다. 한 개만 도착하면 가격 수치를 확인할 수 있습니다.</p></details>
         </div>
+        <details><summary>요청 거래소에 자료가 없으면</summary><div class="panel"><b>요청 NAS · 대체 조회 AMS</b><p>가격과 거래일 탐색만 제공합니다. 원 거래소의 가격이 필요한 적용 지표와 이동평균은 보류합니다.</p></div></details>
       </div>
     </figure>
   </section>

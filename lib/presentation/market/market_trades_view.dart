@@ -10,6 +10,7 @@ import '../../domain/market/market_trade_summary.dart';
 import '../../providers/market_provider.dart';
 import '../theme/colors.dart';
 import '../widgets/status_chip.dart';
+import 'market_detail_content.dart';
 import 'market_format.dart';
 
 class TradesView extends ConsumerWidget {
@@ -17,31 +18,45 @@ class TradesView extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final value = ref.watch(selectedMarketRealtimeTapeProvider);
+    final value = currentMarketValue(
+      ref.watch(selectedMarketRealtimeTapeProvider),
+    );
     final client = ref.watch(marketRealtimeClientProvider);
     final symbol = ref.watch(selectedMarketSymbolProvider);
     final demo = ref.watch(marketRealtimeIsDemoProvider);
     final mode = ref.watch(marketDataModeProvider);
-    if (mode.checking) return const EmptyMarketData(message: '시세 연결 확인 중');
+    Widget notice(String message) => MarketNotice(
+      symbol: symbol,
+      child: EmptyMarketData(message: message),
+    );
+    if (mode.checking) return notice('시세 연결 확인 중');
     if (mode.failed) {
-      return Center(
+      return MarketNotice(
+        symbol: symbol,
         child: TextButton.icon(
+          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
           onPressed: () => ref.read(marketRefreshProvider)(),
           icon: const Icon(Icons.refresh),
           label: const Text('시세 연결 확인 실패 · 다시 시도'),
         ),
       );
     }
-    if (value.isLoading) return const EmptyMarketData(message: '체결 수신 대기 중');
+    if (value.isLoading) return notice('체결 수신 대기 중');
     if (client is UnavailableMarketRealtimeClient) {
-      return const EmptyMarketData(message: '이 조회처는 실시간 체결을 제공하지 않습니다.');
+      return notice('이 조회처는 실시간 체결을 제공하지 않습니다.');
     }
-    if (value.hasError || value.requireValue.disconnected) {
-      return Center(
+    final frame = value.valueOrNull;
+    if (frame != null && frame.listing != symbol.listing) {
+      return notice('체결 수신 대기 중');
+    }
+    if (frame == null || frame.disconnected) {
+      return MarketNotice(
+        symbol: symbol,
         child: demo
             ? const Text('이 종목의 데모 체결이 없습니다.')
             : TextButton.icon(
                 key: const ValueKey('market-tape-retry'),
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
                 onPressed: () =>
                     ref.invalidate(selectedMarketRealtimeTapeProvider),
                 icon: const Icon(Icons.refresh),
@@ -49,7 +64,6 @@ class TradesView extends ConsumerWidget {
               ),
       );
     }
-    final frame = value.requireValue;
     return _TapeBrowser(
       key: ObjectKey(frame.connection),
       frame: frame,
@@ -139,6 +153,7 @@ class _TapeBrowserState extends State<_TapeBrowser> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          MarketReadingNote(s),
           Wrap(
             spacing: 12,
             runSpacing: 6,

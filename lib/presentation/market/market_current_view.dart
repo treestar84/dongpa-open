@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/kis/kis_realtime_client.dart';
+import '../../data/market/market_tape.dart';
 import '../../domain/market/market_depth.dart';
 import '../../domain/market/market_models.dart';
 import '../../providers/market_provider.dart';
 import '../theme/colors.dart';
 import '../widgets/status_chip.dart';
+import 'market_detail_content.dart';
 import 'market_format.dart';
 import 'market_pins.dart';
 
@@ -19,10 +21,17 @@ class CurrentView extends ConsumerWidget {
     final tape = ref.watch(selectedMarketRealtimeTapeProvider);
     final selected = ref.watch(selectedMarketSymbolProvider);
     final mode = ref.watch(marketDataModeProvider);
-    if (quote.isLoading) return const EmptyMarketData(message: '시세 확인 중');
+    if (quote.isLoading) {
+      return MarketNotice(
+        symbol: selected,
+        child: const EmptyMarketData(message: '시세 확인 중'),
+      );
+    }
     if (quote.hasError) {
-      return Center(
+      return MarketNotice(
+        symbol: selected,
         child: TextButton.icon(
+          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
           icon: const Icon(Icons.refresh),
           onPressed: () => ref.read(marketRefreshProvider)(),
           label: const Text('시세 조회 실패 · 다시 시도'),
@@ -39,6 +48,11 @@ class CurrentView extends ConsumerWidget {
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.only(bottom: 18),
       children: [
+        if (selected.observationNote != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+            child: MarketReadingNote(selected),
+          ),
         if (known)
           _QuotePanel(quote: data, source: mode.label)
         else
@@ -175,7 +189,7 @@ class _DepthLadder extends StatelessWidget {
     required this.selected,
     required this.client,
   });
-  final AsyncValue<List<MarketRealtimeEvent>> tape;
+  final AsyncValue<MarketTapeFrame> tape;
   final MarketSymbol selected;
   final MarketRealtimeClient client;
 
@@ -194,8 +208,10 @@ class _DepthLadder extends StatelessWidget {
     }
     if (tape.isLoading) return _notice('호가 수신 대기 중');
     if (tape.hasError) return _notice('호가 연결 중단 · 다시 조회하세요.');
+    final frame = tape.requireValue;
+    if (frame.listing != selected.listing) return _notice('호가 수신 대기 중');
     List<MarketDepthLevel> levels = const [];
-    for (final event in tape.requireValue.reversed) {
+    for (final event in frame.reversed) {
       if (event.symbol.listing != selected.listing) continue;
       if (event is MarketRealtimeUnavailableEvent) {
         return _notice(

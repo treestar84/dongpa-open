@@ -13,6 +13,7 @@ import '../../providers/indicator_provider.dart';
 import '../../providers/market_provider.dart';
 import '../theme/colors.dart';
 import '../design_system/ds_motion.dart';
+import 'market_detail_content.dart';
 import 'market_format.dart';
 import 'market_bar_inspector.dart';
 
@@ -69,30 +70,34 @@ class ChartView extends ConsumerWidget {
         ),
         Expanded(
           child: bars.when(
-            loading: () => const EmptyMarketData(message: '차트 조회 중'),
-            error: (_, _) => Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text('차트 자료를 확인할 수 없습니다.'),
-                    const SizedBox(height: 10),
-                    OutlinedButton.icon(
-                      key: const ValueKey('market-chart-retry'),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(48, 48),
-                      ),
-                      onPressed: () => ref.read(marketRefreshProvider)(),
-                      icon: const Icon(Icons.refresh),
-                      label: const Text('다시 시도'),
+            loading: () => MarketNotice(
+              symbol: symbol,
+              child: const EmptyMarketData(message: '차트 조회 중'),
+            ),
+            error: (_, _) => MarketNotice(
+              symbol: symbol,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('차트 자료를 확인할 수 없습니다.'),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    key: const ValueKey('market-chart-retry'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(48, 48),
                     ),
-                  ],
-                ),
+                    onPressed: () => ref.read(marketRefreshProvider)(),
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('다시 시도'),
+                  ),
+                ],
               ),
             ),
             data: (_) => snapshot == null
-                ? const EmptyMarketData(message: '차트 데이터 없음')
+                ? MarketNotice(
+                    symbol: symbol,
+                    child: const EmptyMarketData(message: '차트 데이터 없음'),
+                  )
                 : _ChartBody(key: ObjectKey(snapshot.bars), snapshot: snapshot),
           ),
         ),
@@ -263,6 +268,7 @@ class _ChartBody extends StatelessWidget {
             ),
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (!expanded && !inspect) MarketReadingNote(snapshot.symbol),
               if (expanded && !inspect) ...[
                 Text(
                   snapshot.mode.isDemo

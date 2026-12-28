@@ -68,8 +68,8 @@ class _MarketHeader extends ConsumerWidget {
         bottom: false,
         child: Column(
           children: [
-            SizedBox(
-              height: 36,
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 36),
               child: Row(
                 children: [
                   const SizedBox(width: 12),
@@ -98,20 +98,6 @@ class _MarketHeader extends ConsumerWidget {
                 ],
               ),
             ),
-            if (section != MarketSection.watch &&
-                symbol.observationNote != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-                child: Text(
-                  symbol.observationNote!,
-                  key: const ValueKey('market-symbol-reading-note'),
-                  style: const TextStyle(
-                    color: AppColors.textSecondary,
-                    fontSize: 12,
-                    height: 1.4,
-                  ),
-                ),
-              ),
             SizedBox(
               height:
                   48 *
