@@ -129,7 +129,9 @@ class SessionChecklistStore {
         'date': tradingDate,
         'done': updated.toList(),
       };
-      if (account != null) {
+      if (account == null) {
+        document.addAll(entry);
+      } else {
         final accounts = document['accounts'] as Map<String, dynamic>? ?? {};
         document['accounts'] = {...accounts, key: entry};
       }
@@ -137,7 +139,7 @@ class SessionChecklistStore {
       if (stillCurrent?.call() == false) {
         throw StateError('계산 근거가 바뀌었습니다.');
       }
-      await JsonStore.write(path, account == null ? entry : document);
+      await JsonStore.write(path, document);
     });
   }
 }

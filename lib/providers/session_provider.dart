@@ -166,6 +166,11 @@ final sessionPerformanceWriteProvider =
           }
           return PerformanceResult.saved(saved);
         } catch (_) {
+          if (!stillCurrent()) {
+            return const PerformanceResult.deferred(
+              PerformanceHold.sessionChanged,
+            );
+          }
           return const PerformanceResult.saveFailed();
         }
       } catch (_) {
@@ -217,8 +222,20 @@ final sessionPerformanceAutoRecordProvider =
             stillCurrent: stillCurrent,
           );
           if (active) ref.invalidate(sessionChecklistProvider);
+          if (!stillCurrent()) {
+            return const PerformanceResult.deferred(
+              PerformanceHold.sessionChanged,
+            );
+          }
           return result;
         } catch (_) {
+          // A failed generation/date guard cannot be retried by writing the
+          // same checkmark. Re-evaluate the calculation and price basis.
+          if (!stillCurrent()) {
+            return const PerformanceResult.deferred(
+              PerformanceHold.sessionChanged,
+            );
+          }
           return PerformanceResult.checklistFailed(saved);
         }
       } finally {

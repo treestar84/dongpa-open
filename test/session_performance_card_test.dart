@@ -109,6 +109,17 @@ void main() {
     });
   }
 
+  testWidgets('a changed observation offers a full retry, not a stale mark', (
+    tester,
+  ) async {
+    await _show(
+      tester,
+      () => const PerformanceResult.deferred(PerformanceHold.sessionChanged),
+    );
+    expect(find.text('기록 다시 시도'), findsOneWidget);
+    expect(find.text('완료 표시 다시 시도'), findsNothing);
+  });
+
   testWidgets('no active trading day does not imply a failed write', (
     tester,
   ) async {

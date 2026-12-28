@@ -52,6 +52,20 @@ void main() {
       expect(await live.loadDone('2026-11-17'), isEmpty);
     });
 
+    test(
+      'first legacy write after a scoped record preserves the scoped accounts',
+      () async {
+        const date = '2026-07-14';
+        final scoped = SessionChecklistStore(account: () async => 'scope');
+        await scoped.setDone(date, 'scoped-item', true);
+        await const SessionChecklistStore().setDone(date, 'legacy-item', true);
+        expect(await scoped.loadDone(date), {'scoped-item'});
+        expect(await const SessionChecklistStore().loadDone(date), {
+          'legacy-item',
+        });
+      },
+    );
+
     test('저장된 완료 상태가 없으면 loadDone은 빈 집합이다', () async {
       const store = SessionChecklistStore();
 

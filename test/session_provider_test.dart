@@ -106,6 +106,8 @@ class _RecordingStore extends DailyPerformanceStore {
 
 class _Checklist extends SessionChecklistStore {
   int marks = 0;
+  final entered = Completer<void>();
+  Completer<void>? barrier;
   bool reject = false;
   @override
   Future<void> markPerformance(
@@ -113,6 +115,8 @@ class _Checklist extends SessionChecklistStore {
     required bool Function() stillCurrent,
   }) async {
     marks++;
+    if (!entered.isCompleted) entered.complete();
+    await barrier?.future;
     if (reject) throw StateError('synthetic mark failure');
     return super.markPerformance(tradingDate, stillCurrent: stillCurrent);
   }
@@ -580,6 +584,38 @@ void main() {
     }
     expect([store.writes, checklist.marks, runs], [1, 1, 1]);
   });
+
+  for (final (boundary, date, price) in [
+    (DateTime.utc(2026, 6, 9, 20), '2026-06-09', '2026-06-08'),
+    (DateTime.utc(2026, 11, 27, 18), '2026-11-27', '2026-11-25'),
+    (DateTime.utc(2026, 6, 10, 4), '2026-06-09', '2026-06-09'),
+  ]) {
+    test(
+      'a blocked checkmark crossing $boundary re-evaluates the record',
+      () async {
+        var now = boundary.subtract(const Duration(seconds: 1));
+        final store = _RecordingStore();
+        final checklist = _Checklist()..barrier = Completer();
+        final c = _recording(
+          store,
+          checklist,
+          clock: () => now,
+          state: () => _state(asOfDate: date, priceDate: price),
+        );
+        addTearDown(c.dispose);
+        await checklist.entered.future;
+        now = boundary;
+        checklist.barrier!.complete();
+        final result = await c.read(
+          sessionPerformanceAutoRecordProvider.future,
+        );
+        expect(await checklist.loadDone(date), isEmpty);
+        expect((await store.loadAll()).single.priceDate, price);
+        expect(result?.reason, PerformanceHold.sessionChanged);
+        expect(result?.status, PerformanceStatus.deferred);
+      },
+    );
+  }
 
   for (final transition in ['close', 'new day', 'dispose']) {
     test('a delayed commit is discarded on $transition', () async {
