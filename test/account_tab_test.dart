@@ -1,3 +1,5 @@
+import 'package:trade_bot/data/dongpa/dongpa_operating_store.dart';
+import 'package:trade_bot/providers/dongpa_operating_provider.dart';
 import 'support/account_scope_fixture.dart';
 import 'dart:async';
 import 'package:trade_bot/providers/account_reconciliation_provider.dart';
@@ -372,6 +374,10 @@ void main() {
           ),
           unknownOrderResolutionProvider.overrideWith((_) async {}),
           trackedOrdersProvider.overrideWith((_) async => []),
+          dongpaOperatingCheckpointProvider.overrideWith(
+            (_) async =>
+                DongpaOperatingCheckpoint(id: 'fixture', payload: const {}),
+          ),
           dongpaAccountReconciliationProvider.overrideWith(
             (ref) async => const DongpaAccountReconciliation(
               localHoldingQty: 10,
@@ -489,6 +495,10 @@ void main() {
             scope: liveScope,
           ),
           unknownOrderResolutionProvider.overrideWith((_) async {}),
+          dongpaOperatingCheckpointProvider.overrideWith(
+            (_) async =>
+                DongpaOperatingCheckpoint(id: 'fixture', payload: const {}),
+          ),
           dongpaAccountReconciliationProvider.overrideWith(
             (ref) async => const DongpaAccountReconciliation(
               localHoldingQty: 10,

@@ -62,6 +62,7 @@ GoRouter createTradeRouter({String initialLocation = '/today'}) => GoRouter(
                     ? null
                     : state.uri.queryParameters['order'],
                 noticeScope: state.uri.queryParameters['scope'],
+                fromAccount: state.uri.queryParameters['from'] == 'account',
                 dongpaDay: state.uri.queryParameters['dongpaDay'],
                 noticeOrders: state.uri.queryParametersAll['order'] ?? const [],
                 unconfirmed:

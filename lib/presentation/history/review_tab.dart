@@ -19,11 +19,12 @@ class ReviewTab extends ConsumerWidget {
     this.orderId,
     this.dongpaDay,
     this.noticeScope,
+    this.fromAccount = false,
     this.noticeOrders = const [],
   });
   final String? section, orderId, noticeScope, dongpaDay;
   final List<String> noticeOrders;
-  final bool unconfirmed;
+  final bool unconfirmed, fromAccount;
   int get _section => switch (section) {
     'orders' => 1,
     'performance' => 2,
@@ -39,8 +40,11 @@ class ReviewTab extends ConsumerWidget {
         ? scope?.asData?.value?.key
         : null;
     final matches =
-        noticeScope == null ||
-        (key != null && notificationScope(key) == noticeScope);
+        (!fromAccount && noticeScope == null) ||
+        (key != null &&
+            notificationScope(key) == noticeScope &&
+            (!fromAccount ||
+                (noticeOrders.length == 1 && noticeOrders.single.isNotEmpty)));
     return Column(
       children: [
         Padding(
@@ -79,10 +83,16 @@ class ReviewTab extends ConsumerWidget {
                   ListTile(
                     title: Text(
                       scope?.isLoading == true
-                          ? '알림 계좌 확인 중…'
+                          ? (fromAccount ? '대사 계좌 확인 중…' : '알림 계좌 확인 중…')
+                          : fromAccount
+                          ? '현재 계좌에서 이 주문을 확인할 수 없습니다.'
                           : '이 알림은 다른 계좌의 주문 기록입니다.',
                     ),
-                    subtitle: const Text('해당 증권사·환경·계좌를 선택한 뒤 알림을 다시 여세요.'),
+                    subtitle: Text(
+                      fromAccount
+                          ? '계좌에서 동파 대사를 다시 확인하세요.'
+                          : '해당 증권사·환경·계좌를 선택한 뒤 알림을 다시 여세요.',
+                    ),
                   )
                 else
                   OrderLifecycleCard(
@@ -91,15 +101,18 @@ class ReviewTab extends ConsumerWidget {
                       unconfirmed,
                       dongpaDay,
                       noticeScope,
+                      fromAccount,
                       noticeOrders.join('|'),
                     )),
-                    noticeOrders: noticeScope == null ? const [] : noticeOrders,
+                    noticeOrders: noticeScope == null || fromAccount
+                        ? const []
+                        : noticeOrders,
                     showEmpty: true,
-                    orderId: orderId,
+                    orderId: fromAccount ? noticeOrders.single : orderId,
                     dongpaDay: dongpaDay,
                     initialUnconfirmed: unconfirmed,
                   ),
-                if (noticeScope == null && dongpaDay == null)
+                if (!fromAccount && noticeScope == null && dongpaDay == null)
                   const BrokerObservationCard(),
               ],
             ),

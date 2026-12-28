@@ -320,8 +320,13 @@ const _inventory = [
   ),
   _ExpectedSection(
     'Current Flutter `AccountTab` section `동파 대사`',
-    'lib/presentation/account/account_tab.dart',
+    'lib/presentation/account/account_reconciliation_card.dart',
     "title: '동파 대사'",
+  ),
+  _ExpectedSection(
+    'Current Flutter AccountTab connects the comparison to account history',
+    'lib/presentation/account/account_tab.dart',
+    'AccountReconciliationCard(',
   ),
   _ExpectedSection(
     'Current Flutter `AccountTab` section `보유 종목`',

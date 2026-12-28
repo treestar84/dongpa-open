@@ -5,8 +5,7 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../providers/account_reconciliation_provider.dart';
-import '../../data/account/resolve_unknown_orders.dart';
+import 'account_reconciliation_card.dart';
 import '../../domain/account/account_models.dart';
 import '../../domain/account/kis_rp_guidance.dart';
 import '../../domain/dongpa/dongpa_types.dart';
@@ -22,7 +21,6 @@ import '../../domain/broker/broker_types.dart';
 import '../shell/nav_state.dart';
 import '../widgets/performance_evidence.dart';
 import '../operations/pending_order_cancel_section.dart';
-import '../operations/strategy_detail_screen.dart' show openStrategyDetail;
 import '../theme/colors.dart';
 import '../widgets/currency_toggle_button.dart';
 import '../../providers/account_read_provider.dart';
@@ -301,7 +299,13 @@ class _AccountBodyState extends ConsumerState<_AccountBody> {
                     if (widget.status == AccountReadStatus.expired)
                       const _UnverifiedSection('조회 후 2분 경과 · 계좌를 다시 조회하세요')
                     else if (widget.status == AccountReadStatus.current)
-                      _DongpaReconciliationCard(snapshot: widget.snapshot)
+                      AccountReconciliationCard(
+                        snapshot: widget.snapshot,
+                        onOpenOrders: () {
+                          widget.selectOrders(_AccountOrdersSubsection.orders);
+                          widget.selectSection(AccountSection.orders);
+                        },
+                      )
                     else
                       const _UnverifiedSection('계좌 대사 대기'),
                   ],
@@ -1067,7 +1071,9 @@ class _SettledReturnCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final point = ref.watch(dongpaOperatingCheckpointProvider);
-    final day = point.isLoading ? null : point.asData?.value?.settledReturn;
+    final day = point.isLoading || point.hasError
+        ? null
+        : point.asData?.value?.settledReturn;
     return SectionCard(
       title: '실제 동파 일말 정산',
       child: Text(
@@ -1802,235 +1808,6 @@ String _formatSignedBrokerMoney({
 }
 
 // ── 동파 대사 카드 ─────────────────────────────────────────────────────────────
-
-class _DongpaReconciliationCard extends ConsumerWidget {
-  const _DongpaReconciliationCard({required this.snapshot});
-
-  final AccountSnapshot snapshot;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final state = ref
-        .watch(dongpaStateProvider)
-        .maybeWhen(data: (value) => value, orElse: () => null);
-
-    final localSoxlOrders = (state?.orderLines ?? <DongpaOrderLine>[])
-        .where((line) => line.qty > 0)
-        .toList(growable: false);
-    final reconciliation = ref.watch(dongpaAccountReconciliationViewProvider);
-    final adjust = TextButton.icon(
-      icon: const Icon(Icons.fact_check_outlined),
-      label: const Text('전략에서 실제 회차·잔액 조정'),
-      onPressed: () =>
-          openStrategyDetail(context, ref, 'dongpa_soxl', initialSegment: 1),
-    );
-    if (reconciliation == null) {
-      return SectionCard(
-        title: '동파 대사',
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              '실제 회차·잔액을 먼저 확인하세요. 시뮬레이션 보유와 미전송 주문은 실계좌 대사 대상이 아닙니다.',
-            ),
-            if (snapshot.environment == 'real') adjust,
-          ],
-        ),
-      );
-    }
-    final unknownOrderSummary = summarizeUnknownOrders(
-      ref
-          .watch(trackedOrdersProvider)
-          .maybeWhen(data: (value) => value, orElse: () => const []),
-    );
-
-    return SectionCard(
-      title: '동파 대사',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _ReconciliationStatusRow(
-            label: 'SOXL 수량 대사',
-            ok: reconciliation.holdingQtyMatched,
-            value: reconciliation.holdingComparisonAvailable
-                ? '실제 원장 ${reconciliation.localHoldingQty}주 · 계좌 ${reconciliation.accountHoldingQty}주 · 차이 ${reconciliation.holdingQtyDiff}'
-                : '새 체결·회차를 확인하고 실제 원장을 확정하세요',
-          ),
-          const Divider(height: 18, color: AppColors.border),
-          _ReconciliationStatusRow(
-            label: '미체결 주문 대사',
-            ok: reconciliation.pendingOrdersMatched,
-            value:
-                '로컬 ${reconciliation.localOrderCount}개 · 계좌 ${reconciliation.accountPendingOrderCount}개 · 매칭 ${reconciliation.matchedOrderCount}개',
-          ),
-          const Divider(height: 18, color: AppColors.border),
-          _ReconciliationStatusRow(
-            label: '자산 비교',
-            ok: !reconciliation.assetsCompared || reconciliation.assetsMatched,
-            value: '전략 자산과 계좌 전체자산을 직접 비교하지 않습니다',
-          ),
-          if (unknownOrderSummary.candidateCount > 0) ...[
-            const Divider(height: 18, color: AppColors.border),
-            _ReconciliationPlainRow(
-              '결과불명 주문',
-              '${unknownOrderSummary.candidateCount}건 → 해소 ${unknownOrderSummary.resolvedCount}건',
-            ),
-          ],
-          const Divider(height: 18, color: AppColors.border),
-          if (snapshot.environment == 'real') adjust,
-          _ReconciliationPlainRow('실제 원장 기준일', reconciliation.basisAsOf ?? '-'),
-          const SizedBox(height: 6),
-          _ReconciliationPlainRow(
-            '예약/손절 확인',
-            _reservationSummary(state?.orderLines ?? []),
-          ),
-          if (localSoxlOrders.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            const Text(
-              '시뮬레이션 주문 후보 (미전송)',
-              style: TextStyle(
-                color: AppColors.accentLight,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 6),
-            for (final line in localSoxlOrders)
-              _LocalOrderCandidateRow(line: line),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _ReconciliationStatusRow extends StatelessWidget {
-  const _ReconciliationStatusRow({
-    required this.label,
-    required this.ok,
-    required this.value,
-  });
-
-  final String label;
-  final bool ok;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = ok ? AppColors.statusOk : AppColors.warning;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(
-          ok ? Icons.check_circle_outline : Icons.info_outline,
-          color: color,
-          size: 18,
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label,
-                style: TextStyle(
-                  color: color,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                value,
-                style: const TextStyle(
-                  color: AppColors.textSecondary,
-                  fontSize: 12,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _ReconciliationPlainRow extends StatelessWidget {
-  const _ReconciliationPlainRow(this.label, this.value);
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
-        ),
-        Text(
-          value,
-          style: const TextStyle(
-            color: AppColors.textPrimary,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _LocalOrderCandidateRow extends StatelessWidget {
-  const _LocalOrderCandidateRow({required this.line});
-
-  final DongpaOrderLine line;
-
-  @override
-  Widget build(BuildContext context) {
-    final isBuy = line.orderType.startsWith('BUY');
-    final color = isBuy ? AppColors.buy : AppColors.sell;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          _SideTag(label: isBuy ? '매수' : '매도', color: color),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'SOXL ${_orderMethod(line.orderType)} \$${line.price.toStringAsFixed(2)} × ${line.qty}주',
-              style: const TextStyle(
-                color: AppColors.textPrimary,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          Text(
-            line.sourceDate,
-            style: const TextStyle(color: AppColors.textMuted, fontSize: 11),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-String _orderMethod(String orderType) =>
-    orderType.endsWith('MOC') ? 'MOC' : 'LOC';
-
-String _reservationSummary(List<DongpaOrderLine> lines) {
-  final moc = lines.where((line) => line.orderType == 'SELL_MOC').length;
-  final reservations = lines
-      .where((line) => line.reservationDate != null)
-      .length;
-  if (moc == 0 && reservations == 0) return '대상 없음';
-  return 'MOC $moc개 · 예약 $reservations개';
-}
-
-// ── 포지션 카드 ───────────────────────────────────────────────────────────────
 
 class _PositionsCard extends StatelessWidget {
   const _PositionsCard({required this.positions});
