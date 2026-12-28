@@ -81,6 +81,13 @@ python3 integration_test/capture_operating_ux.py --device "$device" --output bui
 ORG_GRADLE_PROJECT_offlineQa=true flutter test --no-pub -d "$device" integration_test/rehearsal_journey_test.dart
 ```
 
+[운용 가이드](../integration_test/operating_guide_test.dart)는 오늘 화면의 첫 조회를 잠시 보류하고, 조회 실패와 [계산 완료](../integration_test/operating_guide_ready_test.dart) 두 경우를 별도로 실행합니다. 거래일의 점검표가 포함되도록 미국 동부 시각을 2026년 12월 28일 오전 10시로 고정합니다. 성과 기록 보류와 저장 실패는 각각 의도적으로 주입한 상태입니다. 접근성 정보를 켠 상태에서 가이드 진입, 모든 연결 화면, 진도 저장·복귀, 주문 원장과 자동 실행 상태를 확인합니다. 두 실행의 마지막 `GUIDE_QA` 줄에 모두 `saved=true HTTP=0`이 있어야 합니다.
+
+```sh
+ORG_GRADLE_PROJECT_offlineQa=true flutter test --no-pub -d "$device" integration_test/operating_guide_test.dart
+ORG_GRADLE_PROJECT_offlineQa=true flutter test --no-pub -d "$device" integration_test/operating_guide_ready_test.dart
+```
+
 [계좌 대사 시나리오](../integration_test/account_review_test.dart)는 임시 SQLite에 두 계좌의 합성 주문을 저장하고 대사 → 단일 실행 감사 → 전체 원장 검색, 보유 비중, 체결 합계와 만료 시 취소 확인창을 점검합니다. HTTP 클라이언트 생성과 취소 호출이 없어야 하며 주문 원장과 취소 기록은 그대로 남아야 합니다.
 
 ```sh

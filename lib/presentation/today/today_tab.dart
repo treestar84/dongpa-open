@@ -109,25 +109,39 @@ class _TodayTabState extends ConsumerState<TodayTab> {
     // through that refresh so a receipt and its opposite-side warning survive.
     // Its actions are hidden below until the current plan is ready.
     if (state.hasError || state.asData == null) {
-      return ListView(
-        children: [
-          const GuideHomeHeading(),
-          const TodayAttentionCard(),
-          const SessionScheduleCard(),
-          TodayExecutionStatus(onRefresh: _refresh),
-          const SessionChecklistCard(),
-          const SessionPerformanceCard(),
-          const _PracticeLinks(),
-          AsyncValueView<DongpaState>(
-            value: state,
-            data: (_) => const SizedBox.shrink(),
-            onRetry: () {
-              ref.invalidate(dongpaPriceDataProvider);
-              ref.invalidate(dongpaStateProvider);
-              ref.invalidate(accountSnapshotProvider);
-            },
+      // The guide hides both app bars while this route is still mounted.
+      // Keep this short, fixed set of cards in one semantics subtree as the
+      // viewport changes. The ready plan retains its lazy order list below.
+      final insets = MediaQuery.paddingOf(context);
+      return SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.only(top: insets.top, bottom: insets.bottom),
+        child: MediaQuery.removePadding(
+          context: context,
+          removeTop: true,
+          removeBottom: true,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const GuideHomeHeading(),
+              const TodayAttentionCard(),
+              const SessionScheduleCard(),
+              TodayExecutionStatus(onRefresh: _refresh),
+              const SessionChecklistCard(),
+              const SessionPerformanceCard(),
+              const _PracticeLinks(),
+              AsyncValueView<DongpaState>(
+                value: state,
+                data: (_) => const SizedBox.shrink(),
+                onRetry: () {
+                  ref.invalidate(dongpaPriceDataProvider);
+                  ref.invalidate(dongpaStateProvider);
+                  ref.invalidate(accountSnapshotProvider);
+                },
+              ),
+            ],
           ),
-        ],
+        ),
       );
     }
     return AsyncValueView<DongpaState>(

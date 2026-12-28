@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import 'package:trade_bot/data/persistence/db/app_database.dart';
 import 'package:trade_bot/domain/account/account_models.dart';
 import 'package:trade_bot/domain/broker/broker_types.dart';
 import 'package:trade_bot/domain/config/security_settings.dart';
+import 'package:trade_bot/domain/performance/session_performance.dart';
 import 'package:trade_bot/presentation/account/account_tab.dart';
 import 'package:trade_bot/presentation/guide/operating_guide_steps.dart';
 import 'package:trade_bot/presentation/history/order_lifecycle_card.dart';
@@ -33,26 +35,39 @@ import 'package:trade_bot/providers/dongpa_automation_provider.dart';
 import 'package:trade_bot/providers/dongpa_provider.dart';
 import 'package:trade_bot/providers/kis_provider.dart';
 import 'package:trade_bot/providers/kiwoom_provider.dart';
+import 'package:trade_bot/providers/order_coordinator_provider.dart';
 import 'package:trade_bot/providers/orders_provider.dart';
 import 'package:trade_bot/providers/paper_provider.dart';
 import 'package:trade_bot/providers/security_provider.dart';
 import 'package:trade_bot/providers/session_provider.dart';
 
+import 'design_preview_app.dart' show designPreviewDongpaState;
+
 class _Offline extends HttpOverrides {
+  int attempts = 0;
   @override
-  HttpClient createHttpClient(SecurityContext? context) =>
-      throw StateError('Offline guide fixture');
+  HttpClient createHttpClient(SecurityContext? context) {
+    attempts++;
+    throw StateError('Offline guide fixture');
+  }
 }
 
-void main() {
+void main() => runGuideJourney(ready: false);
+
+void runGuideJourney({required bool ready}) {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  HttpOverrides.global = _Offline();
+  final offline = _Offline();
+  HttpOverrides.global = offline;
   tz.initializeTimeZones();
   testWidgets('from Today through every guide target, back to a saved routine', (
     t,
   ) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('nav.operatingGuide');
+    final release = Completer<void>();
+    final plan = ready ? designPreviewDongpaState() : null;
+    // A regular Monday session keeps the trading-day checklist mounted.
+    final now = DateTime.utc(2026, 12, 28, 15);
     final dbPath =
         '${await getDatabasesPath()}/guide-qa-${DateTime.now().microsecondsSinceEpoch}.db';
     final db = await AppDatabase.open(path: dbPath);
@@ -62,7 +77,7 @@ void main() {
     });
     final snapshot = AccountSnapshot(
       environment: 'mock',
-      fetchedAt: DateTime.now(),
+      fetchedAt: now,
       balance: const AccountBalance(
         cashUsd: 200,
         totalEvalUsd: 0,
@@ -76,6 +91,8 @@ void main() {
       observers: [NavSectionPersistenceObserver(prefs)],
       overrides: [
         ...navSectionOverrides(prefs),
+        orderClockProvider.overrideWithValue(() => now),
+        dongpaNowProvider.overrideWithValue(now),
         orderDatabaseOpenerProvider.overrideWithValue(() async => db),
         securitySettingsProvider.overrideWith(
           (_) async => const SecuritySettings(
@@ -94,14 +111,19 @@ void main() {
         kisConfigProvider.overrideWith((_) async => null),
         kiwoomConfigProvider.overrideWith((_) async => null),
         orderAccountScopeProvider.overrideWith((_) async => null),
+        // A synthetic ready plan must not start coordination reads for
+        // strategies outside this journey.
+        bigloopCoordinationProvider.overrideWith((_) async => null),
         accountSnapshotProvider.overrideWith((_) async => snapshot),
         // A disconnected training example must never query a live identity.
         accountReadProvider.overrideWith(
           (_) => AccountRead(AccountReadStatus.current, snapshot),
         ),
-        dongpaStateProvider.overrideWith(
-          (_) async => throw const BusinessError('연습용 미연결 상태'),
-        ),
+        dongpaStateProvider.overrideWith((_) async {
+          await release.future;
+          if (plan != null) return plan;
+          throw const BusinessError('연습용 미연결 상태');
+        }),
         dongpaPriceDataProvider.overrideWith(
           (_) async => throw const BusinessError('오프라인 예시'),
         ),
@@ -110,7 +132,11 @@ void main() {
         brokerObservationProvider.overrideWith((_) async => null),
         haltTrippedProvider.overrideWith((_) async => true),
         paperSettleOnEntryProvider.overrideWith((_) async => 0),
-        sessionPerformanceAutoRecordProvider.overrideWith((_) async => null),
+        sessionPerformanceAutoRecordProvider.overrideWith(
+          (_) async => ready
+              ? const PerformanceResult.saveFailed()
+              : const PerformanceResult.deferred(PerformanceHold.source),
+        ),
         unknownOrderResolutionProvider.overrideWith((_) async {}),
       ],
     );
@@ -161,7 +187,33 @@ void main() {
       }
     }
 
+    final entry = find.byKey(const ValueKey('operating-guide-entry'));
+    for (var i = 0; i < 15 && entry.evaluate().isEmpty; i++) {
+      await t.pump(const Duration(milliseconds: 80));
+    }
+    expect(entry, findsOneWidget);
+    expect(container.read(dongpaStateProvider).isLoading, isTrue);
+    expect(t.takeException(), isNull, reason: 'loading Today');
+    release.complete();
     await settle();
+    expect(container.read(dongpaStateProvider).hasError, !ready);
+    final status = find.text(ready ? '기록 저장 실패' : '자동 기록 보류');
+    await t.scrollUntilVisible(
+      status,
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(t.element(status), alignment: .5);
+    await settle();
+    expect(status.hitTestable(), findsOneWidget);
+    await t.scrollUntilVisible(
+      entry,
+      -240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await settle();
+    expect(t.takeException(), isNull, reason: 'Today ready=$ready');
+    debugPrint('GUIDE_QA ready=$ready loading=ok status=ok');
     container.read(accountSectionProvider.notifier).state =
         AccountSection.holdings;
     await tap(find.byKey(const ValueKey('operating-guide-entry')));
@@ -279,6 +331,8 @@ void main() {
     ]) {
       expect(await db.query(table), isEmpty, reason: table);
     }
+    expect(offline.attempts, 0);
+    debugPrint('GUIDE_QA ready=$ready saved=true HTTP=${offline.attempts}');
     await t.pumpWidget(const SizedBox.shrink());
   });
 }
