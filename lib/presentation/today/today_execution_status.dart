@@ -1,10 +1,9 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/date_format.dart';
+import '../../core/time.dart';
 import '../../domain/account/account_evidence.dart';
 import '../../domain/account/account_models.dart';
 import '../account/account_tab.dart';
@@ -15,6 +14,8 @@ import '../../core/us_market_hours.dart';
 import '../../domain/broker/broker_types.dart';
 import '../../domain/strategy/strategy_allocation.dart';
 import '../../providers/broker_provider.dart';
+import '../../providers/account_display_provider.dart';
+import '../../providers/session_provider.dart';
 import '../../providers/dongpa_automation_provider.dart';
 import '../../providers/dongpa_provider.dart';
 import '../../providers/kis_provider.dart';
@@ -24,38 +25,24 @@ import '../history/broker_verification_page.dart';
 import '../shell/nav_state.dart';
 import '../widgets/section_card.dart';
 
-class TodayExecutionStatus extends ConsumerStatefulWidget {
+class TodayExecutionStatus extends ConsumerWidget {
   const TodayExecutionStatus({super.key, required this.onRefresh});
   final Future<void> Function() onRefresh;
   @override
-  ConsumerState<TodayExecutionStatus> createState() =>
-      _TodayExecutionStatusState();
-}
-
-class _TodayExecutionStatusState extends ConsumerState<TodayExecutionStatus> {
-  late final Timer timer;
-  @override
-  void initState() {
-    super.initState();
-    timer = Timer.periodic(const Duration(minutes: 1), (_) => setState(() {}));
-  }
-
-  @override
-  void dispose() {
-    timer.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final display = ref.watch(accountDisplayProvider);
+    // A refresh can finish between minute ticks. Read the instant again so
+    // that an observation newer than the previous tick is not a future one.
+    ref.watch(sessionNowEtProvider);
+    final now = toEt(ref.watch(orderClockProvider)().toUtc());
     final session = ref.watch(dongpaAutomationProvider);
     final halt = ref.watch(haltTrippedProvider);
     final config = ref.watch(activeBrokerConfigStatusProvider);
-    final account = config.isLoading ? null : config.asData?.value;
+    final account = display.connected ? config.asData?.value : null;
     final broker = account == null || !account.isConfigured
-        ? (config.isLoading
+        ? (display.visibility == AccountVisibility.checking
               ? '연결 확인 중'
-              : config.hasError
+              : display.visibility == AccountVisibility.unavailable
               ? '계좌 조회 실패'
               : '연결된 계좌 없음')
         : '${account.brokerId.shortName} ${account.isMock ? '모의' : '실전'} · ${account.accountMask ?? '계좌 미확인'}';
@@ -64,9 +51,9 @@ class _TodayExecutionStatusState extends ConsumerState<TodayExecutionStatus> {
     final mode = runs.asData == null
         ? '설정 확인 중'
         : strategyRunModeLabel(strategyRunModeOf(runs.asData!.value, selected));
-    final market = ref.watch(usEquityMarketClosedDateProvider)
+    final market = isUsEquityMarketClosedDate(now)
         ? '미국 휴장일'
-        : switch (ref.watch(usEquityOrderSessionProvider)) {
+        : switch (usEquityOrderSession(now)) {
             UsEquityOrderSession.closed => '미국 장외 시간',
             final session => session.label,
           };
@@ -77,7 +64,12 @@ class _TodayExecutionStatusState extends ConsumerState<TodayExecutionStatus> {
           '',
     );
     final snapshot = ref.watch(accountSnapshotProvider);
-    final snap = snapshot.asData?.value;
+    final snap =
+        snapshot.isLoading ||
+            snapshot.hasError ||
+            !display.accepts(snapshot.asData?.value?.environment)
+        ? null
+        : snapshot.asData?.value;
     final complete =
         snap != null &&
         isCompleteAccountSnapshot(snap) &&
@@ -89,16 +81,21 @@ class _TodayExecutionStatusState extends ConsumerState<TodayExecutionStatus> {
     final lastObservation = observation?.isLoading == false
         ? observation?.asData?.value
         : null;
-    final at = complete ? snap.fetchedAt : lastObservation?.observedAt;
-    final now = ref.watch(orderClockProvider)();
+    final observedAt = complete ? snap.fetchedAt : lastObservation?.observedAt;
+    final inFuture = observedAt?.isAfter(now) ?? false;
+    final at = inFuture ? null : observedAt;
     bool isStale(DateTime? stamp) =>
-        stamp != null && !ref.watch(accountEvidenceFreshProvider(stamp));
+        stamp != null &&
+        (accountEvidenceRemaining(stamp, now) == Duration.zero ||
+            !ref.watch(accountEvidenceFreshProvider(stamp)));
 
-    final stale = isStale(at);
+    final stale = inFuture || isStale(at);
     final accountState = snapshot.isLoading
         ? '조회 중'
         : snapshot.hasError || (snap?.errors.isNotEmpty ?? false)
         ? '조회 실패 · 재확인 필요'
+        : inFuture
+        ? '조회 시각 확인 필요'
         : !complete
         ? '미확인'
         : stale
@@ -121,6 +118,7 @@ class _TodayExecutionStatusState extends ConsumerState<TodayExecutionStatus> {
         ? '동파 자동 주문 가동 중'
         : '동파 자동 주문 꺼짐';
     final pendingKnown =
+        !(snap?.fetchedAt.isAfter(now) ?? false) &&
         !snapshot.isLoading &&
         !snapshot.hasError &&
         (snap?.hasPart(AccountQueryPart.pending) ?? false);
@@ -159,7 +157,7 @@ class _TodayExecutionStatusState extends ConsumerState<TodayExecutionStatus> {
               ),
               IconButton(
                 tooltip: busy ? '시세와 계좌 조회 중' : '시세와 계좌 새로고침',
-                onPressed: busy ? null : widget.onRefresh,
+                onPressed: busy ? null : onRefresh,
                 icon: busy
                     ? const SizedBox.square(
                         dimension: 18,
@@ -263,7 +261,7 @@ class _TodayExecutionStatusState extends ConsumerState<TodayExecutionStatus> {
             ),
           if (session.running) ...[
             const Divider(height: 24),
-            Text(session.message),
+            if (display.connected) Text(session.message),
             FilledButton.tonalIcon(
               onPressed: () =>
                   ref.read(dongpaAutomationProvider.notifier).stop(),
@@ -274,9 +272,12 @@ class _TodayExecutionStatusState extends ConsumerState<TodayExecutionStatus> {
           ],
           if (account?.environment == 'real')
             _DailyOrderReview(date: DateTime(now.year, now.month, now.day)),
-          if (ref.watch(foregroundReconciliationCountProvider) > 0)
+          if (display.connected &&
+              ref.watch(foregroundReconciliationCountProvider) > 0)
             const Text('계좌 대사 중… 증권사의 잔고·미체결·체결 기록을 확인하고 있습니다.')
-          else if (ref.watch(lastReconcileReportProvider)
+          else if ((display.connected
+                  ? ref.watch(lastReconcileReportProvider)
+                  : null)
               case final report?) ...[
             const Divider(),
             Text(
@@ -284,7 +285,7 @@ class _TodayExecutionStatusState extends ConsumerState<TodayExecutionStatus> {
               style: Theme.of(context).textTheme.titleSmall,
             ),
             if (report.queryFailed)
-              Text('조회 실패 · ${report.failureReason ?? "계좌 연결을 확인하세요."}')
+              const Text('조회 실패 · 계좌 연결과 주문 기록을 확인하세요.')
             else if (report.changeSummary case final change?)
               Text(
                 change.previousAt == null
@@ -317,11 +318,13 @@ class _DailyOrderReview extends ConsumerWidget {
     final journal = ref.watch(trackedOrdersProvider);
     final events = ref.watch(dailyOrderEventsProvider(date));
     final archived = ref.watch(dongpaPendingArchivedPlanProvider);
-    final plan = archived.isLoading ? null : archived.asData?.value;
+    final plan = archived.isLoading || archived.hasError
+        ? null
+        : archived.asData?.value;
     final session = ref.watch(dongpaAutomationProvider);
     final policy = ref.read(dongpaAutomationProvider.notifier).policy;
     final health = ref.watch(dongpaDataHealthProvider);
-    final count = journal.isLoading
+    final count = journal.isLoading || journal.hasError
         ? null
         : journal.asData?.value
               .where(

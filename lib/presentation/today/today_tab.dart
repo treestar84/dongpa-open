@@ -9,6 +9,7 @@ import '../../core/date_format.dart';
 import '../../data/account/account_reconciliation.dart';
 import '../../data/kiwoom/kiwoom_endpoints.dart' show kiwoomUsOrderSpecVerified;
 import '../../providers/account_reconciliation_provider.dart';
+import '../../providers/account_display_provider.dart';
 import '../../data/kis/kis_error_mapper.dart' show formatOrderSubmitFailure;
 import '../../core/us_market_hours.dart';
 import '../../domain/account/account_evidence.dart';
@@ -34,6 +35,7 @@ import '../../providers/today_approval_provider.dart';
 import '../widgets/order_review_action.dart';
 import 'approval_ticket.dart';
 import 'today_execution_status.dart';
+import 'today_attention_card.dart';
 import 'session_schedule_card.dart';
 import 'session_checklist_card.dart';
 import 'session_performance_card.dart';
@@ -84,12 +86,17 @@ class _TodayTabState extends ConsumerState<TodayTab> {
     final state = ref.watch(dongpaStateProvider);
     final health = ref.watch(dongpaDataHealthProvider);
     final accountSnapshot = ref.watch(accountSnapshotProvider);
-    final accountNo = ref
-        .watch(activeBrokerRepositoryProvider)
-        .maybeWhen(data: (repo) => repo?.accountNo, orElse: () => null);
-    final brokerConfig = ref
-        .watch(activeBrokerConfigStatusProvider)
-        .maybeWhen(data: (status) => status, orElse: () => null);
+    final display = ref.watch(accountDisplayProvider);
+    final repository = ref.watch(activeBrokerRepositoryProvider);
+    final config = ref.watch(activeBrokerConfigStatusProvider);
+    final accountNo =
+        !display.connected || repository.isLoading || repository.hasError
+        ? null
+        : repository.asData?.value?.accountNo;
+    final brokerConfig =
+        !display.connected || config.isLoading || config.hasError
+        ? null
+        : config.asData?.value;
     final orderSession = ref.watch(usEquityOrderSessionProvider);
     final isMarketClosedDate = ref.watch(usEquityMarketClosedDateProvider);
     // Keep the scoped recording alive even if its status card is off screen.
@@ -97,10 +104,14 @@ class _TodayTabState extends ConsumerState<TodayTab> {
     // 결과불명 주문 자동 해소(모듈 F 델타) — 계좌 스냅샷 로드 시 1회 트리거,
     // 값은 쓰지 않고 부수효과(감사 노트 기록)만 트리거한다.
     ref.watch(unknownOrderResolutionProvider);
-    if (state.asData == null) {
+    // A same-account refresh can carry AsyncData. Preserve the keyed queue
+    // through that refresh so a receipt and its opposite-side warning survive.
+    // Its actions are hidden below until the current plan is ready.
+    if (state.hasError || state.asData == null) {
       return ListView(
         children: [
           const GuideHomeHeading(),
+          const TodayAttentionCard(),
           const SessionScheduleCard(),
           TodayExecutionStatus(onRefresh: _refresh),
           const SessionChecklistCard(),
@@ -126,11 +137,16 @@ class _TodayTabState extends ConsumerState<TodayTab> {
       },
       data: (data) => _TodayBody(
         state: data,
-        health: health.maybeWhen(data: (value) => value, orElse: () => null),
+        health: health.isLoading || health.hasError
+            ? null
+            : health.asData?.value,
         onRefresh: _refresh,
         accountNo: accountNo,
         brokerConfig: brokerConfig,
-        accountSnapshot: accountSnapshot.isLoading
+        accountSnapshot:
+            accountSnapshot.isLoading ||
+                accountSnapshot.hasError ||
+                !display.accepts(accountSnapshot.asData?.value?.environment)
             ? null
             : accountSnapshot.asData?.value,
         orderSession: orderSession,
@@ -205,7 +221,9 @@ class _TodayBody extends ConsumerWidget {
         state.mergedOrderLines.length +
         view.pendingPositions.length +
         view.yesterdayFills.length;
-    final reconciliation = ref.watch(dongpaAccountReconciliationViewProvider);
+    final reconciliation = accountSnapshot?.environment == 'real'
+        ? ref.watch(dongpaAccountReconciliationViewProvider)
+        : null;
     final hasReconciliationMismatch =
         reconciliation != null && reconciliation.hasMismatch;
     return RefreshIndicator(
@@ -216,6 +234,7 @@ class _TodayBody extends ConsumerWidget {
         padding: const EdgeInsets.only(bottom: 24),
         children: [
           const GuideHomeHeading(),
+          const TodayAttentionCard(),
           const SessionScheduleCard(),
           if (health != null) _DongpaDataHealthBanner(health: health!),
           if (hasReconciliationMismatch)
@@ -1162,6 +1181,15 @@ class _TodayApprovalQueueCardState
 
   @override
   Widget build(BuildContext context) {
+    final current = ref.watch(dongpaStateProvider);
+    if (current.isLoading ||
+        current.hasError ||
+        !identical(current.asData?.value, widget.dongpaState)) {
+      return const SectionCard(
+        title: '주문 후보',
+        child: Text('주문 계획을 다시 확인하고 있습니다. 접수 내역은 실행 감사에서 확인하세요.'),
+      );
+    }
     final lines = widget.lines;
     final guardDecision = _guardDecision(watch: true);
     final colorMode = ref.watch(orderColorModeProvider);
@@ -2626,10 +2654,10 @@ class _TodayRunbookCard extends ConsumerWidget {
         children: [
           Text(
             warningCount > 0
-                ? '확인 필요 $warningCount개 · 실행 $actionCount개'
+                ? '확인 필요 $warningCount개 · 검토 $actionCount개'
                 : actionCount > 0
-                ? '실행할 항목 $actionCount개'
-                : '오늘 필수 확인 항목이 정리되었습니다',
+                ? '검토할 항목 $actionCount개'
+                : '오늘의 운영 절차',
             style: const TextStyle(
               color: AppColors.textSecondary,
               fontSize: 13,
@@ -2652,7 +2680,9 @@ class _TodayRunbookCard extends ConsumerWidget {
     final latestPrice = state.boardSummary.latestPrice;
     final hasPriceData = state.lastPriceDate != null && latestPrice != null;
     final isPriceStale = health?.isPriceStale ?? false;
-    final reconciliation = ref.watch(dongpaAccountReconciliationViewProvider);
+    final reconciliation = snapshot?.environment == 'real'
+        ? ref.watch(dongpaAccountReconciliationViewProvider)
+        : null;
 
     return [
       if (hasPriceData && !isPriceStale)
@@ -2689,38 +2719,36 @@ class _TodayRunbookCard extends ConsumerWidget {
           title: '전일 체결 ${view.yesterdayFills.length}건 확인',
           detail: '직전 미국장 체결 내역을 운용 원장 및 계좌와 대조하세요',
         ),
-      if (state.orderLines.isEmpty)
+      if (reconciliation == null)
         const _RunbookStep(
-          status: _RunbookStepStatus.done,
-          title: 'KIS 미체결 대사 대기',
-        )
-      else if (reconciliation == null)
-        _RunbookStep(
           status: _RunbookStepStatus.warn,
-          title: 'KIS 미체결 대사 미확인',
-          detail: '계좌 스냅샷을 불러와 로컬 ${state.orderLines.length}개 주문 후보와 비교하세요',
+          title: '운용 원장 대사 미확인',
+          detail: '실제 접수 기록과 계좌 내역을 대조합니다. 계산된 후보는 포함하지 않습니다.',
         )
       else if (reconciliation.pendingOrdersMatched)
         _RunbookStep(
           status: _RunbookStepStatus.done,
-          title: 'KIS 미체결 대사 일치',
+          title: '미체결 대사 일치',
           detail:
               '로컬 ${reconciliation.localOrderCount}개 · 계좌 ${reconciliation.accountPendingOrderCount}개 · 매칭 ${reconciliation.matchedOrderCount}개',
         )
       else
         _RunbookStep(
           status: _RunbookStepStatus.blocked,
-          title: 'KIS 미체결 대사 불일치',
+          title: '미체결 대사 불일치',
           detail:
               '로컬 ${reconciliation.localOrderCount}개 · 계좌 ${reconciliation.accountPendingOrderCount}개 · 매칭 ${reconciliation.matchedOrderCount}개',
         ),
       if (state.orderLines.isEmpty)
-        const _RunbookStep(status: _RunbookStepStatus.done, title: '오늘 주문 없음')
+        const _RunbookStep(
+          status: _RunbookStepStatus.done,
+          title: '계산된 주문 후보 없음',
+        )
       else
         _RunbookStep(
           status: _RunbookStepStatus.action,
-          title: '브로커 준비 행 ${state.orderLines.length}개 실행',
-          detail: 'Order Prep/브로커 준비 행을 복사하거나 라이브 게이트에서 제출하세요',
+          title: '계산된 주문 후보 ${state.orderLines.length}개 검토',
+          detail: '전략이 계산한 후보입니다. 실제 접수 여부는 실행 감사에서 확인하세요.',
         ),
     ];
   }
@@ -3220,7 +3248,9 @@ class _BrokerWarningCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final mocLines = lines.where((l) => l.orderType == 'SELL_MOC').toList();
     final reservations = lines.where((l) => l.reservationDate != null).toList();
-    final reconciliation = ref.watch(dongpaAccountReconciliationViewProvider);
+    final reconciliation = snapshot?.environment == 'real'
+        ? ref.watch(dongpaAccountReconciliationViewProvider)
+        : null;
     final warnings = <_WarningItem>[
       if (reconciliation != null)
         _WarningItem(

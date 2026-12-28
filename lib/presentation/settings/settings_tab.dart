@@ -30,6 +30,7 @@ import '../../providers/kiwoom_provider.dart';
 import '../../providers/macro_provider.dart';
 import '../../providers/notification_provider.dart';
 import '../../providers/security_provider.dart';
+import '../shell/nav_state.dart';
 import '../theme/colors.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_chip.dart';
@@ -55,6 +56,9 @@ enum _SettingsGroup {
 
 class _SettingsTabState extends ConsumerState<SettingsTab> {
   _SettingsGroup _group = _SettingsGroup.all;
+  final _overviewAnchor = GlobalKey();
+  final _haltAnchor = GlobalKey();
+  final _haltPanel = ExpansibleController();
   final _formKey = GlobalKey<FormState>();
   final _appkeyCtrl = TextEditingController();
   final _appsecretCtrl = TextEditingController();
@@ -111,7 +115,23 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
       _onTextChange(field, _clearKiwoomCheck);
     }
     _loadConnections();
-    if (!widget._connectionOnly) _loadFredKeyStatus();
+    if (!widget._connectionOnly) {
+      _loadFredKeyStatus();
+      ref.listenManual(settingsFocusProvider, (_, target) {
+        if (target == null) return;
+        final halt = target == SettingsFocus.halt;
+        setState(() {
+          _group = halt ? _SettingsGroup.safety : _SettingsGroup.connection;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || ref.read(settingsFocusProvider) != target) return;
+          ref.read(settingsFocusProvider.notifier).state = null;
+          if (halt) _haltPanel.expand();
+          final anchor = (halt ? _haltAnchor : _overviewAnchor).currentContext;
+          if (anchor != null) Scrollable.ensureVisible(anchor);
+        });
+      }, fireImmediately: true);
+    }
   }
 
   void _onTextChange(TextEditingController field, VoidCallback changed) {
@@ -237,6 +257,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
 
   @override
   void dispose() {
+    _haltPanel.dispose();
     _appkeyCtrl.dispose();
     _appsecretCtrl.dispose();
     _accountNoCtrl.dispose();
@@ -565,6 +586,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _SettingsOverviewCard(
+            key: _overviewAnchor,
             broker: activeBroker,
             saved: saved,
             lastTest: activeBroker == null
@@ -716,7 +738,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
               const _DongpaOperationSection(),
               const _SecuritySettingsSection(),
               const _SelfTradeGuardSection(),
-              const _OrderKillSwitchSection(),
+              _OrderKillSwitchSection(key: _haltAnchor, controller: _haltPanel),
             ]),
           if (!widget._connectionOnly)
             group(_SettingsGroup.routine, [
@@ -731,6 +753,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
 
 class _SettingsOverviewCard extends StatelessWidget {
   const _SettingsOverviewCard({
+    super.key,
     required this.broker,
     required this.saved,
     required this.lastTest,
@@ -794,6 +817,7 @@ class _SettingsPanel extends StatelessWidget {
     required this.icon,
     required this.child,
     this.initiallyExpanded = false,
+    this.controller,
     this.status,
     this.trailing,
   });
@@ -803,6 +827,7 @@ class _SettingsPanel extends StatelessWidget {
   final IconData icon;
   final Widget child;
   final bool initiallyExpanded;
+  final ExpansibleController? controller;
   final Widget? status;
   final Widget? trailing;
 
@@ -817,6 +842,7 @@ class _SettingsPanel extends StatelessWidget {
         child: Theme(
           data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
           child: ExpansionTile(
+            controller: controller,
             initiallyExpanded: initiallyExpanded,
             maintainState: true,
             tilePadding: const EdgeInsets.fromLTRB(14, 6, 12, 6),
@@ -1638,7 +1664,8 @@ class _SelfTradeGuardSection extends ConsumerWidget {
 /// 킬 스위치: 1탭으로 모든 전략을 preview_only로 강등한다.
 /// 강등 후 재개는 운용 탭에서 개별 모드를 다시 올려야 한다(안전 방향 단방향).
 class _OrderKillSwitchSection extends ConsumerWidget {
-  const _OrderKillSwitchSection();
+  const _OrderKillSwitchSection({super.key, required this.controller});
+  final ExpansibleController controller;
 
   Future<void> _haltAll(WidgetRef ref) async {
     final store = ref.read(strategySettingsStoreProvider);
@@ -1655,13 +1682,16 @@ class _OrderKillSwitchSection extends ConsumerWidget {
     final activeCount = states?.where((s) => s.mode != 'preview_only').length;
     final allHalted = activeCount == 0;
     final halt = ref.watch(haltTrippedProvider);
-    final haltLabel = switch (halt) {
-      AsyncData(value: true) => '신규 실주문 차단',
-      AsyncData(value: false) => 'HALT 해제 상태',
-      AsyncError() => '차단 상태 미확인',
-      _ => '차단 상태 조회 중',
-    };
+    final haltLabel = halt.isLoading
+        ? '차단 상태 조회 중'
+        : switch (halt) {
+            AsyncData(value: true) => '신규 실주문 차단',
+            AsyncData(value: false) => 'HALT 해제 상태',
+            AsyncError() => '차단 상태 미확인',
+            _ => '차단 상태 조회 중',
+          };
     return _SettingsPanel(
+      controller: controller,
       title: '전략 모드·실주문 차단',
       subtitle: activeCount == null
           ? runStatesValue.hasError
@@ -1673,7 +1703,7 @@ class _OrderKillSwitchSection extends ConsumerWidget {
       icon: Icons.pan_tool_outlined,
       status: StatusChip(
         label: haltLabel,
-        status: halt.asData?.value == false
+        status: !halt.isLoading && halt.asData?.value == false
             ? ChipStatus.neutral
             : ChipStatus.warn,
       ),
@@ -1794,7 +1824,9 @@ class _HaltSentinelTileState extends ConsumerState<_HaltSentinelTile> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(haltTrippedProvider);
-    final tripped = state.asData?.value;
+    final tripped = state.isLoading || state.hasError
+        ? null
+        : state.asData?.value;
     if (tripped == null) {
       return ListTile(
         title: Text(state.hasError ? '신규 실주문 차단 상태 미확인' : '차단 상태 조회 중'),

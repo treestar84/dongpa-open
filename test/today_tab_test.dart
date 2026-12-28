@@ -7,6 +7,7 @@ import 'package:trade_bot/providers/account_reconciliation_provider.dart';
 import 'package:trade_bot/providers/dongpa_operating_provider.dart';
 import 'package:trade_bot/data/account/account_reconciliation.dart';
 import 'package:trade_bot/domain/orders/manual_order_approval.dart';
+import 'package:trade_bot/domain/orders/order_account_scope.dart';
 import 'package:trade_bot/domain/orders/order_lifecycle.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -46,6 +47,7 @@ import 'package:trade_bot/providers/dongpa_provider.dart';
 import 'package:trade_bot/providers/dongpa_tqqq_provider.dart';
 import 'package:trade_bot/providers/kis_provider.dart';
 import 'package:trade_bot/providers/notification_provider.dart';
+import 'package:trade_bot/providers/orders_provider.dart';
 import 'package:trade_bot/providers/protection_provider.dart';
 import 'package:trade_bot/providers/session_provider.dart';
 
@@ -534,6 +536,14 @@ final _mismatchedAccountSnapshot = AccountSnapshot(
   filledOrders: const [],
 );
 
+final _mockWithoutPendingOrders = AccountSnapshot(
+  environment: 'mock',
+  fetchedAt: _matchedAccountSnapshot.fetchedAt,
+  balance: _matchedAccountSnapshot.balance,
+  pendingOrders: const [],
+  filledOrders: const [],
+);
+
 final _matchedAccountSnapshotWithoutPendingOrders = AccountSnapshot(
   environment: 'real',
   fetchedAt: DateTime(2026, 5, 17, 9),
@@ -642,6 +652,17 @@ Future<void> _openLiveTicket(WidgetTester tester) async {
   expect(find.byKey(const ValueKey('today-confirm-validity')), findsOneWidget);
 }
 
+// Widget tests do not have the platform keychain for opaque account IDs.
+final _testAccountScope = orderAccountScopeProvider.overrideWith((ref) async {
+  final config = await ref.watch(kisConfigProvider.future);
+  if (config == null || !config.isConfigured) return null;
+  return OrderAccountScope(
+    broker: BrokerId.kis,
+    accountId: 'fixture-account',
+    environment: config.isMock ? 'mock' : 'live',
+  );
+});
+
 void main() {
   setUpAll(tz.initializeTimeZones);
   // The widget test binding has no initial lifecycle event.
@@ -670,6 +691,7 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           strategySettingsStoreProvider.overrideWithValue(strategyStore),
           dongpaPriceStoreProvider.overrideWithValue(priceStore),
           notificationSettingsRepositoryProvider.overrideWithValue(
@@ -730,6 +752,7 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
           accountSnapshotProvider.overrideWith(
             (ref) async => _matchedAccountSnapshot,
@@ -765,7 +788,15 @@ void main() {
     expect(find.text('보유수량'), findsNothing);
 
     final referenceTile = find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거');
-    await tester.ensureVisible(referenceTile);
+    await tester.scrollUntilVisible(
+      referenceTile,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(
+      tester.element(referenceTile),
+      alignment: .4,
+    );
     await tester.pumpAndSettle();
     await tester.tap(referenceTile);
     await tester.pumpAndSettle();
@@ -776,6 +807,105 @@ void main() {
 
     // 더 이상 동파 시뮬레이션 목업 라벨을 쓰지 않는다.
     expect(find.text('동파 총자산'), findsNothing);
+  });
+
+  testWidgets('계좌 키를 다시 확인할 때 이전 잔고와 건수, 계좌 표시와 주문 검토를 숨긴다', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 5600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final gateway = _FakeKisRepository();
+    const initial = OrderAccountScope(
+      broker: BrokerId.kis,
+      accountId: 'sample-a',
+      environment: 'mock',
+    );
+    Future<OrderAccountScope?> scope = Future.value(initial);
+    var snapshot = _matchedAccountSnapshot;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          orderAccountScopeProvider.overrideWith((_) => scope),
+          kisConfigProvider.overrideWith(
+            (_) async => const KisConfig(
+              environment: 'mock',
+              appkey: 'sample',
+              appsecret: 'sample',
+              accountNo: '12345678',
+              accountProductCode: '01',
+            ),
+          ),
+          kisRepositoryProvider.overrideWith((_) async => gateway),
+          dongpaStateProvider.overrideWith((_) async => _stateWithOrders()),
+          haltTrippedProvider.overrideWith((_) async => false),
+          trackedOrdersProvider.overrideWith(
+            (_) async => [
+              TrackedOrder(
+                id: 'waiting',
+                phase: OrderPhase.submitted,
+                method: 'LOC',
+                side: OrderSide.buy,
+                qty: 3,
+                price: 41,
+                createdAt: sampleNow,
+              ),
+            ],
+          ),
+          accountSnapshotProvider.overrideWith((_) async => snapshot),
+          unknownOrderResolutionProvider.overrideWith((_) async {}),
+          sessionPerformanceAutoRecordProvider.overrideWith((_) async => null),
+        ],
+        child: const MaterialApp(home: Scaffold(body: TodayTab())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final c = ProviderScope.containerOf(
+      tester.element(find.byType(TodayTab)),
+      listen: false,
+    );
+    final balance = find.text(r'$10,030.00');
+    final masked = find.textContaining('****5678');
+    final count = find.text('접수 미확인 · 1건');
+    final orders = find.text('주문 검토');
+    for (final target in [balance, masked, count, orders]) {
+      expect(target, findsWidgets);
+    }
+
+    snapshot = _realMatchedAccountSnapshot;
+    c.invalidate(accountSnapshotProvider);
+    await tester.pumpAndSettle();
+    expect(balance, findsNothing, reason: '이전 실전 잔고가 모의 계좌에 표시되지 않아야 함');
+    expect(count, findsOneWidget, reason: '해당 계좌에 저장된 주문 수는 별도 근거');
+    snapshot = _matchedAccountSnapshot;
+    c.invalidate(accountSnapshotProvider);
+    await tester.pumpAndSettle();
+    expect(balance, findsOneWidget);
+
+    final gate = Completer<OrderAccountScope?>();
+    scope = gate.future;
+    c.invalidate(orderAccountScopeProvider);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    for (final loading in [true, false]) {
+      if (!loading) {
+        gate.completeError(StateError('sensitive details'));
+        await tester.pumpAndSettle();
+      }
+      for (final target in [balance, masked, count, orders]) {
+        expect(target, findsNothing);
+      }
+      expect(find.text(loading ? '계좌 확인 중' : '계좌 구분 확인 필요'), findsOneWidget);
+      expect(find.textContaining('sensitive details'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home-open-unconfirmed')),
+          matching: find.text('미확인'),
+        ),
+        findsOneWidget,
+      );
+    }
+    expect(gateway.submitCount, 0);
+    expect(gateway.orderableCount, 0);
+    expect(gateway.cancelCount, 0);
   });
 
   testWidgets('Today exposes broker parity order surfaces and copy rows', (
@@ -808,6 +938,7 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
           accountSnapshotProvider.overrideWith(
             (ref) async => _matchedAccountSnapshot,
@@ -845,7 +976,15 @@ void main() {
     expect(find.text('거절'), findsWidgets);
 
     final referenceTile = find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거');
-    await tester.ensureVisible(referenceTile);
+    await tester.scrollUntilVisible(
+      referenceTile,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(
+      tester.element(referenceTile),
+      alignment: .4,
+    );
     await tester.pumpAndSettle();
     await tester.tap(referenceTile);
     await tester.pumpAndSettle();
@@ -860,7 +999,9 @@ void main() {
     expect(find.text('운영 단계'), findsOneWidget);
     expect(find.text('가격 데이터 확인'), findsOneWidget);
     expect(find.text('모드/운영일 확인'), findsOneWidget);
-    expect(find.text('브로커 준비 행 3개 실행'), findsOneWidget);
+    expect(find.text('계산된 주문 후보 3개 검토'), findsOneWidget);
+    expect(find.text('브로커 준비 행 3개 실행'), findsNothing);
+    expect(find.textContaining('실제 접수 여부는 실행 감사에서 확인'), findsOneWidget);
     expect(find.text('합산 주문 내역'), findsOneWidget);
     expect(find.text('브로커 준비 행'), findsOneWidget);
     expect(find.text('브로커 체크리스트'), findsOneWidget);
@@ -918,9 +1059,10 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
           accountSnapshotProvider.overrideWith(
-            (ref) async => _matchedAccountSnapshotWithoutPendingOrders,
+            (ref) async => _mockWithoutPendingOrders,
           ),
           kisConfigProvider.overrideWith(
             (ref) async => const KisConfig(
@@ -1024,11 +1166,12 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           dongpaStateProvider.overrideWith(
             (ref) async => _stateWithConflictingLocOrders(),
           ),
           accountSnapshotProvider.overrideWith(
-            (ref) async => _matchedAccountSnapshotWithoutPendingOrders,
+            (ref) async => _mockWithoutPendingOrders,
           ),
           kisConfigProvider.overrideWith(
             (ref) async => const KisConfig(
@@ -1098,6 +1241,7 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
           accountSnapshotProvider.overrideWith(
             (ref) async => _matchedAccountSnapshot,
@@ -1149,6 +1293,7 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
           accountSnapshotProvider.overrideWith(
             (ref) async => _matchedAccountSnapshot,
@@ -1226,6 +1371,7 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
           accountSnapshotProvider.overrideWith(
             (ref) async => snapshotWithMarketPending,
@@ -1291,6 +1437,7 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
           accountSnapshotProvider.overrideWith((ref) async => null),
           kisConfigProvider.overrideWith(
@@ -1344,6 +1491,7 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
           accountSnapshotProvider.overrideWith(
             (ref) async => _matchedAccountSnapshotWithoutPendingOrders,
@@ -1399,6 +1547,7 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
           accountSnapshotProvider.overrideWith(
             (ref) async => _matchedAccountSnapshotWithoutPendingOrders,
@@ -1450,6 +1599,7 @@ void main() {
         ProviderScope(
           overrides: [
             confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+            _testAccountScope,
             dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
             accountSnapshotProvider.overrideWith(
               (ref) async => _matchedAccountSnapshotWithoutPendingOrders,
@@ -1501,6 +1651,7 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
           accountSnapshotProvider.overrideWith(
             (ref) async => _matchedAccountSnapshotWithoutPendingOrders,
@@ -1868,6 +2019,7 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
           accountSnapshotProvider.overrideWith(
             (ref) async => _mismatchedAccountSnapshot,
@@ -1907,6 +2059,7 @@ void main() {
         ProviderScope(
           overrides: [
             confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+            _testAccountScope,
             dongpaAccountReconciliationProvider.overrideWith(
               (ref) async => const DongpaAccountReconciliation(
                 localHoldingQty: 38,
@@ -1960,6 +2113,7 @@ void main() {
         ProviderScope(
           overrides: [
             confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+            _testAccountScope,
             dongpaAccountReconciliationProvider.overrideWith(
               (ref) async => null,
             ),
@@ -2002,6 +2156,7 @@ void main() {
         ProviderScope(
           overrides: [
             confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+            _testAccountScope,
             dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
             accountSnapshotProvider.overrideWith(
               (ref) async => _realMatchedAccountSnapshot,
@@ -2040,6 +2195,7 @@ void main() {
         ProviderScope(
           overrides: [
             confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+            _testAccountScope,
             dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
             accountSnapshotProvider.overrideWith(
               (ref) async => _mismatchedAccountSnapshot,
@@ -2076,6 +2232,7 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           dongpaStateProvider.overrideWith(
             (ref) async => _stateWithoutMarketData(),
           ),
@@ -2092,11 +2249,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('운영 단계'), findsOneWidget);
     expect(find.text('가격 데이터 확인 필요'), findsOneWidget);
-    expect(find.text('KIS 미체결 대사 대기'), findsOneWidget);
-    expect(find.text('오늘 주문 없음'), findsOneWidget);
-    expect(find.text('확인 필요 1개 · 실행 0개'), findsOneWidget);
+    expect(find.text('운용 원장 대사 미확인'), findsOneWidget);
+    expect(find.text('계산된 주문 후보 없음'), findsOneWidget);
+    expect(find.text('확인 필요 2개 · 검토 0개'), findsOneWidget);
 
-    await tester.ensureVisible(find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거'));
+    await Scrollable.ensureVisible(
+      tester.element(find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거')),
+      alignment: .4,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거'));
     await tester.pumpAndSettle();
     // 가격 상세는 참고에서 열고, 데이터 확인으로 이동할 수 있다.
@@ -2122,6 +2283,7 @@ void main() {
         ProviderScope(
           overrides: [
             confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+            _testAccountScope,
             orderClockProvider.overrideWithValue(
               () => DateTime.utc(2026, 6, 9, 13),
             ),
@@ -2205,6 +2367,7 @@ void main() {
         ProviderScope(
           overrides: [
             confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+            _testAccountScope,
             orderClockProvider.overrideWithValue(
               () => DateTime.utc(2026, 6, 13, 14),
             ),
@@ -2247,6 +2410,7 @@ void main() {
         ProviderScope(
           overrides: [
             confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+            _testAccountScope,
             dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
             // 돌파 루프가 같은 종목(SOXL)에 반대방향(매도) 주문을 내면
             // OrderCoordinator가 동파 매수를 당일 억제 대상으로 판정한다
@@ -2468,6 +2632,7 @@ void main() {
       ProviderScope(
         overrides: [
           confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+          _testAccountScope,
           dongpaStateProvider.overrideWith((ref) async => _stateWithOrders()),
           // 돌파 루프가 같은 종목(SOXL)에 반대방향(매도) 주문을 내면
           // OrderCoordinator가 동파 매수를 당일 억제 대상으로 판정해

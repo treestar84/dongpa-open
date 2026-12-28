@@ -269,6 +269,23 @@ void main() {
         await settle();
       }
 
+      final haltTarget = find.byKey(
+        const ValueKey('today-attention-open-haltUnknown'),
+      );
+      await reveal(haltTarget);
+      await t.tap(haltTarget);
+      await settle();
+      expect(
+        t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '운용·안전')).selected,
+        isTrue,
+      );
+      expect(find.text('신규 실주문 차단 상태 미확인'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('kill-switch-halt-sentinel')),
+        findsNothing,
+      );
+      router.go('/today');
+      await settle();
       final unknown = find.byKey(const ValueKey('home-open-unconfirmed'));
       final pending = find.byKey(const ValueKey('home-open-pending'));
       await reveal(unknown);
@@ -284,9 +301,29 @@ void main() {
       failHaltRead = false;
       final retryHalt = find.text('차단 상태 다시 조회');
       await reveal(retryHalt);
+      final todayScroll = Scrollable.of(t.element(retryHalt)).position;
       await t.tap(retryHalt);
       await settle();
       expect(find.text('주문 차단 상태 조회 실패'), findsNothing);
+      todayScroll.jumpTo(0);
+      await settle();
+      final first = find.byKey(
+        const ValueKey('today-attention-open-awaitingReceipt'),
+      );
+      await reveal(first);
+      expect(find.text('접수 미확인 · 1건'), findsOneWidget);
+      await t.tap(first);
+      await settle();
+      expect(
+        t
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '접수 미확인'))
+            .selected,
+        isTrue,
+      );
+      expect(find.byKey(const ValueKey('ux-pending')), findsOneWidget);
+      expect(find.byKey(const ValueKey('ux-rejected')), findsNothing);
+      router.go('/today');
+      await settle();
       final daily = find.text('주문 원장에 3건 기록');
       await reveal(daily);
       await t.tap(daily);

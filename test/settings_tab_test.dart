@@ -21,6 +21,7 @@ import 'package:trade_bot/domain/config/security_settings.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_config.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
 import 'package:trade_bot/presentation/settings/settings_tab.dart';
+import 'package:trade_bot/presentation/shell/nav_state.dart';
 import 'package:trade_bot/providers/dongpa_provider.dart';
 import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:trade_bot/providers/kis_provider.dart';
@@ -267,6 +268,50 @@ final _matchedAccountSnapshot = AccountSnapshot(
 
 void main() {
   setUpAll(tzdata.initializeTimeZones);
+
+  testWidgets('오늘 → 차단 설정은 항목만 펼치고, 다시 연결 설정으로 이동할 수 있다', (t) async {
+    var writes = 0;
+    await t.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsFocusProvider.overrideWith((_) => SettingsFocus.halt),
+          kisConfigProvider.overrideWith((_) async => null),
+          kiwoomConfigProvider.overrideWith((_) async => null),
+          strategyRunStatesProvider.overrideWith((_) async => []),
+          haltTrippedProvider.overrideWith((_) async => true),
+          haltReasonProvider.overrideWith((_) async => '점검 중'),
+          haltSwitchProvider.overrideWith((_) {
+            writes++;
+            throw StateError('no actions');
+          }),
+        ],
+        child: const MaterialApp(home: Scaffold(body: SettingsTab())),
+      ),
+    );
+    await t.pumpAndSettle();
+    final state = ProviderScope.containerOf(
+      t.element(find.byType(SettingsTab)),
+      listen: false,
+    );
+    final toggle = find.byKey(const ValueKey('kill-switch-halt-sentinel'));
+    final safety = find.widgetWithText(ChoiceChip, '운용·안전');
+    expect(t.widget<ChoiceChip>(safety).selected, isTrue);
+    expect(t.widget<SwitchListTile>(toggle).value, isTrue);
+    expect(find.text('점검 중'), findsOneWidget);
+    expect(state.read(settingsFocusProvider), isNull);
+    state.read(settingsFocusProvider.notifier).state = SettingsFocus.connection;
+    await t.pumpAndSettle();
+    expect(
+      t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '계좌 연결')).selected,
+      isTrue,
+    );
+    expect(toggle, findsNothing);
+    state.read(settingsFocusProvider.notifier).state = SettingsFocus.halt;
+    await t.pumpAndSettle();
+    expect(t.widget<SwitchListTile>(toggle).value, isTrue);
+    expect(writes, 0);
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets(
     'checking a draft and canceling its masked confirmation keep the saved profile',

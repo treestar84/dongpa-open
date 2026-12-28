@@ -29,6 +29,12 @@ final marketSectionProvider = StateProvider<MarketSection>(
 
 enum AccountSection { summary, reconciliation, holdings, orders }
 
+/// One-shot display request for an existing or newly opened settings tab.
+/// Never carries a secret, account number, or switch value.
+enum SettingsFocus { halt, connection }
+
+final settingsFocusProvider = StateProvider<SettingsFocus?>((_) => null);
+
 final historySectionProvider = StateProvider<HistorySection>(
   (ref) => HistorySection.overview,
 );
