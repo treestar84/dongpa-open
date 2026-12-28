@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/broker_provider.dart';
+import '../../providers/account_display_provider.dart';
 import '../../data/notifications/notification_navigation.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -33,18 +34,23 @@ class ReviewTab extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final display = _section == 1 ? ref.watch(accountDisplayProvider) : null;
     final scope = noticeScope == null
         ? null
         : ref.watch(orderAccountScopeProvider);
-    final key = scope?.isLoading == false && scope?.hasError == false
-        ? scope?.asData?.value?.key
+    final key =
+        scope?.isLoading == false &&
+            scope?.hasError == false &&
+            display?.scope?.key == scope?.asData?.value?.key
+        ? display?.scope?.key
         : null;
     final matches =
         (!fromAccount && noticeScope == null) ||
         (key != null &&
             notificationScope(key) == noticeScope &&
-            (!fromAccount ||
-                (noticeOrders.length == 1 && noticeOrders.single.isNotEmpty)));
+            noticeOrders.isNotEmpty &&
+            noticeOrders.every((id) => id.trim().isNotEmpty) &&
+            (!fromAccount || noticeOrders.length == 1));
     return Column(
       children: [
         Padding(
@@ -82,7 +88,8 @@ class ReviewTab extends ConsumerWidget {
                 if (!matches)
                   ListTile(
                     title: Text(
-                      scope?.isLoading == true
+                      scope?.isLoading == true ||
+                              display?.visibility == AccountVisibility.checking
                           ? (fromAccount ? '대사 계좌 확인 중…' : '알림 계좌 확인 중…')
                           : fromAccount
                           ? '현재 계좌에서 이 주문을 확인할 수 없습니다.'
@@ -112,8 +119,11 @@ class ReviewTab extends ConsumerWidget {
                     dongpaDay: dongpaDay,
                     initialUnconfirmed: unconfirmed,
                   ),
-                if (!fromAccount && noticeScope == null && dongpaDay == null)
-                  const BrokerObservationCard(),
+                if (!fromAccount &&
+                    noticeScope == null &&
+                    dongpaDay == null &&
+                    display?.connected == true)
+                  BrokerObservationCard(key: ObjectKey(display!.scope)),
               ],
             ),
             _ => const Column(

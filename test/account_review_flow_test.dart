@@ -85,6 +85,7 @@ Future<GoRouter> _pump(
   required List<PendingOrder> pending,
   Override? journal,
   Override? checkpoint,
+  Future<void> Function()? beforeConfig,
   bool mock = false,
   double width = 440,
   double scale = 1,
@@ -122,6 +123,7 @@ Future<GoRouter> _pump(
       overrides: [
         ...accountIdentityFixture(
           clock: () => _now,
+          beforeConfig: beforeConfig,
           scope: mock ? mockScope : liveScope,
         ),
         accountSnapshotProvider.overrideWith((ref) async {
@@ -247,6 +249,38 @@ void main() {
       c.invalidate(orderAccountScopeProvider);
       await t.pumpAndSettle();
       expect(requests, 1);
+    },
+  );
+
+  testWidgets(
+    'scoped audit link hides a retained scope until the configuration is resolved',
+    (t) async {
+      final next = Completer<void>();
+      var checks = 0;
+      await _pump(
+        t,
+        beforeConfig: () async {
+          if (++checks > 1) await next.future;
+        },
+        local: [_local('A')],
+        pending: [],
+        initial:
+            '/dashboard?section=orders&from=account&order=record-A&scope=${notificationScope(liveScope.key)}',
+      );
+      final order = find.byKey(const ValueKey('record-A'));
+      expect(order, findsOneWidget);
+      final c = ProviderScope.containerOf(t.element(order), listen: false);
+      final configSub = c.listen(activeBrokerConfigStatusProvider, (_, _) {});
+      addTearDown(configSub.close);
+      await t.pumpAndSettle();
+      final config = c.refresh(activeBrokerConfigStatusProvider);
+      expect(config.isLoading && config.hasValue, isTrue);
+      await t.pump();
+      expect(order, findsNothing);
+      expect(find.text('대사 계좌 확인 중…'), findsOneWidget);
+      next.complete();
+      await t.pumpAndSettle();
+      expect(order, findsOneWidget);
     },
   );
 

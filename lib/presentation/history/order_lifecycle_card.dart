@@ -39,6 +39,7 @@ class OrderLifecycleCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final generation = (
+      ref.watch(activeBrokerConfigStatusProvider.future),
       ref.watch(orderAccountScopeProvider.future),
       ref.watch(trackedOrdersProvider.future),
       ref.watch(legacyOrderReviewProvider.future),
@@ -46,6 +47,7 @@ class OrderLifecycleCard extends ConsumerWidget {
     return _JournalBody(
       key: ValueKey((
         generation,
+        ref.watch(accountDisplayProvider).visibility,
         initialUnconfirmed,
         orderId,
         dongpaDay,
@@ -105,12 +107,15 @@ class _JournalBodyState extends ConsumerState<_JournalBody> {
     return !account.isLoading &&
         !account.hasError &&
         account.asData?.value != null &&
+        ref.read(accountDisplayProvider).scope?.key ==
+            account.requireValue!.key &&
         !ledger.isLoading &&
         !ledger.hasError &&
         !legacy.isLoading &&
         !legacy.hasError &&
         widget.generation ==
             (
+              ref.read(activeBrokerConfigStatusProvider.future),
               ref.read(orderAccountScopeProvider.future),
               ref.read(trackedOrdersProvider.future),
               ref.read(legacyOrderReviewProvider.future),
@@ -121,26 +126,37 @@ class _JournalBodyState extends ConsumerState<_JournalBody> {
   Widget build(BuildContext context) {
     final source = widget.source;
     final account = ref.watch(orderAccountScopeProvider);
+    final display = ref.watch(accountDisplayProvider);
     final ordersAsync = ref.watch(trackedOrdersProvider);
     final legacyAsync = ref.watch(legacyOrderReviewProvider);
+    final identifying =
+        account.isLoading || display.visibility == AccountVisibility.checking;
     final loading =
-        account.isLoading || ordersAsync.isLoading || legacyAsync.isLoading;
-    final loadFailed =
-        account.hasError || ordersAsync.hasError || legacyAsync.hasError;
-    final scope = account.isLoading || account.hasError
+        identifying || ordersAsync.isLoading || legacyAsync.isLoading;
+    final scope =
+        identifying ||
+            account.hasError ||
+            account.asData?.value?.key != display.scope?.key
         ? null
-        : account.asData?.value;
+        : display.scope;
+    final loadFailed =
+        !identifying &&
+        (account.hasError ||
+            display.visibility == AccountVisibility.unavailable ||
+            display.connected && scope == null ||
+            scope != null &&
+                (!ordersAsync.isLoading && ordersAsync.hasError ||
+                    !legacyAsync.isLoading && legacyAsync.hasError));
     final ready = !loading && !loadFailed && scope != null;
     final legacy =
         scope != null && !legacyAsync.isLoading && !legacyAsync.hasError
         ? legacyAsync.asData?.value
         : null;
-    final canReview =
-        ready &&
-        legacy != null &&
-        ref.watch(accountDisplayProvider).scope?.key == scope.key;
+    final canReview = ready && legacy != null;
     final orders = ready ? ordersAsync.requireValue : const <TrackedOrder>[];
     final cancels = ref.watch(recentCancellationsProvider);
+    final cancelFailed =
+        scope != null && !cancels.isLoading && cancels.hasError;
     final cancelRows = scope == null || cancels.isLoading || cancels.hasError
         ? const <Map<String, Object?>>[]
         : cancels.requireValue;
@@ -157,9 +173,13 @@ class _JournalBodyState extends ConsumerState<_JournalBody> {
             scope?.environment == 'live'
         ? candidate
         : null;
-    final auditFailure = ref.watch(orderAuditFailureProvider);
+    final auditFailure = scope == null
+        ? null
+        : ref.watch(orderAuditFailureProvider);
     // 재시작 대사 결과 — 위험/주의 델타(matched 제외)나 대사 불가만 표면화한다.
-    final reconcileReport = ref.watch(lastReconcileReportProvider);
+    final reconcileReport = scope == null
+        ? null
+        : ref.watch(lastReconcileReportProvider);
     final reconcileFindings = reconcileReport == null
         ? const <ReconcileFinding>[]
         : reconcileReport.findings
@@ -175,7 +195,7 @@ class _JournalBodyState extends ConsumerState<_JournalBody> {
         !focused &&
         orders.isEmpty &&
         cancelRows.isEmpty &&
-        !cancels.hasError &&
+        !cancelFailed &&
         auditFailure == null &&
         !showReconcile &&
         legacy == null &&
@@ -235,7 +255,7 @@ class _JournalBodyState extends ConsumerState<_JournalBody> {
                             ],
                           ),
                   ),
-            if (cancels.hasError)
+            if (cancelFailed)
               const Text('취소 요청 기록을 읽지 못했습니다. 증권사의 원주문과 잔여 수량을 확인하세요.'),
             if (!focused && cancelRows.isNotEmpty)
               ExpansionTile(
@@ -464,7 +484,7 @@ class _JournalBodyState extends ConsumerState<_JournalBody> {
                           }
                         }),
                         title: Text(
-                          '${order.createdAt.toIso8601String().split('T').first} '
+                          '미국 거래일 ${displayTradingDate(recordedAuditDay(order))} · '
                           '${order.symbol ?? '?'} ${order.side.name} ${order.qty}주',
                         ),
                         subtitle: Text(

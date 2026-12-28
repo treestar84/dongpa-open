@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:trade_bot/domain/broker/broker_types.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trade_bot/data/orders/lifecycle_tracked_broker_repository.dart';
@@ -51,6 +53,7 @@ Future<void> _pump(
   Override? ledger,
   Override? scope,
   Override? legacy,
+  Override? config,
   Override? plans,
   Override? cash,
   Override? cancels,
@@ -64,6 +67,15 @@ Future<void> _pump(
   await t.pumpWidget(
     ProviderScope(
       overrides: [
+        confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+        config ??
+            activeBrokerConfigStatusProvider.overrideWith(
+              (_) async => const BrokerConfigStatus(
+                brokerId: BrokerId.kis,
+                isConfigured: true,
+                environment: 'real',
+              ),
+            ),
         scope ?? orderAccountScopeProvider.overrideWith((_) async => liveScope),
         ledger ??
             trackedOrdersProvider.overrideWith((_) async => orders ?? _rows),
@@ -120,6 +132,124 @@ Future<void> _tap(WidgetTester t, Finder f) async {
 Finder _chip(String label) => find.widgetWithText(ChoiceChip, label);
 
 void main() {
+  for (final fail in [true, false]) {
+    testWidgets(
+      'revoked display suppresses old journal and stale clipboard callback during config reload, error=$fail',
+      (t) async {
+        final copied = <String>[];
+        final messenger = t.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'Clipboard.setData') {
+            copied.add((call.arguments as Map)['text'] as String);
+          }
+          return null;
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+        final next = Completer<BrokerConfigStatus>();
+        var reads = 0;
+        await _pump(
+          t,
+          orders: [_item(7)],
+          warning: true,
+          config: activeBrokerConfigStatusProvider.overrideWith(
+            (_) async => ++reads == 1
+                ? const BrokerConfigStatus(
+                    brokerId: BrokerId.kis,
+                    isConfigured: true,
+                    environment: 'real',
+                  )
+                : next.future,
+          ),
+        );
+        final finder = find.widgetWithText(TextButton, '주문번호 N7');
+        final c = ProviderScope.containerOf(t.element(finder), listen: false);
+        final tap = t.widget<TextButton>(finder).onPressed!;
+        tap();
+        await t.pump();
+        expect(copied, ['N7']);
+        final configSub = c.listen(activeBrokerConfigStatusProvider, (_, _) {});
+        addTearDown(configSub.close);
+        await t.pumpAndSettle();
+        final waiting = c.refresh(activeBrokerConfigStatusProvider);
+        expect(waiting.isLoading && waiting.hasValue, isTrue);
+        tap();
+        await t.pump();
+        expect(copied, ['N7']);
+        expect(find.byKey(_search), findsNothing);
+        expect(find.byIcon(Icons.copy_outlined), findsNothing);
+        expect(find.textContaining('최근 취소 요청'), findsNothing);
+        expect(find.textContaining('원금 예약'), findsNothing);
+        expect(find.textContaining('주문 감사기록 저장에 실패'), findsNothing);
+        if (fail) {
+          next.completeError(StateError('private identity'));
+        } else {
+          next.complete(
+            const BrokerConfigStatus(
+              brokerId: BrokerId.kiwoom,
+              isConfigured: true,
+              environment: 'real',
+            ),
+          );
+        }
+        await t.pumpAndSettle();
+        tap();
+        await t.pump();
+        expect(copied, ['N7']);
+        expect(find.byIcon(Icons.copy_outlined), findsNothing);
+        expect(find.textContaining('private identity'), findsNothing);
+      },
+    );
+  }
+
+  testWidgets(
+    'older journal and cancel errors clear during retry and do not reappear on success',
+    (t) async {
+      final next = Completer<void>();
+      var ledger = 0, cancels = 0;
+      await _pump(
+        t,
+        ledger: trackedOrdersProvider.overrideWith((_) async {
+          if (++ledger == 1) throw StateError('private ledger');
+          await next.future;
+          return [_item(42)];
+        }),
+        cancels: recentCancellationsProvider.overrideWith((_) async {
+          if (++cancels == 1) throw StateError('private cancel');
+          await next.future;
+          return [];
+        }),
+      );
+      final error = find.byKey(const ValueKey('order-journal-load-error'));
+      final failedCancel = find.textContaining('취소 요청 기록을 읽지 못했습니다.');
+      expect(error, findsOneWidget);
+      expect(failedCancel, findsOneWidget);
+      final c = ProviderScope.containerOf(t.element(error), listen: false);
+      final retry = c.refresh(trackedOrdersProvider);
+      final retryCancel = c.refresh(recentCancellationsProvider);
+      expect(
+        retry.isLoading &&
+            retry.hasError &&
+            retryCancel.isLoading &&
+            retryCancel.hasError,
+        isTrue,
+      );
+      await t.pumpAndSettle();
+      expect(find.text('계좌 주문 기록 조회 중…'), findsOneWidget);
+      expect(error, findsNothing);
+      expect(failedCancel, findsNothing);
+      next.complete();
+      await t.pumpAndSettle();
+      expect(find.text('주문번호 N42'), findsOneWidget);
+      expect(error, findsNothing);
+      expect(failedCancel, findsNothing);
+    },
+  );
+
   testWidgets(
     'independently refreshed source, reservation and cancellation data never retain previous rows or private errors',
     (t) async {
@@ -139,7 +269,7 @@ void main() {
           throw StateError('private reserve');
         }),
         cancels: recentCancellationsProvider.overrideWith((_) async {
-          if (++summaries == 1)
+          if (++summaries == 1) {
             return [
               {
                 'trade_date': '20261222',
@@ -150,6 +280,7 @@ void main() {
                 'receipt': null,
               },
             ];
+          }
           await pending.future;
           throw StateError('private cancellation');
         }),
