@@ -36,6 +36,7 @@ import '../widgets/korean_text.dart';
 import '../widgets/metric_sentiment.dart';
 import '../widgets/money_text.dart' show formatUsd;
 import 'backtest_cash_review.dart';
+import 'backtest_timeline_card.dart';
 import 'lab_metrics.dart';
 import 'validation_panel.dart';
 
@@ -678,6 +679,8 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
             result: result,
             cash: review.cash!,
           ),
+          const SizedBox(height: 16),
+          BacktestTimelineCard(result: result),
           const SizedBox(height: 16),
           _StatsGrid(result: result),
           if (result.pendingForcedExitCount > 0) ...[
