@@ -196,22 +196,18 @@ BacktestDataCoverage preflightBacktestData({
   final effectiveEnd = result.isEmpty ? availableEnd : result.last.$1;
 
   if (result.isNotEmpty) {
-    final observed = result.map((point) => point.$1).toSet();
-    final missing = <DateTime>[];
-    final unexpected = <DateTime>[];
-    var cursor = effectiveStart;
-    while (!cursor.isAfter(effectiveEnd)) {
-      final tradingDay = UsEquityBacktestCalendar.isTradingDay(cursor);
-      if (tradingDay && !observed.contains(cursor)) missing.add(cursor);
-      if (!tradingDay && observed.contains(cursor)) unexpected.add(cursor);
-      cursor = shiftCivilDate(cursor, 1);
-    }
+    final (missing, unexpected) = _checkRange(
+      result.map((point) => point.$1).toSet(),
+      effectiveStart,
+      effectiveEnd,
+      includeEnd: true,
+    );
     if (missing.isNotEmpty) {
       issues.add(
         BacktestDataIssue(
           code: 'MISSING_TRADING_DAYS',
           severity: BacktestIssueSeverity.blocking,
-          message: '정상 거래일 가격이 누락되었습니다: ${_dateList(missing)}',
+          message: '정상 거래일 가격이 누락되었습니다: ${missing.labels}',
         ),
       );
     }
@@ -220,7 +216,7 @@ BacktestDataCoverage preflightBacktestData({
         BacktestDataIssue(
           code: 'UNEXPECTED_MARKET_CLOSED_BARS',
           severity: BacktestIssueSeverity.blocking,
-          message: '휴장일로 확인되는 가격 봉이 포함되었습니다: ${_dateList(unexpected)}',
+          message: '휴장일로 확인되는 가격 봉이 포함되었습니다: ${unexpected.labels}',
         ),
       );
     }
@@ -228,22 +224,18 @@ BacktestDataCoverage preflightBacktestData({
   if (policy.requireEngineInputContinuity &&
       result.isNotEmpty &&
       availableStart.isBefore(effectiveStart)) {
-    final observed = normalized.map((point) => point.$1).toSet();
-    final missing = <DateTime>[];
-    final unexpected = <DateTime>[];
-    var cursor = availableStart;
-    while (cursor.isBefore(effectiveStart)) {
-      final tradingDay = UsEquityBacktestCalendar.isTradingDay(cursor);
-      if (tradingDay && !observed.contains(cursor)) missing.add(cursor);
-      if (!tradingDay && observed.contains(cursor)) unexpected.add(cursor);
-      cursor = shiftCivilDate(cursor, 1);
-    }
+    final (missing, unexpected) = _checkRange(
+      normalized.map((point) => point.$1).toSet(),
+      availableStart,
+      effectiveStart,
+      includeEnd: false,
+    );
     if (missing.isNotEmpty) {
       issues.add(
         BacktestDataIssue(
           code: 'MISSING_ENGINE_INPUT_DAYS',
           severity: BacktestIssueSeverity.blocking,
-          message: '지표·워밍업 구간의 정상 거래일 가격이 누락됐습니다: ${_dateList(missing)}',
+          message: '지표·워밍업 구간의 정상 거래일 가격이 누락됐습니다: ${missing.labels}',
         ),
       );
     }
@@ -252,7 +244,7 @@ BacktestDataCoverage preflightBacktestData({
         BacktestDataIssue(
           code: 'UNEXPECTED_ENGINE_INPUT_BARS',
           severity: BacktestIssueSeverity.blocking,
-          message: '지표·워밍업 구간에 휴장일 가격 봉이 포함됐습니다: ${_dateList(unexpected)}',
+          message: '지표·워밍업 구간에 휴장일 가격 봉이 포함됐습니다: ${unexpected.labels}',
         ),
       );
     }
@@ -344,17 +336,52 @@ DateTime latestCompletedBacktestSession(DateTime nowEt, {DateTime? through}) {
   return cursor;
 }
 
-String _dateList(List<DateTime> values) {
-  const limit = 5;
+(_FlaggedDays, _FlaggedDays) _checkRange(
+  Set<DateTime> observed,
+  DateTime from,
+  DateTime to, {
+  required bool includeEnd,
+}) {
+  final missing = _FlaggedDays();
+  final unexpected = _FlaggedDays();
+  for (final day in UsEquityBacktestCalendar.daysBetween(
+    from,
+    to,
+    includeEnd: includeEnd,
+  )) {
+    final present = observed.contains(day.date);
+    if (day.tradingDay && !present) missing.add(day.date);
+    if (!day.tradingDay && present) unexpected.add(day.date);
+  }
+  return (missing, unexpected);
+}
+
+const _dateLimit = 5;
+
+/// The UI only needs the earliest dates and the exact remaining count.
+/// A sparse price history can otherwise allocate a list larger than the input.
+class _FlaggedDays {
+  final _examples = <DateTime>[];
+  int _total = 0;
+
+  void add(DateTime date) {
+    if (_examples.length < _dateLimit) _examples.add(date);
+    _total++;
+  }
+
+  bool get isNotEmpty => _total != 0;
+  String get labels => _dateList(_examples, total: _total);
+}
+
+String _dateList(List<DateTime> values, {int? total}) {
+  final count = total ?? values.length;
   final labels = values
-      .take(limit)
+      .take(_dateLimit)
       .map((date) {
         return '${date.year.toString().padLeft(4, '0')}-'
             '${date.month.toString().padLeft(2, '0')}-'
             '${date.day.toString().padLeft(2, '0')}';
       })
       .join(', ');
-  return values.length <= limit
-      ? labels
-      : '$labels 외 ${values.length - limit}일';
+  return count <= _dateLimit ? labels : '$labels 외 ${count - _dateLimit}일';
 }

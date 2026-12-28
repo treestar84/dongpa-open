@@ -15,18 +15,36 @@ class UsEquityBacktestCalendar {
     return !_closedDates(date.year).contains(date);
   }
 
-  static Set<DateTime> closedWeekdaysBetween(DateTime from, DateTime to) {
-    final result = <DateTime>{};
+  /// Local date labels in ascending order, including weekends. The holiday
+  /// set belongs to this iterator, so crossing a year or interleaving two
+  /// checks never changes the result of another scan.
+  static Iterable<({DateTime date, bool tradingDay})> daysBetween(
+    DateTime from,
+    DateTime to, {
+    bool includeEnd = true,
+  }) sync* {
     var cursor = DateTime(from.year, from.month, from.day);
     final end = DateTime(to.year, to.month, to.day);
-    while (!cursor.isAfter(end)) {
-      if (cursor.weekday <= DateTime.friday && !isTradingDay(cursor)) {
-        result.add(cursor);
+    int? year;
+    late Set<DateTime> closed;
+    while (cursor.isBefore(end) || (includeEnd && cursor == end)) {
+      if (year != cursor.year) {
+        year = cursor.year;
+        closed = _closedDates(year);
       }
+      yield (
+        date: cursor,
+        tradingDay:
+            cursor.weekday <= DateTime.friday && !closed.contains(cursor),
+      );
       cursor = shiftCivilDate(cursor, 1);
     }
-    return result;
   }
+
+  static Set<DateTime> closedWeekdaysBetween(DateTime from, DateTime to) => {
+    for (final day in daysBetween(from, to))
+      if (!day.tradingDay && day.date.weekday <= DateTime.friday) day.date,
+  };
 
   static Set<DateTime> _closedDates(int year) {
     final result = <DateTime>{
