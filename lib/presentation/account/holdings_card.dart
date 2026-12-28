@@ -17,11 +17,13 @@ class HoldingsCard extends StatefulWidget {
     required this.observedAt,
     required this.current,
     required this.money,
+    this.embedded = false,
   });
 
   final AccountBalance balance;
   final DateTime? observedAt;
   final bool current;
+  final bool embedded;
   final AccountMoney money;
 
   @override
@@ -69,85 +71,86 @@ class _HoldingsCardState extends State<HoldingsCard> {
     final rows = view.select(search.text, sort);
     final filtered = search.text.isNotEmpty || sort != HoldingSort.broker;
     final stamp = widget.observedAt;
-    return SectionCard(
-      title: '보유 종목 (${view.rows.length})',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (stamp != null)
-            Text(
-              '증권사 잔고 · ${localMinuteStamp(stamp)} (기기 시각)',
-              style: _secondary,
-            ),
-          _Allocation(view, widget.money),
-          if (view.rows.isNotEmpty) ...[
-            widget.money.caption,
-            const SizedBox(height: 16),
-            AccountSearchField(
-              fieldKey: const ValueKey('holding-search'),
-              controller: search,
-              label: '보유 종목 검색',
-              hint: '종목 코드·이름·거래소',
-              onChange: () => setState(() => limit = page),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              children: [
-                for (final order in HoldingSort.values)
-                  ChoiceChip(
-                    key: ValueKey('holding-sort-${order.name}'),
-                    label: Text(switch (order) {
-                      HoldingSort.broker => '기본순',
-                      HoldingSort.symbol => '종목순',
-                      HoldingSort.valuation => '평가액 ↓',
-                      HoldingSort.profit => '손익 ↓',
-                    }),
-                    selected: order == sort,
-                    onSelected: (_) => setState(() {
-                      sort = order;
-                      limit = page;
-                    }),
-                  ),
-              ],
-            ),
-            Wrap(
-              spacing: 12,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  '전체 ${view.rows.length}종목 중 ${rows.length}종목',
-                  style: _secondary,
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (widget.embedded)
+          Text('보유 종목 (${view.rows.length})', style: _secondary),
+        if (!widget.embedded && stamp != null)
+          Text(
+            '증권사 잔고 · ${localMinuteStamp(stamp)} (기기 시각)',
+            style: _secondary,
+          ),
+        _Allocation(view, widget.money),
+        if (view.rows.isNotEmpty) ...[
+          widget.money.caption,
+          const SizedBox(height: 16),
+          AccountSearchField(
+            fieldKey: const ValueKey('holding-search'),
+            controller: search,
+            label: '보유 종목 검색',
+            hint: '종목 코드·이름·거래소',
+            onChange: () => setState(() => limit = page),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            children: [
+              for (final order in HoldingSort.values)
+                ChoiceChip(
+                  key: ValueKey('holding-sort-${order.name}'),
+                  label: Text(switch (order) {
+                    HoldingSort.broker => '기본순',
+                    HoldingSort.symbol => '종목순',
+                    HoldingSort.valuation => '평가액 ↓',
+                    HoldingSort.profit => '손익 ↓',
+                  }),
+                  selected: order == sort,
+                  onSelected: (_) => setState(() {
+                    sort = order;
+                    limit = page;
+                  }),
                 ),
-                if (filtered || limit > page)
-                  TextButton(
-                    onPressed: () => setState(_reset),
-                    child: const Text('목록 초기화'),
-                  ),
-              ],
+            ],
+          ),
+          Wrap(
+            spacing: 12,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '전체 ${view.rows.length}종목 중 ${rows.length}종목',
+                style: _secondary,
+              ),
+              if (filtered || limit > page)
+                TextButton(
+                  onPressed: () => setState(_reset),
+                  child: const Text('목록 초기화'),
+                ),
+            ],
+          ),
+          if (rows.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Text('일치하는 보유 종목이 없습니다.'),
             ),
-            if (rows.isEmpty)
-              const Padding(
-                padding: EdgeInsets.only(top: 12),
-                child: Text('일치하는 보유 종목이 없습니다.'),
-              ),
-            for (final row in rows.take(limit))
-              _HoldingRow(
-                row: row,
-                money: widget.money,
-                fraction: view.share(row),
-                current: widget.current,
-              ),
-            if (rows.length > limit)
-              TextButton(
-                onPressed: () => setState(() => limit += page),
-                child: Text('보유 종목 더 보기 ($limit/${rows.length})'),
-              ),
-          ],
+          for (final row in rows.take(limit))
+            _HoldingRow(
+              row: row,
+              money: widget.money,
+              fraction: view.share(row),
+              current: widget.current,
+            ),
+          if (rows.length > limit)
+            TextButton(
+              onPressed: () => setState(() => limit += page),
+              child: Text('보유 종목 더 보기 ($limit/${rows.length})'),
+            ),
         ],
-      ),
+      ],
     );
+    if (widget.embedded) return content;
+    return SectionCard(title: '보유 종목 (${view.rows.length})', child: content);
   }
 }
 
@@ -261,7 +264,7 @@ class _HoldingRow extends StatelessWidget {
               value: ratio,
               color: AppColors.accent,
               backgroundColor: AppColors.border,
-              semanticsLabel: '${row.symbol} 보유 비중',
+              semanticsLabel: '${row.symbol} ${row.exchange} 보유 비중',
               semanticsValue: (ratio * 100).toStringAsFixed(1),
             ),
           ),

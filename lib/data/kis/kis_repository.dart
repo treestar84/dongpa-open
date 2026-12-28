@@ -718,7 +718,7 @@ class KisRepository
               currency: p.currency == '0' ? null : p.currency,
               qty: p.reportedQty,
               orderableQty: p.reportedOrderableQty,
-              avgPrice: p.averagePrice,
+              avgPrice: p.reportedAveragePrice,
               evalUsd: p.reportedForeignEvalAmount,
               pnlUsd: p.reportedEvalPnlAmount,
               currentPrice: p.reportedCurrentPrice,

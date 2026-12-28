@@ -100,6 +100,18 @@ void main() {
         return Holdings(balance, current: true);
       }
 
+      final heldWithoutAverage = {...row, 'ovrs_cblc_qty': '0'}
+        ..remove('pchs_avg_pric');
+      final report = await KisRepository(
+        client: client(
+          mock: true,
+          positions: [heldWithoutAverage],
+          stockSummary: {'evlu_amt_smtl': '100.00'},
+        ),
+      ).getBalance();
+      final view = Holdings(report, current: true);
+      expect(view.rows.single.average, isNull);
+      expect(view.issue, AllocationIssue.quantity);
       final list = await read();
       expect(list.issue, isNull);
       expect(list.rows.single.orderable, 0);

@@ -48,10 +48,19 @@ String? _identifier(String? raw) {
   return value;
 }
 
+// Quote and order responses may use different names for one US exchange.
+// Use the canonical name for display and deduplication only.
+String? _market(String? raw) => switch (_identifier(raw)) {
+  'NAS' || 'NASDAQ' => 'NASD',
+  'NYS' => 'NYSE',
+  'AMS' || 'ASE' => 'AMEX',
+  final name => name,
+};
+
 class Holding {
   Holding._(this.index, this.position, PositionReport report)
     : symbol = _identifier(position.symbol),
-      exchange = _identifier(report.exchange),
+      exchange = _market(report.exchange),
       currency = _identifier(report.currency),
       shares = exactShares(report.qty),
       orderable = exactShares(report.orderableQty, allowZero: true),
@@ -173,7 +182,14 @@ class Holdings {
   List<Holding> select(String query, HoldingSort sort) {
     final search = RecordSearch(query);
     final visible = rows
-        .where((r) => search.matches([r.symbol, r.exchange, r.position.name]))
+        .where(
+          (r) => search.matches([
+            r.symbol,
+            r.exchange,
+            r.position.report?.exchange ?? r.position.exchange,
+            r.position.name,
+          ]),
+        )
         .toList();
     if (sort != HoldingSort.broker) {
       visible.sort((a, b) {

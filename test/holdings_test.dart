@@ -63,6 +63,23 @@ PositionReport raw(
 );
 
 void main() {
+  test('quote and order exchange aliases collapse only for display checks', () {
+    for (final (alias, market) in [
+      ('NAS', 'NASD'),
+      ('Nasdaq', 'NASD'),
+      (' NYS ', 'NYSE'),
+      ('AMS', 'AMEX'),
+      ('ase', 'AMEX'),
+    ]) {
+      final row = stock(venue: alias, value: 50);
+      final list = holdings([row, stock(venue: market, value: 50)]);
+      expect(list.issue, AllocationIssue.duplicate);
+      expect(list.rows.first.exchange, market);
+      expect(row.exchange, alias);
+      expect(list.select(alias, HoldingSort.symbol), contains(list.rows.first));
+      expect(list.select(market, HoldingSort.symbol), hasLength(2));
+    }
+  });
   test(
     'no positions, expired and partial observations cannot certify weights',
     () {

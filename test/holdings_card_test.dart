@@ -3,12 +3,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:timezone/data/latest.dart' as zones;
+import 'package:trade_bot/data/account/account_section_history.dart';
 import 'package:trade_bot/domain/account/account_models.dart';
 import 'package:trade_bot/domain/broker/broker_types.dart';
 import 'package:trade_bot/presentation/account/account_money.dart';
 import 'package:trade_bot/presentation/account/account_tab.dart';
 import 'package:trade_bot/presentation/account/holdings_card.dart';
 import 'package:trade_bot/presentation/shell/nav_state.dart';
+import 'package:trade_bot/providers/broker_provider.dart';
 import 'package:trade_bot/providers/currency_provider.dart';
 import 'package:trade_bot/providers/account_read_provider.dart';
 import 'package:trade_bot/providers/kis_provider.dart';
@@ -104,6 +106,81 @@ Future<void> _pump(
 
 void main() {
   setUpAll(zones.initializeTimeZones);
+  for (final same in [true, false]) {
+    testWidgets(
+      '320dp history at 2x keeps only this account, with no active rates or orderable amounts · same=$same',
+      (t) async {
+        _size(t);
+        final previous = _observed.subtract(const Duration(days: 1));
+        final history = AccountSectionHistory(clock: () => _observed)
+          ..remember(
+            AccountSnapshot(
+              scopeKey: same ? mockScope.key : 'kis:mock:foreign',
+              environment: 'mock',
+              fetchedAt: previous,
+              displayUsdKrwRate: 1300,
+              balance: _balance,
+              pendingOrders: const [],
+              filledOrders: const [],
+            ),
+          );
+        await t.pumpWidget(
+          ProviderScope(
+            overrides: [
+              ...accountIdentityFixture(clock: () => _observed),
+              accountSectionHistoryProvider.overrideWithValue(history),
+              unknownOrderResolutionProvider.overrideWith((_) async {}),
+              brokerObservationProvider.overrideWith((_) async => null),
+              accountSnapshotProvider.overrideWith(
+                (_) async => AccountSnapshot(
+                  scopeKey: mockScope.key,
+                  environment: 'mock',
+                  fetchedAt: _observed,
+                  displayUsdKrwRate: 1450,
+                  balance: const AccountBalance(
+                    cashUsd: 0,
+                    totalEvalUsd: 0,
+                    unrealizedPnlUsd: 0,
+                    positions: [],
+                  ),
+                  pendingOrders: const [],
+                  filledOrders: const [],
+                  verifiedParts: const {
+                    AccountQueryPart.pending,
+                    AccountQueryPart.fills,
+                  },
+                  errors: const ['잔고 확인 실패'],
+                ),
+              ),
+              displayCurrencyProvider.overrideWith((_) => DisplayCurrency.krw),
+              accountSectionProvider.overrideWith(
+                (_) => AccountSection.holdings,
+              ),
+            ],
+            child: const MaterialApp(home: Scaffold(body: AccountTab())),
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(find.text('보유 종목 확인 필요'), findsOneWidget);
+        expect(find.textContaining('주문 가능'), findsNothing);
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+        expect(find.textContaining('₩'), findsNothing);
+        expect(find.text('SOXL · AMEX'), same ? findsOneWidget : findsNothing);
+        if (same) {
+          expect(find.textContaining('마지막 확인'), findsOneWidget);
+          await t.ensureVisible(find.byKey(_search));
+          await t.enterText(find.byKey(_search), 'SOXL');
+          await t.pumpAndSettle();
+          expect(find.text('BROAD · NASD'), findsNothing);
+          expect(find.text(r'평가액 $1,200.00'), findsOneWidget);
+        } else {
+          expect(find.byKey(_search), findsNothing);
+          expect(find.text('이 계좌의 이전 정상 조회가 없습니다.'), findsOneWidget);
+        }
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
   testWidgets(
     'readable at 320dp and 2x, reports zero, missing and both signs',
     (t) async {

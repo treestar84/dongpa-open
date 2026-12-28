@@ -653,6 +653,7 @@ class _LastVerifiedPartState extends ConsumerState<_LastVerifiedPart> {
           if (part == AccountQueryPart.balance && balance != null)
             if (widget.holdings)
               HoldingsCard(
+                embedded: true,
                 balance: balance,
                 observedAt: stamp,
                 current: false,

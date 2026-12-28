@@ -10,7 +10,7 @@ class KisPresentBalancePosition {
     required this.baseExchangeRate,
     required this.currency,
     required this.reportedCurrentPrice,
-    required this.averagePrice,
+    required this.reportedAveragePrice,
     required this.marketName,
     required this.countryName,
     required this.purchaseRemainingKrw,
@@ -34,7 +34,8 @@ class KisPresentBalancePosition {
   final String currency;
   final String? reportedCurrentPrice;
   String get currentPrice => reportedCurrentPrice ?? '0';
-  final String averagePrice;
+  final String? reportedAveragePrice;
+  String get averagePrice => reportedAveragePrice ?? '0';
   final String marketName;
   final String countryName;
   final String purchaseRemainingKrw;
@@ -81,7 +82,11 @@ class KisPresentBalancePosition {
           'ovrs_now_pric1',
           aliases: const ['now_pric2'],
         ),
-        averagePrice: _s(j, 'avg_unpr3', aliases: const ['pchs_avg_pric']),
+        reportedAveragePrice: _field(
+          j,
+          'avg_unpr3',
+          aliases: const ['pchs_avg_pric'],
+        ),
         marketName: _s(j, 'tr_mket_name'),
         countryName: _s(j, 'natn_kor_name'),
         purchaseRemainingKrw: _s(j, 'pchs_rmnd_wcrc_amt'),
