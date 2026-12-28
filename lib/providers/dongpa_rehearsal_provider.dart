@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:timezone/timezone.dart' as tz;
@@ -9,6 +8,7 @@ import '../core/trading_date.dart';
 import '../data/dongpa/dongpa_daily_runner.dart';
 import '../data/dongpa/dongpa_rehearsal_store.dart';
 import '../domain/dongpa/dongpa_rehearsal.dart';
+import '../domain/dongpa/rehearsal_report.dart';
 import 'broker_provider.dart';
 
 final dongpaRehearsalStoreProvider = Provider(
@@ -27,22 +27,30 @@ final dongpaRehearsalControllerProvider =
     });
 
 class DongpaRehearsalView {
-  const DongpaRehearsalView(this.session, this.days);
+  DongpaRehearsalView(this.session, this.days) {
+    final current = session;
+    if (current != null) {
+      // Validate all lazily decoded header fields before publishing to widgets.
+      current.ledger;
+      current.message;
+      report = RehearsalReport.read(
+        definition: current.definition,
+        cursor: current.cursor,
+        status: current.status,
+        rows: days,
+      );
+    } else {
+      report = null;
+    }
+  }
   final DongpaRehearsalSnapshot? session;
   final List<Map<String, Object?>> days;
-  String get totalFees => days
-      .fold<double>(0, (sum, row) {
-        final j = jsonDecode(row['payload'] as String) as Map;
-        return sum +
-            double.parse(
-              (j['settlement'] as Map?)?['feesUsd'] as String? ?? '0',
-            );
-      })
-      .toStringAsFixed(4);
+  late final RehearsalReport? report;
+  String? get totalFees => report?.totalFees?.toStringAsFixed(4);
 }
 
-/// The persistent machine takes ET clock instants. This UI driver deliberately
-/// accelerates a SYNTHETIC calendar; it cannot enable live unattended trading.
+/// Only the synthetic clock runs here. Commands serialize, while pause
+/// revokes the next tick synchronously, including during an awaited start.
 class DongpaRehearsalController
     extends StateNotifier<AsyncValue<DongpaRehearsalView>> {
   DongpaRehearsalController(
@@ -50,20 +58,62 @@ class DongpaRehearsalController
     this.interval = const Duration(milliseconds: 600),
   }) : runner = DongpaDailyRunner(store),
        super(const AsyncLoading());
+
   final DongpaRehearsalStore store;
   final DongpaDailyRunner runner;
   final Duration interval;
+  Future<void> _tail = Future.value();
   Timer? _timer;
   String? _token, _id;
+  Object? _owner;
   int _epoch = 0;
-  bool _busy = false, _disposed = false;
-  Future<void> initialize() async {
-    try {
+  bool _disposed = false,
+      _starting = false,
+      _creating = false,
+      _advancing = false;
+
+  bool _current(int epoch) => !_disposed && epoch == _epoch;
+
+  void _cancel() {
+    _epoch++;
+    _timer?.cancel();
+    _timer = null;
+    _owner = null;
+  }
+
+  Future<void> _release() async {
+    final id = _id, token = _token;
+    _token = null;
+    if (id != null && token != null) await store.pause(id, token: token);
+  }
+
+  Future<void> _serialize(Future<void> Function() operation) {
+    _tail = _tail.then((_) async {
+      if (_disposed) return;
+      try {
+        await operation();
+      } catch (error, stack) {
+        _cancel();
+        try {
+          await _release();
+        } catch (stopError, stopStack) {
+          if (!_disposed) state = AsyncError(stopError, stopStack);
+          return;
+        }
+        if (!_disposed) state = AsyncError(error, stack);
+      }
+    });
+    return _tail;
+  }
+
+  Future<void> initialize() {
+    _cancel();
+    return _serialize(() async {
+      state = const AsyncLoading();
+      await _release();
       await store.recover();
       await _load();
-    } catch (e, s) {
-      if (!_disposed) state = AsyncError(e, s);
-    }
+    });
   }
 
   Future<void> _load() async {
@@ -78,126 +128,159 @@ class DongpaRehearsalController
     RehearsalScenario scenario, {
     bool sellPriority = false,
   }) async {
-    await pause();
-    if (_busy || _disposed) return;
-    _busy = true;
+    if (_creating || _disposed) return;
+    _creating = true;
+    _cancel();
     try {
-      final created = await store.create(
-        sampleDongpaRehearsal(scenario: scenario, sellPriority: sellPriority),
-      );
-      _id = created.id;
-      await _load();
-    } catch (e, s) {
-      if (!_disposed) state = AsyncError(e, s);
+      await _serialize(() async {
+        await _release();
+        final created = await store.create(
+          sampleDongpaRehearsal(scenario: scenario, sellPriority: sellPriority),
+        );
+        _id = created.id;
+        await _load();
+      });
     } finally {
-      _busy = false;
+      _creating = false;
     }
+  }
+
+  bool get _canStart =>
+      !_disposed &&
+      !_starting &&
+      !_creating &&
+      _token == null &&
+      state.asData?.value.session?.status == 'paused' &&
+      state.asData?.value.report?.next != null;
+
+  /// Offstage cards in other navigators share the same controller. Only the
+  /// card that initiated this run owns its automatic lifecycle stop.
+  Future<void> startFrom(Object owner, {bool continuous = true}) {
+    if (!_canStart) return Future.value();
+    _owner = owner;
+    return start(continuous: continuous);
+  }
+
+  Future<void> pauseFrom(Object owner) {
+    if (!identical(_owner, owner)) return Future.value();
+    _owner = null;
+    return pause();
   }
 
   Future<void> start({bool continuous = true}) async {
-    if (_busy || _disposed) return;
-    final current = state.valueOrNull?.session;
-    if (current == null || current.status != 'paused') return;
-    final epoch = ++_epoch;
-    _busy = true;
+    if (!_canStart) return;
+    _starting = true;
+    final epoch = _epoch;
+    final current = state.requireValue.session!;
     try {
-      _id = current.id;
-      final token = await store.start(current.id);
-      if (epoch != _epoch || _disposed) {
-        await store.pause(current.id, token: token);
-        return;
-      }
-      _token = token;
-      await _load();
-      if (epoch != _epoch || _disposed) {
-        await store.pause(current.id, token: token);
-        return;
-      }
-      if (continuous) {
-        _timer = Timer.periodic(interval, (_) => unawaited(advance()));
-      }
-    } catch (e, s) {
-      if (!_disposed) state = AsyncError(e, s);
+      await _serialize(() async {
+        if (!_current(epoch)) return;
+        _id = current.id;
+        _token = await store.start(current.id);
+        if (!_current(epoch)) return;
+        await _load();
+        if (!_current(epoch)) return;
+        await _step(epoch);
+        if (!_current(epoch) || _token == null) return;
+        if (continuous) {
+          _schedule(epoch);
+        } else {
+          _cancel();
+          await _release();
+          await _load();
+        }
+      });
     } finally {
-      _busy = false;
+      _starting = false;
     }
-    await advance();
-    if (!continuous) await pause();
+  }
+
+  void _schedule(int epoch) {
+    _timer?.cancel();
+    if (!_current(epoch) || _token == null) return;
+    // A slow SQLite operation must not accumulate missed timer callbacks.
+    _timer = Timer(interval, () {
+      if (_current(epoch)) unawaited(advance());
+    });
   }
 
   Future<void> advance() async {
-    final id = _id, token = _token, epoch = _epoch;
-    if (id == null || token == null || _busy || _disposed) return;
-    _busy = true;
+    if (_disposed || _starting || _advancing || _token == null) return;
+    final epoch = _epoch;
+    _advancing = true;
+    _timer?.cancel();
     try {
-      final session = await store.read(id);
-      if (session.status != 'running' ||
-          session.cursor >= session.definition.days.length) {
-        _timer?.cancel();
-        _token = null;
-        await _load();
-        return;
-      }
-      final day = session.definition.days[session.cursor];
-      final jobs = await store.days(id);
-      final prepared = jobs.any((j) => j['trading_date'] == day.date);
-      final minute = prepared ? day.closeMinute + 5 : 600;
-      final date = parseTradingDate(day.date);
-      if (epoch != _epoch || _disposed) return;
-      await runner.tick(
-        id,
-        token,
-        tz.TZDateTime(
-          etZone,
-          date.year,
-          date.month,
-          date.day,
-          minute ~/ 60,
-          minute % 60,
-        ),
-        active: true,
-      );
-      if (!_disposed) {
-        await _load();
-        if (state.valueOrNull?.session?.status != 'running') {
-          _timer?.cancel();
-          _token = null;
-        }
-      }
-    } catch (e, s) {
-      _timer?.cancel();
-      _token = null;
-      await store.pause(id, token: token);
-      if (!_disposed) state = AsyncError(e, s);
+      await _serialize(() async {
+        if (!_current(epoch)) return;
+        await _step(epoch);
+        _schedule(epoch);
+      });
     } finally {
-      _busy = false;
+      _advancing = false;
     }
   }
 
-  Future<void> pause() async {
-    _epoch++;
-    _timer?.cancel();
-    _timer = null;
+  Future<void> _step(int epoch) async {
     final id = _id, token = _token;
-    _token = null;
-    if (id == null || token == null) return;
-    try {
-      await store.pause(id, token: token);
+    if (id == null || token == null || !_current(epoch)) return;
+    // Read the persisted stage again in case a previous process stopped
+    // between persisting an intent and its synthetic receipt.
+    final session = await store.read(id);
+    if (!_current(epoch)) return;
+    if (session.status != 'running') {
+      _cancel();
+      _token = null;
       await _load();
-    } catch (e, s) {
-      if (!_disposed) state = AsyncError(e, s);
+      return;
     }
+    final report = RehearsalReport.read(
+      definition: session.definition,
+      cursor: session.cursor,
+      status: session.status,
+      rows: await store.days(id),
+    );
+    if (!_current(epoch)) return;
+    final next = report.next;
+    if (next == null) throw const FormatException('연습 단계를 확인할 수 없습니다.');
+    final date = parseTradingDate(next.day.date);
+    await runner.tick(
+      id,
+      token,
+      tz.TZDateTime(
+        etZone,
+        date.year,
+        date.month,
+        date.day,
+        next.minute ~/ 60,
+        next.minute % 60,
+      ),
+      active: true,
+    );
+    if (!_current(epoch)) return;
+    await _load();
+    if (!_current(epoch)) return;
+    final view = state.requireValue;
+    if (view.session?.status != 'running' || view.report?.damaged == true) {
+      _cancel();
+      await _release();
+      if (view.session?.status == 'running') await _load();
+    }
+  }
+
+  Future<void> pause() {
+    _cancel();
+    return _serialize(() async {
+      if (_token == null) return;
+      await _release();
+      await _load();
+    });
   }
 
   @override
   void dispose() {
     _disposed = true;
-    _epoch++;
-    _timer?.cancel();
-    final id = _id, token = _token;
-    if (id != null && token != null) {
-      unawaited(store.pause(id, token: token).catchError((_) {}));
-    }
+    _cancel();
+    unawaited(_tail.then((_) => _release()).catchError((_) {}));
     super.dispose();
   }
 }

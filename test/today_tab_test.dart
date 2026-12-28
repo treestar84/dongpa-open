@@ -766,6 +766,7 @@ void main() {
 
     final referenceTile = find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거');
     await tester.ensureVisible(referenceTile);
+    await tester.pumpAndSettle();
     await tester.tap(referenceTile);
     await tester.pumpAndSettle();
 
@@ -845,6 +846,7 @@ void main() {
 
     final referenceTile = find.textContaining('자산 상세 · 시즌 요약 · 수량 계산 근거');
     await tester.ensureVisible(referenceTile);
+    await tester.pumpAndSettle();
     await tester.tap(referenceTile);
     await tester.pumpAndSettle();
 

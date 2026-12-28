@@ -37,6 +37,7 @@ import 'today_execution_status.dart';
 import 'session_schedule_card.dart';
 import 'session_checklist_card.dart';
 import 'session_performance_card.dart';
+import 'rehearsal_page.dart';
 import '../theme/colors.dart';
 import '../guide/guide_entry.dart';
 import '../operations/strategy_detail_screen.dart';
@@ -104,7 +105,7 @@ class _TodayTabState extends ConsumerState<TodayTab> {
           TodayExecutionStatus(onRefresh: _refresh),
           const SessionChecklistCard(),
           const SessionPerformanceCard(),
-          const _VerificationEntry(),
+          const _PracticeLinks(),
           AsyncValueView<DongpaState>(
             value: state,
             data: (_) => const SizedBox.shrink(),
@@ -137,6 +138,27 @@ class _TodayTabState extends ConsumerState<TodayTab> {
       ),
     );
   }
+}
+
+class _PracticeLinks extends StatelessWidget {
+  const _PracticeLinks();
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      if (constraints.maxWidth >= 720 &&
+          MediaQuery.textScalerOf(context).scale(14) <= 18) {
+        return const Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: RehearsalEntry()),
+            Expanded(child: _VerificationEntry()),
+          ],
+        );
+      }
+      return const Column(children: [RehearsalEntry(), _VerificationEntry()]);
+    },
+  );
 }
 
 class _VerificationEntry extends StatelessWidget {
@@ -243,7 +265,7 @@ class _TodayBody extends ConsumerWidget {
           const _TodayBreakoutOrderCard(),
           const SessionChecklistCard(),
           const SessionPerformanceCard(),
-          const _VerificationEntry(),
+          const _PracticeLinks(),
           PageStorage(
             bucket: PageStorageBucket(),
             child: ExpansionTile(

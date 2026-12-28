@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:timezone/data/latest.dart' as zones;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,7 +8,14 @@ import 'package:trade_bot/data/dongpa/dongpa_rehearsal_store.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_rehearsal.dart';
 import 'package:trade_bot/domain/dongpa/dongpa_settlement.dart';
 import 'package:trade_bot/presentation/operations/dongpa_rehearsal_card.dart';
+import 'package:trade_bot/presentation/today/rehearsal_page.dart';
+import 'package:trade_bot/presentation/today/today_tab.dart';
+import 'package:trade_bot/domain/broker/broker_types.dart';
+import 'package:trade_bot/domain/dongpa/dongpa_types.dart';
 import 'package:trade_bot/providers/broker_provider.dart';
+import 'package:trade_bot/providers/kis_provider.dart';
+import 'package:trade_bot/providers/dongpa_provider.dart';
+import 'package:trade_bot/providers/orders_provider.dart';
 import 'package:trade_bot/providers/dongpa_rehearsal_provider.dart';
 
 class _Controller extends DongpaRehearsalController {
@@ -16,11 +25,21 @@ class _Controller extends DongpaRehearsalController {
           () async => throw StateError('UI must not open broker/database'),
         ),
       ) {
-    state = const AsyncData(DongpaRehearsalView(null, []));
+    state = AsyncData(DongpaRehearsalView(null, const []));
   }
   int pauses = 0, starts = 0;
-  final definition = sampleDongpaRehearsal();
-  void show(String status, {String? message}) {
+  void show(
+    String status, {
+    String? message,
+    RehearsalScenario scenario = RehearsalScenario.normal,
+    bool sellPriority = false,
+    int cursor = 0,
+    List<Map<String, Object?>> rows = const [],
+  }) {
+    final definition = sampleDongpaRehearsal(
+      scenario: scenario,
+      sellPriority: sellPriority,
+    );
     state = AsyncData(
       DongpaRehearsalView(
         DongpaRehearsalSnapshot({
@@ -32,18 +51,18 @@ class _Controller extends DongpaRehearsalController {
               definition.initialAsOf,
             ).toJson(),
           ),
-          'cursor': 0,
+          'cursor': cursor,
           'status': status,
           'message': message,
         }),
-        [],
+        rows,
       ),
     );
   }
 
   @override
   Future<void> initialize() async {
-    state = const AsyncData(DongpaRehearsalView(null, []));
+    state = AsyncData(DongpaRehearsalView(null, const []));
   }
 
   @override
@@ -74,6 +93,7 @@ class _Controller extends DongpaRehearsalController {
 }
 
 void main() {
+  setUpAll(zones.initializeTimeZones);
   testWidgets(
     'offline labels, session controls, background stop and errors need no broker',
     (t) async {
@@ -113,7 +133,7 @@ void main() {
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pumpAndSettle();
       expect(controller.starts, 1);
-      expect(find.textContaining('상태: 정지'), findsOneWidget);
+      expect(find.textContaining('상태 · 정지'), findsOneWidget);
       controller.show('review', message: '비용 확인 대기');
       await t.pumpAndSettle();
       expect(t.widget<FilledButton>(start).onPressed, isNull);
@@ -123,9 +143,190 @@ void main() {
       expect(find.text('검증 원장을 읽거나 저장하지 못했습니다.'), findsOneWidget);
       await t.tap(find.text('다시 읽기'));
       await t.pumpAndSettle();
-      expect(find.textContaining('상태:'), findsNothing);
+      expect(find.textContaining('상태 ·'), findsNothing);
       expect(brokerReads, 0);
       expect(t.takeException(), isNull);
+    },
+  );
+  for (final loading in [true, false]) {
+    testWidgets(
+      'Today offers lazy training without an account or price state · loading $loading',
+      (tester) async {
+        final pending = Completer<DongpaState>();
+        final controller = _Controller();
+        var created = 0, brokerReads = 0;
+        final now = DateTime.utc(2026, 6, 13, 14);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              dongpaRehearsalControllerProvider.overrideWith((_) {
+                created++;
+                return controller;
+              }),
+              confirmedBrokerProvider.overrideWith((_) async => BrokerId.kis),
+              orderAccountScopeProvider.overrideWith((_) async => null),
+              kisConfigProvider.overrideWith((_) async => null),
+              haltTrippedProvider.overrideWith((_) async => false),
+              orderClockProvider.overrideWithValue(() => now),
+              dongpaNowProvider.overrideWithValue(now),
+              trackedOrdersProvider.overrideWith((_) async => []),
+              accountSnapshotProvider.overrideWith((_) async => null),
+              activeBrokerRepositoryProvider.overrideWith((_) async {
+                brokerReads++;
+                return null;
+              }),
+              unknownOrderResolutionProvider.overrideWith((_) async {}),
+              dongpaStateProvider.overrideWith((_) async {
+                if (loading) return pending.future;
+                throw StateError('synthetic missing prices');
+              }),
+              dongpaPriceDataProvider.overrideWith(
+                (_) async => throw StateError('offline'),
+              ),
+            ],
+            child: const MaterialApp(home: Scaffold(body: TodayTab())),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(created, 0);
+        final reads = brokerReads;
+        final entry = find.byKey(const ValueKey('today-rehearsal'));
+        await tester.scrollUntilVisible(
+          entry,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pump();
+        await tester.tap(entry);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.byType(RehearsalPage), findsOneWidget);
+        expect(created, 1);
+        expect(controller.starts, 0);
+        expect(brokerReads, reads);
+        expect(tester.takeException(), isNull);
+        await tester.pageBack();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.byType(TodayTab), findsOneWidget);
+        expect(controller.starts, 0);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets(
+    'restored unknown receipt retains its own scenario, not the new form',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final controller = _Controller()
+        ..show(
+          'review',
+          scenario: RehearsalScenario.unknownReceipt,
+          sellPriority: true,
+          message: 'secret/path/error:12345678',
+        );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dongpaRehearsalControllerProvider.overrideWith((_) => controller),
+          ],
+          child: MaterialApp(
+            builder: (_, child) => MediaQuery(
+              data: const MediaQueryData(
+                textScaler: TextScaler.linear(2),
+                disableAnimations: true,
+              ),
+              child: child!,
+            ),
+            home: const RehearsalPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final current = find.byKey(const ValueKey('current-rehearsal-scenario'));
+      expect(tester.widget<Text>(current).data, '접수 불명 중단');
+      expect(find.text('매도 우선 적용'), findsOneWidget);
+      expect(find.textContaining('다시 보내지 마세요'), findsOneWidget);
+      expect(find.textContaining('secret/'), findsNothing);
+      expect(find.text('정상 연속 운용'), findsOneWidget);
+      final selector = find.byKey(const ValueKey('rehearsal-scenario'));
+      await tester.ensureVisible(selector);
+      await tester.pumpAndSettle();
+      await tester.tap(selector);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('부분 체결 중단').last);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(current).data, '접수 불명 중단');
+      expect(find.textContaining('일부만 체결된 경우'), findsOneWidget);
+      expect(controller.starts, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'all 15 dates remain inspectable and a corrupt row never becomes a zero fee',
+    (tester) async {
+      final calendar = sampleDongpaRehearsal().days;
+      final rows = <Map<String, Object?>>[
+        for (final day in calendar)
+          {
+            'trading_date': day.date,
+            'phase': 'completed',
+            'payload': jsonEncode({
+              'source': 'synthetic-offline-fixture',
+              'lines': [],
+              'buySuppressed': false,
+              'closing': {
+                'source': 'synthetic-offline-fixture',
+                'statements': [],
+              },
+              'settlement': {
+                'feesUsd': '0.02',
+                'realizedUsd': '-1',
+                'withdrawalPlannedUsd': '0',
+              },
+            }),
+          },
+      ];
+      final controller = _Controller()
+        ..show('completed', cursor: 15, rows: rows);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dongpaRehearsalControllerProvider.overrideWith((_) => controller),
+          ],
+          child: const MaterialApp(home: RehearsalPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining(r'정산 완료 가정 비용 $0.3000'), findsOneWidget);
+      expect(find.text('날짜별 근거 · 15일'), findsOneWidget);
+      final first = find.byKey(
+        ValueKey('rehearsal-day-${calendar.first.date}'),
+      );
+      await tester.ensureVisible(first);
+      await tester.pumpAndSettle();
+      await tester.tap(first);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('실현 USD -1'), findsOneWidget);
+      controller.show(
+        'completed',
+        cursor: 15,
+        rows: [
+          rows.first,
+          {...rows[1], 'payload': 'secret:invalid'},
+          ...rows.skip(2),
+        ],
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('정산 누계 비용 확인 불가'), findsOneWidget);
+      expect(find.textContaining('표시 자료 손상'), findsOneWidget);
+      expect(find.textContaining('실현 USD -1'), findsOneWidget);
+      expect(find.textContaining('secret:'), findsNothing);
+      expect(tester.takeException(), isNull);
     },
   );
 }
