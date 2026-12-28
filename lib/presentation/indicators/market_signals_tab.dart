@@ -161,15 +161,7 @@ class _MarketSignalsTabState extends ConsumerState<MarketSignalsTab>
         ),
         Expanded(
           child: RefreshIndicator(
-            onRefresh: () async {
-              ref.invalidate(bigloopAdvisoryProvider);
-              ref.invalidate(marketWatchSnapshotProvider);
-              ref.invalidate(selectedMarketPairProvider);
-              ref.invalidate(selectedMarketChartBarsProvider);
-              ref.invalidate(fredConfigProvider);
-              ref.invalidate(fredApiRepositoryProvider);
-              ref.invalidate(macroDashboardProvider);
-            },
+            onRefresh: () => refreshMarketSignals(ref),
             child: TabBarView(
               controller: _controller,
               children: [
@@ -201,9 +193,20 @@ class _MarketSignalsTabState extends ConsumerState<MarketSignalsTab>
   }
 }
 
-void refreshMarketSignals(WidgetRef ref) {
-  ref.invalidate(marketWatchSnapshotProvider);
-  ref.invalidate(selectedMarketPairProvider);
-  ref.invalidate(selectedMarketChartBarsProvider);
-  ref.invalidate(macroDashboardProvider);
+Future<void> refreshMarketSignals(WidgetRef ref) async {
+  final section = ref.read(marketSignalsSectionProvider);
+  if (section == MarketSignalsSection.quotes) {
+    return ref.read(marketRefreshProvider)();
+  }
+  if (section == MarketSignalsSection.reading) {
+    ref.invalidate(bigloopAdvisoryProvider);
+  }
+  if (section != MarketSignalsSection.macro) {
+    ref.invalidate(selectedMarketPairProvider);
+  }
+  if (section != MarketSignalsSection.symbol) {
+    ref.invalidate(fredConfigProvider);
+    ref.invalidate(fredApiRepositoryProvider);
+    ref.invalidate(macroDashboardProvider);
+  }
 }

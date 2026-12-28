@@ -232,7 +232,9 @@ void main() {
     test(
       'unconfigured KIS marks indicators unavailable with KIS setup reason',
       () async {
-        final container = ProviderContainer();
+        final container = ProviderContainer(
+          overrides: [marketQuoteRepositoryProvider.overrideWithValue(null)],
+        );
         addTearDown(container.dispose);
 
         final statuses = await container.read(

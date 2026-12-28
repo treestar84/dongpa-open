@@ -82,7 +82,7 @@ class _CompareState extends ConsumerState<_CompareSheet> {
             loading: () => const EmptyMarketData(message: '시세 갱신 중'),
             error: (_, _) => Center(
               child: TextButton(
-                onPressed: () => ref.invalidate(marketWatchSnapshotProvider),
+                onPressed: () => ref.read(marketRefreshProvider)(),
                 child: const Text('조회 실패 · 다시 시도'),
               ),
             ),

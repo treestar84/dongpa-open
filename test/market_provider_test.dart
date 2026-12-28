@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:trade_bot/data/kis/kis_realtime_client.dart';
 import 'package:trade_bot/domain/market/market_models.dart';
 import 'package:trade_bot/providers/market_provider.dart';
+import 'package:trade_bot/providers/kis_provider.dart';
+import 'package:trade_bot/providers/kiwoom_provider.dart';
 
 import 'fixtures/market_fixtures.dart';
 
@@ -164,8 +166,15 @@ void main() {
     test(
       'unconfigured KIS state exposes demo mode instead of crashing',
       () async {
-        final container = ProviderContainer();
+        final container = ProviderContainer(
+          overrides: [
+            kisClientProvider.overrideWith((_) async => null),
+            kiwoomRepositoryProvider.overrideWith((_) async => null),
+          ],
+        );
         addTearDown(container.dispose);
+        await container.read(kisClientProvider.future);
+        await container.read(kiwoomRepositoryProvider.future);
 
         final mode = container.read(marketDataModeProvider);
         final rows = await container.read(marketWatchSnapshotProvider.future);
@@ -230,8 +239,15 @@ void main() {
     test(
       'unconfigured KIS chart state exposes no chart bars instead of demo bars',
       () async {
-        final container = ProviderContainer();
+        final container = ProviderContainer(
+          overrides: [
+            kisClientProvider.overrideWith((_) async => null),
+            kiwoomRepositoryProvider.overrideWith((_) async => null),
+          ],
+        );
         addTearDown(container.dispose);
+        await container.read(kisClientProvider.future);
+        await container.read(kiwoomRepositoryProvider.future);
 
         final bars = await container.read(
           selectedMarketChartBarsProvider.future,

@@ -25,12 +25,6 @@ class _MarketTabState extends ConsumerState<MarketTab> {
     ref.read(marketSectionProvider.notifier).state = next;
   }
 
-  Future<void> _refresh() async {
-    ref.invalidate(marketWatchSnapshotProvider);
-    ref.invalidate(selectedMarketChartBarsProvider);
-    ref.invalidate(selectedMarketRealtimeEventsProvider);
-  }
-
   @override
   Widget build(BuildContext context) {
     final section = ref.watch(marketSectionProvider);
@@ -39,7 +33,7 @@ class _MarketTabState extends ConsumerState<MarketTab> {
         _MarketHeader(section: section, onChanged: _showSection),
         Expanded(
           child: RefreshIndicator(
-            onRefresh: _refresh,
+            onRefresh: () => ref.read(marketRefreshProvider)(),
             child: IndexedStack(
               index: MarketSection.values.indexOf(section),
               children: [

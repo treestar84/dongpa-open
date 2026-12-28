@@ -36,7 +36,7 @@ final selectedMarketPairProvider = FutureProvider<MarketDailyPair?>((
   ref,
 ) async {
   final selected = ref.watch(selectedMarketSymbolProvider);
-  final repository = ref.watch(marketQuoteRepositoryProvider);
+  final repository = await ref.watch(resolvedMarketSourceProvider.future);
   if (repository == null) return null;
   final benchmark = selected.normalizedSymbol == 'QQQ'
       ? const MarketSymbol(

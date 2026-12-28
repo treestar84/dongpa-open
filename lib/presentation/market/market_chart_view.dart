@@ -24,7 +24,7 @@ class ChartView extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final bars = ref.watch(selectedMarketChartBarsProvider);
+    final bars = currentMarketValue(ref.watch(selectedMarketChartBarsProvider));
     final interval = ref.watch(selectedMarketChartIntervalProvider);
     final appliedIndicators = ref.watch(appliedChartIndicatorsProvider);
     return Column(
@@ -121,7 +121,7 @@ class ChartView extends ConsumerWidget {
         Expanded(
           child: AsyncValueView<List<MarketChartBar>>(
             value: bars,
-            onRetry: () => ref.invalidate(selectedMarketChartBarsProvider),
+            onRetry: () => ref.read(marketRefreshProvider)(),
             data: (data) {
               if (data.isEmpty) {
                 return const EmptyMarketData(message: '차트 데이터 없음');

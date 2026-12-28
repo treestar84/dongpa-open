@@ -317,6 +317,7 @@ void main() {
 
       expect(client.requests.map((request) => request.params['EXCD']), ['NAS']);
       expect(limiter.waitCount, 1);
+      expect(limiter.backoffErrors.single, isA<KisApiError>());
     });
   });
 }
@@ -329,7 +330,9 @@ Map<String, dynamic> _priceOutput({
 }) {
   return {
     'output': {
-      'rsym': 'DNAS$symbol',
+      'rsym': marketFixtureSymbols
+          .singleWhere((s) => s.symbol == symbol)
+          .realtimeKey,
       'last': price,
       'base': base,
       'rate': rate,

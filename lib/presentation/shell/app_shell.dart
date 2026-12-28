@@ -12,9 +12,7 @@ import '../../domain/config/security_settings.dart';
 import '../../providers/broker_provider.dart';
 import '../../providers/orders_provider.dart';
 import '../../providers/dongpa_provider.dart';
-import '../../providers/indicator_provider.dart';
 import '../../providers/kis_provider.dart';
-import '../../providers/macro_provider.dart';
 import '../../providers/market_provider.dart';
 import '../../providers/paper_provider.dart';
 import '../../providers/security_provider.dart';
@@ -399,24 +397,14 @@ class _AppShellState extends ConsumerState<AppShell>
       IconButton(
         icon: const Icon(Icons.refresh),
         tooltip: '새로고침',
-        onPressed: () {
-          ref.invalidate(marketWatchSnapshotProvider);
-          ref.invalidate(selectedMarketChartBarsProvider);
-          ref.invalidate(selectedMarketRealtimeEventsProvider);
-        },
+        onPressed: () => ref.read(marketRefreshProvider)(),
       ),
     ],
     3 => [
       IconButton(
         icon: const Icon(Icons.refresh),
         tooltip: '새로고침',
-        onPressed: () {
-          ref.invalidate(selectedMarketPairProvider);
-          ref.invalidate(selectedMarketChartBarsProvider);
-          ref.invalidate(fredConfigProvider);
-          ref.invalidate(fredApiRepositoryProvider);
-          ref.invalidate(macroDashboardProvider);
-        },
+        onPressed: () => refreshMarketSignals(ref),
       ),
     ],
     4 => [

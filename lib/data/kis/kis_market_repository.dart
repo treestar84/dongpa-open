@@ -41,27 +41,36 @@ final class FixedIntervalMarketRateLimiter implements MarketRateLimiter {
 
   final Duration interval;
   final Duration rateLimitBackoff;
-  DateTime? _lastRequestAt;
+  final _clock = Stopwatch()..start();
+  Future<void> _tail = Future<void>.value();
+  Duration _next = Duration.zero;
+  Duration _cooldown = Duration.zero;
+
+  Future<void> _until(Duration Function() deadline) async {
+    // A response from another request may extend the cooldown while asleep.
+    while (true) {
+      final remaining = deadline() - _clock.elapsed;
+      if (remaining <= Duration.zero) return;
+      await Future<void>.delayed(remaining);
+    }
+  }
 
   @override
-  Future<void> waitTurn() async {
-    final lastRequestAt = _lastRequestAt;
-    final now = DateTime.now();
-    if (lastRequestAt != null) {
-      final elapsed = now.difference(lastRequestAt);
-      final remaining = interval - elapsed;
-      if (!remaining.isNegative) {
-        await Future.delayed(remaining);
-      }
-    }
-    _lastRequestAt = DateTime.now();
+  Future<void> waitTurn() {
+    final slot = _tail.then((_) async {
+      await _until(() => _next > _cooldown ? _next : _cooldown);
+      _next = _clock.elapsed + interval;
+    });
+    _tail = slot.catchError((_) {});
+    return slot;
   }
 
   @override
   Future<void> backoffFor(Object error) async {
-    if (_isKisRateLimitError(error)) {
-      await Future.delayed(rateLimitBackoff);
-    }
+    if (!_isKisRateLimitError(error)) return;
+    final until = _clock.elapsed + rateLimitBackoff;
+    if (until > _cooldown) _cooldown = until;
+    await _until(() => _cooldown);
   }
 }
 
@@ -80,16 +89,21 @@ final class KisMarketRepository {
 
   Future<MarketQuote> getQuote(MarketSymbol symbol) async {
     await _rateLimiter.waitTurn();
-    final raw = await _client.get(
-      KisEndpoints.currentPrice,
-      trId: TrIds.overseasPrice,
-      params: {
-        'AUTH': '',
-        'EXCD': symbol.quoteExchangeCode,
-        'SYMB': symbol.normalizedSymbol,
-      },
-    );
-    return _mapQuote(symbol, raw);
+    try {
+      final raw = await _client.get(
+        KisEndpoints.currentPrice,
+        trId: TrIds.overseasPrice,
+        params: {
+          'AUTH': '',
+          'EXCD': symbol.quoteExchangeCode,
+          'SYMB': symbol.normalizedSymbol,
+        },
+      );
+      return _mapQuote(symbol, raw);
+    } catch (error) {
+      await _rateLimiter.backoffFor(error);
+      rethrow;
+    }
   }
 
   Future<List<MarketWatchItem>> getWatchQuotes(
@@ -101,7 +115,6 @@ final class KisMarketRepository {
         final quote = await getQuote(symbol);
         rows.add(MarketWatchItem(symbol: symbol, quote: quote));
       } catch (error) {
-        await _rateLimiter.backoffFor(error);
         rows.add(
           MarketWatchItem(symbol: symbol, quote: _staleQuote(symbol, error)),
         );
@@ -161,9 +174,11 @@ final class KisMarketRepository {
           endDate: endDate,
         );
       } on KisApiError catch (error) {
-        if (_isKisRateLimitError(error) || index == candidates.length - 1) {
+        if (_isKisRateLimitError(error)) {
+          await _rateLimiter.backoffFor(error);
           rethrow;
         }
+        if (index == candidates.length - 1) rethrow;
         appLogger.d(
           'KIS dailyprice retry ${symbol.normalizedSymbol} '
           '${interval.label} $exchangeCode: ${error.message}',
@@ -206,6 +221,10 @@ final class KisMarketRepository {
     final output = outputRaw is Map<String, dynamic>
         ? outputRaw
         : const <String, dynamic>{};
+    final reported = _field(output, 'rsym').trim().toUpperCase();
+    if (reported.isNotEmpty && reported != symbol.realtimeKey) {
+      throw const FormatException('시세 종목·거래소 불일치');
+    }
     return MarketQuote.fromKisPriceStrings(
       symbol: symbol,
       price: _field(output, 'last', 'ovrs_nmix_prpr'),

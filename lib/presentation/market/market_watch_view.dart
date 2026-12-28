@@ -36,7 +36,7 @@ class _WatchViewState extends ConsumerState<WatchView> {
     final pins = ref.watch(marketPinsProvider);
     return AsyncValueView<List<MarketWatchItem>>(
       value: rows,
-      onRetry: () => ref.invalidate(marketWatchSnapshotProvider),
+      onRetry: () => ref.read(marketRefreshProvider)(),
       data: (data) {
         if (data.isEmpty) return const EmptyMarketData();
         final rows = _filterRows(data, _search.text)

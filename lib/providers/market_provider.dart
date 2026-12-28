@@ -120,18 +120,73 @@ const _coveredCallNote =
 const _elnIncomeNote =
     '액티브 주식·ELN 옵션 인컴으로 ELN 발행사·유동성 위험도 있습니다. 분배율은 확정 수익률이 아니며, 가격 차트·지표는 분배금 재투자 총수익을 계산하지 않습니다.';
 
+// Source replacement must not reset the budget for outstanding calls.
+final _marketLimiterProvider = Provider(
+  (_) => FixedIntervalMarketRateLimiter(),
+);
+
 final marketQuoteRepositoryProvider = Provider<MarketQuoteRepository?>((ref) {
-  final client = ref.watch(kisClientProvider).valueOrNull;
+  final kis = ref.watch(kisClientProvider);
+  if (kis.isLoading) {
+    return const _MarketSourceHold(waiting: true);
+  }
+  if (kis.hasError) return const _MarketSourceHold(waiting: false);
+  final client = kis.requireValue;
   if (client != null) {
     return _LiveMarketQuoteRepository(
-      KisMarketRepository(client: LiveKisMarketClient(client)),
+      KisMarketRepository(
+        client: LiveKisMarketClient(client),
+        rateLimiter: ref.watch(_marketLimiterProvider),
+      ),
     );
   }
-  final kiwoomRepo = ref.watch(kiwoomRepositoryProvider).valueOrNull;
-  if (kiwoomRepo != null) {
-    return _KiwoomMarketQuoteRepository(kiwoomRepo);
+  final kiwoom = ref.watch(kiwoomRepositoryProvider);
+  if (kiwoom.isLoading) {
+    return const _MarketSourceHold(waiting: true, kiwoom: true);
   }
-  return null;
+  if (kiwoom.hasError) {
+    return const _MarketSourceHold(waiting: false, kiwoom: true);
+  }
+  final other = kiwoom.requireValue;
+  return other == null ? null : _KiwoomMarketQuoteRepository(other);
+});
+
+/// Both sources have to be explicitly unconfigured before we expose demo
+/// prices. A pending or failed lookup never falls through to another source.
+final class _MarketSourceHold implements MarketQuoteRepository {
+  const _MarketSourceHold({required this.waiting, this.kiwoom = false});
+  final bool waiting;
+  final bool kiwoom;
+
+  Future<List<T>> _blocked<T>() async => throw StateError('시세 연결 확인 실패');
+  @override
+  Future<List<MarketWatchItem>> getWatchQuotes(List<MarketSymbol> symbols) =>
+      _blocked();
+  @override
+  Future<List<MarketChartBar>> getChartBars(
+    MarketSymbol symbol,
+    MarketChartInterval interval,
+  ) => _blocked();
+  @override
+  Future<List<MarketChartBar>> getIndicatorChartBars(MarketSymbol symbol) =>
+      _blocked();
+}
+
+/// Synchronous labels must be able to report "checking". Data reads, including
+/// a one-shot .future read with no UI listener, instead await the clients.
+/// Watch their futures so replacing either source also retires pending reads.
+final resolvedMarketSourceProvider = FutureProvider<MarketQuoteRepository?>((
+  ref,
+) async {
+  if (ref.read(marketQuoteRepositoryProvider) is _MarketSourceHold) {
+    try {
+      final client = await ref.watch(kisClientProvider.future);
+      if (client == null) await ref.watch(kiwoomRepositoryProvider.future);
+    } catch (_) {
+      throw StateError('시세 연결 확인 실패');
+    }
+  }
+  return ref.watch(marketQuoteRepositoryProvider);
 });
 
 final marketRealtimeClientProvider = Provider<MarketRealtimeClient>((ref) {
@@ -160,6 +215,13 @@ final marketDataModeProvider = Provider<MarketDataMode>((ref) {
       supportsDailyBars: false,
     );
   }
+  if (repository is _MarketSourceHold) {
+    return MarketDataMode(
+      isDemo: false,
+      label: repository.waiting ? '연결 확인 중' : '연결 확인 실패',
+      supportsDailyBars: false,
+    );
+  }
   if (repository is _KiwoomMarketQuoteRepository) {
     return const MarketDataMode(
       isDemo: false,
@@ -185,9 +247,11 @@ final selectedMarketChartIntervalProvider = StateProvider<MarketChartInterval>(
 final marketWatchSnapshotProvider = FutureProvider<List<MarketWatchItem>>((
   ref,
 ) async {
-  final repository = ref.watch(marketQuoteRepositoryProvider);
+  final repository = await ref.watch(resolvedMarketSourceProvider.future);
   if (repository == null) return _demoWatchItems();
-  return repository.getWatchQuotes(defaultMarketSymbols);
+  return List.unmodifiable(
+    await repository.getWatchQuotes(defaultMarketSymbols),
+  );
 });
 
 /// Hide retained values during both refresh and source changes. Never
@@ -227,7 +291,7 @@ final selectedMarketChartBarsProvider = FutureProvider<List<MarketChartBar>>((
 ) async {
   final symbol = ref.watch(selectedMarketSymbolProvider);
   final interval = ref.watch(selectedMarketChartIntervalProvider);
-  final repository = ref.watch(marketQuoteRepositoryProvider);
+  final repository = await ref.watch(resolvedMarketSourceProvider.future);
   if (repository == null) return const [];
   final bars = await repository.getChartBars(symbol, interval);
   return _visibleChartBars(bars, interval);
@@ -264,6 +328,64 @@ final selectedMarketDetailSnapshotProvider =
         message: 'selected symbol is not in the current watchlist snapshot',
       );
     });
+
+/// All refresh entry points share the same finite work. Long-lived streams
+/// are restarted, not awaited. Older requests cannot clear a newer flight.
+final marketRefreshProvider = Provider<Future<void> Function()>((ref) {
+  Future<void>? running;
+  (MarketQuoteRepository?, MarketListing, MarketChartInterval) target() => (
+    ref.read(marketQuoteRepositoryProvider),
+    ref.read(selectedMarketSymbolProvider).listing,
+    ref.read(selectedMarketChartIntervalProvider),
+  );
+  var scope = target();
+
+  Future<void> refresh() async {
+    final source = ref.read(marketQuoteRepositoryProvider);
+    if (source is _MarketSourceHold && !source.waiting) {
+      if (source.kiwoom) {
+        if (ref.exists(kiwoomConfigProvider)) {
+          ref.invalidate(kiwoomConfigProvider);
+        }
+        if (ref.exists(kiwoomClientProvider)) {
+          ref.invalidate(kiwoomClientProvider);
+        }
+        ref.invalidate(kiwoomRepositoryProvider);
+      } else {
+        if (ref.exists(kisConfigProvider)) ref.invalidate(kisConfigProvider);
+        ref.invalidate(kisClientProvider);
+      }
+      ref.invalidate(resolvedMarketSourceProvider);
+    }
+    // Invalidating an uninitialized StreamProvider can itself open a
+    // subscription. The UI consumes the accumulated tape only.
+    if (ref.exists(selectedMarketRealtimeEventsProvider)) {
+      ref.invalidate(selectedMarketRealtimeEventsProvider);
+    }
+    if (ref.exists(selectedMarketRealtimeTapeProvider)) {
+      ref.invalidate(selectedMarketRealtimeTapeProvider);
+    }
+    final quotes = ref.refresh(marketWatchSnapshotProvider.future);
+    final chart = ref.refresh(selectedMarketChartBarsProvider.future);
+    try {
+      await (quotes, chart).wait;
+    } catch (_) {
+      // Each data provider retains its own error for the relevant retry UI.
+    }
+  }
+
+  return () {
+    final current = running;
+    if (current != null && scope == target()) return current;
+    final request = refresh();
+    scope = target();
+    running = request;
+    request.whenComplete(() {
+      if (identical(request, running)) running = null;
+    });
+    return request;
+  };
+});
 
 final selectedMarketRealtimeEventsProvider =
     StreamProvider<MarketRealtimeEvent>((ref) {
@@ -318,12 +440,14 @@ final class _KiwoomMarketQuoteRepository implements MarketQuoteRepository {
   ) async {
     final rows = <MarketWatchItem>[];
     for (final symbol in symbols) {
-      final fetchedAt = DateTime.now().toUtc();
       try {
         final cp = await _repository.getCurrentPrice(
           symbol: symbol.normalizedSymbol,
           exchange: symbol.normalizedExchange,
         );
+        if (cp.symbol.trim().toUpperCase() != symbol.normalizedSymbol) {
+          throw const FormatException('시세 종목 불일치');
+        }
         rows.add(
           MarketWatchItem(
             symbol: symbol,
@@ -335,7 +459,7 @@ final class _KiwoomMarketQuoteRepository implements MarketQuoteRepository {
               changeRate: cp.changeRate,
               volume: 0,
               volumeReported: false,
-              fetchedAt: fetchedAt,
+              fetchedAt: DateTime.now().toUtc(),
               status: MarketDataStatus.fresh,
             ),
           ),
@@ -352,7 +476,7 @@ final class _KiwoomMarketQuoteRepository implements MarketQuoteRepository {
               changeRate: 0,
               volume: 0,
               volumeReported: false,
-              fetchedAt: fetchedAt,
+              fetchedAt: DateTime.now().toUtc(),
               status: MarketDataStatus.unavailable,
               message: '키움 시세 조회 실패',
             ),

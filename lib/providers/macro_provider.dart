@@ -116,7 +116,7 @@ Future<MacroPutCallRatioSnapshot?> _safePutCallRatio(Ref ref) async {
 }
 
 Future<Map<String, List<MarketChartBar>>> _macroEtfBars(Ref ref) async {
-  final repository = ref.watch(marketQuoteRepositoryProvider);
+  final repository = await ref.watch(resolvedMarketSourceProvider.future);
   if (repository == null) return const {};
   const symbols = [
     MarketSymbol(symbol: 'SPY', name: 'SPDR S&P 500 ETF', exchange: 'AMEX'),

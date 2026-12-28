@@ -24,7 +24,7 @@ class CurrentView extends ConsumerWidget {
       return Center(
         child: TextButton.icon(
           icon: const Icon(Icons.refresh),
-          onPressed: () => ref.invalidate(marketWatchSnapshotProvider),
+          onPressed: () => ref.read(marketRefreshProvider)(),
           label: const Text('시세 조회 실패 · 다시 시도'),
         ),
       );
