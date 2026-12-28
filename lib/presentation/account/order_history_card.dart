@@ -31,7 +31,13 @@ class OrderHistoryCard extends StatefulWidget {
   State<OrderHistoryCard> createState() => _OrderHistoryCardState();
 }
 
-class _OrderHistoryCardState extends State<OrderHistoryCard> {
+class _OrderHistoryCardState extends State<OrderHistoryCard>
+    with AutomaticKeepAliveClientMixin {
+  // The two sibling lists share one vertical scroll view. Moving to fills
+  // must not reset a pending filter. Statement keys revoke both on refresh.
+  @override
+  bool get wantKeepAlive => true;
+
   static const page = 25;
   final search = TextEditingController();
   int limit = page;
@@ -51,6 +57,7 @@ class _OrderHistoryCardState extends State<OrderHistoryCard> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final history = widget.history;
     final pending = history.kind == OrderHistoryKind.pending;
     final name = pending ? '미체결' : '체결';

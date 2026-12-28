@@ -913,6 +913,114 @@ void main() {
     },
   );
 
+  testWidgets(
+    'order and fill conditions survive scrolling between both lists on one statement',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(350, 710));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final snapshot = AccountSnapshot(
+        environment: 'mock',
+        scopeKey: mockScope.key,
+        fetchedAt: _accountSnapshot.fetchedAt,
+        balance: _accountSnapshot.balance,
+        pendingOrders: [
+          for (final number in ['QA88', 'QA99'])
+            PendingOrder(
+              symbol: 'SOXL',
+              exchange: 'AMEX',
+              qty: '4',
+              remainingQty: '4',
+              price: 40,
+              orderTime: '110000',
+              tradingDate: '20260515',
+              side: 'buy',
+              orderNo: number,
+            ),
+        ],
+        filledOrders: [
+          for (final i in [1, 2, 3, 4, 5])
+            FilledOrder(
+              orderNo: 'F$i',
+              symbol: 'QQQ',
+              exchange: 'NASD',
+              side: 'sell',
+              ordQty: '$i',
+              filledQty: '$i',
+              filledPrice: 80,
+              orderTime: '100100',
+              tradingDate: '20260515',
+            ),
+        ],
+      );
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...accountIdentityFixture(clock: () => snapshot.fetchedAt),
+            accountSnapshotProvider.overrideWith((_) async => snapshot),
+            unknownOrderResolutionProvider.overrideWith((_) async {}),
+            dongpaStateProvider.overrideWith((_) async => _dongpaState()),
+          ],
+          child: MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(1.6),
+                disableAnimations: true,
+              ),
+              child: child!,
+            ),
+            home: const Scaffold(body: AccountTab()),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('account-section-tab-orders')));
+      await t.pumpAndSettle();
+      final vertical = find
+          .byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+          )
+          .first;
+      Finder key(String id) => find.byKey(ValueKey(id));
+      Future<void> show(Finder target, {bool up = false}) async {
+        if (target.evaluate().isEmpty) {
+          await t.scrollUntilVisible(
+            target,
+            up ? -300 : 300,
+            scrollable: vertical,
+          );
+        }
+        await Scrollable.ensureVisible(t.element(target), alignment: .4);
+        await t.pumpAndSettle();
+      }
+
+      Future<void> search(Finder field, String value) async {
+        await show(field);
+        await t.enterText(field, value);
+        await t.pump();
+        FocusManager.instance.primaryFocus?.unfocus();
+        // enterText caches the last editable even after losing focus.
+        t.binding.focusedEditable = null;
+        await t.pumpAndSettle();
+      }
+
+      final pending = key('account-pending-search'),
+          fills = key('account-fills-search');
+      await search(pending, 'QA88');
+      expect(find.textContaining('매수 잔량 합계 4주'), findsOneWidget);
+      await search(fills, 'QQQ NASD');
+      expect(find.textContaining('매도 체결 수량 합계 15주'), findsOneWidget);
+      await show(key('account-fills-row-4'));
+      await search(fills, 'F2');
+      expect(find.textContaining('매도 체결 수량 합계 2주'), findsOneWidget);
+      await show(pending, up: true);
+      expect(t.widget<TextField>(pending).controller!.text, 'QA88');
+      expect(find.textContaining('매수 잔량 합계 4주'), findsOneWidget);
+      await show(fills);
+      expect(t.widget<TextField>(fills).controller!.text, 'F2');
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('Account filled orders shows rows beyond previous 20 cap', (
     tester,
   ) async {
