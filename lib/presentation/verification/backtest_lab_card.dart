@@ -18,7 +18,6 @@ import '../../domain/backtest/backtest_data_contract.dart';
 import '../../domain/backtest/backtest_series.dart';
 import '../../domain/backtest/backtest_trade_book.dart';
 import '../../domain/backtest/backtest_stat_reliability.dart';
-import '../../domain/backtest/backtest_stats.dart';
 import '../../domain/backtest/monte_carlo.dart';
 import '../../domain/breakout/breakout_config.dart';
 import '../../domain/dongpa/dongpa_config.dart';
@@ -37,6 +36,7 @@ import '../widgets/korean_text.dart';
 import '../widgets/metric_sentiment.dart';
 import '../widgets/money_text.dart' show formatUsd;
 import 'backtest_cash_review.dart';
+import 'backtest_cost_trials.dart';
 import 'backtest_timeline_card.dart';
 import 'backtest_trades_card.dart';
 import 'lab_metrics.dart';
@@ -672,11 +672,7 @@ class _BacktestLabPanelState extends ConsumerState<_BacktestLabPanel> {
               prepared != null &&
               identical(result, _executedResult) &&
               identical(result.scenario, prepared.scenario))
-            _CostCheck(
-              key: ObjectKey(result),
-              prepared: prepared,
-              result: result,
-            ),
+            BacktestCostTrials(prepared: prepared, result: result),
           const SizedBox(height: 8),
           const Text(
             'USD 일봉 종가 기준입니다. 전략은 설정 수수료와 SEC 수수료, 편도 추가 비용을 반영합니다. '
@@ -1103,82 +1099,6 @@ class _Headline extends StatelessWidget {
 
 /// This calculation is local to the displayed result. Editing inputs or
 /// replacing the result disposes the pending comparison.
-class _CostCheck extends ConsumerStatefulWidget {
-  const _CostCheck({super.key, required this.prepared, required this.result});
-  final PreparedBacktestRun prepared;
-  final BacktestRunResult result;
-
-  @override
-  ConsumerState<_CostCheck> createState() => _CostCheckState();
-}
-
-class _CostCheckState extends ConsumerState<_CostCheck> {
-  bool _running = false;
-  bool _failed = false;
-  BacktestStats? _stress;
-
-  Future<void> _run() async {
-    if (_running) return;
-    setState(() {
-      _running = true;
-      _failed = false;
-    });
-    try {
-      final stats = await ref
-          .read(backtestLabRunnerProvider)
-          .stressCosts(widget.prepared);
-      if (mounted) setState(() => _stress = stats);
-    } catch (_) {
-      if (mounted) setState(() => _failed = true);
-    } finally {
-      if (mounted) setState(() => _running = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final total = widget.prepared.costModel.extraCostPerSideBps + costStressBps;
-    if (total > 1000) return const SizedBox.shrink();
-    final stats = _stress;
-    if (stats != null) {
-      final diff = _points(
-        stats.totalReturnRate - widget.result.stats.totalReturnRate,
-      );
-      final skipped = stats.cashBlockedBuys == 0
-          ? ''
-          : '\n가용 현금·분할 한도 부족으로 매수 ${stats.cashBlockedBuys}건 제외';
-      return Semantics(
-        liveRegion: true,
-        child: Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: KoreanText(
-            '편도 추가 비용을 ${_bp(total)}bp로 높이면\n'
-            '수익률 ${_pct(stats.totalReturnRate)} ($diff) · 최대 낙폭 ${_pct(-stats.maxDrawdownRate)} · 청산 ${stats.tradeCount}건$skipped',
-            key: const ValueKey('backtest-lab-stress-result'),
-            style: _note.copyWith(
-              color: AppColors.textPrimary,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-      );
-    }
-    return OutlinedButton.icon(
-      key: const ValueKey('backtest-lab-stress-button'),
-      onPressed: _running ? null : _run,
-      style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
-      icon: const Icon(Icons.compare_arrows_rounded),
-      label: Text(
-        _running
-            ? '비용 비교 중…'
-            : _failed
-            ? '비교 재시도'
-            : '편도 +${_bp(costStressBps)}bp 비교',
-      ),
-    );
-  }
-}
-
 double _axisStep(double target) {
   final base = math.pow(10, (math.log(target) / math.ln10).floor()).toDouble();
   return [1, 2, 5, 10]

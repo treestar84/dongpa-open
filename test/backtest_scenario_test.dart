@@ -239,6 +239,209 @@ void main() {
     );
   });
 
+  group('추가 비용 단계 비교', () {
+    final runner = _runnerWithFailingService();
+    final base = _dongpaV2Settings(dates[100]);
+    final settings = DongpaV2Settings(
+      startDate: base.startDate,
+      initialCapital: base.initialCapital,
+      periods: [
+        for (final (i, rate) in [
+          (100, .0003123),
+          (145, .002341),
+          (204, .00093),
+        ])
+          DongpaV2ConfigPeriod.fromJson({
+            ...base.periods.single.toJson(),
+            'effective_date': _dateStr(dates[i]),
+            'commission_rate': rate,
+            'sec_fee_rate': .000021,
+          }),
+      ],
+      adjustments: [
+        for (final i in [102, 142, 163])
+          DongpaV2CashAdjustment(
+            id: 'adjust-$i',
+            date: dates[i],
+            amount: i.toDouble(),
+            createdAt: DateTime.utc(2026, 1, 1),
+            type: i.isEven
+                ? DongpaV2AdjustmentType.seedIncrease
+                : DongpaV2AdjustmentType.manualWithdrawal,
+          ),
+      ],
+    );
+    Future<PreparedBacktestRun> prepare(BacktestStrategy kind, double bps) =>
+        runner.prepare(
+          scenario: BacktestScenario(
+            strategy: kind,
+            startDate: dates[120],
+            endDate: dates[235],
+            extraCostPerSideBps: bps,
+            dongpaV2Override: settings,
+          ),
+          dongpaBaseConfig: dongpaConfig,
+          dongpaV2BaseSettings: base,
+          breakoutBaseConfig: breakoutConfig,
+          dongpaPriceData: priceData,
+        );
+
+    for (final kind in BacktestStrategy.values) {
+      for (final original in [0.0, 2.0, 7.0]) {
+        test(
+          '${kind.name} · 원래 ${original}bp에서 네 개 증분을 새로 준비한 실행과 정확히 대조',
+          () async {
+            final prepared = await prepare(kind, original);
+            expect(prepared.canExecute, isTrue);
+            final snapshot = prepared.dongpaV2Settings?.toJson();
+            final initialPrices = List.of(prepared.prices);
+            final reference = await runner.execute(prepared);
+            if (kind == BacktestStrategy.dongpaV2) {
+              expect(identical(prepared.v2CostBasis, settings), isTrue);
+              expect(
+                prepared.v2CostBasis!.periods.clear,
+                throwsUnsupportedError,
+              );
+              expect(
+                prepared.v2CostBasis!.adjustments.clear,
+                throwsUnsupportedError,
+              );
+              expect(prepared.dongpaV2Settings!.periods, hasLength(3));
+              expect(prepared.dongpaV2Settings!.adjustments, hasLength(2));
+              expect(reference.cumulativeContributions, 142);
+              expect(
+                reference.cumulativeWithdrawals,
+                greaterThanOrEqualTo(163),
+              );
+              expect(prepared.dongpaV2Settings!.startDate, dates[120]);
+              expect(reference.hasAlignedBenchmark, isTrue);
+            }
+            for (final delta in [5.0, 10.0, 25.0, 50.0]) {
+              final trial = await runner.stressCosts(
+                prepared,
+                additionalBps: delta,
+              );
+              final other = await prepare(kind, original + delta);
+              expect(
+                other.provenance.marketDataSha256,
+                prepared.provenance.marketDataSha256,
+              );
+              final truth = await runner.execute(other);
+              expect(trial.totalReturnRate, truth.stats.totalReturnRate);
+              expect(trial.maxDrawdownRate, truth.stats.maxDrawdownRate);
+              expect(trial.tradeCount, truth.stats.tradeCount);
+              expect(trial.cashBlockedBuys, truth.stats.cashBlockedBuys);
+              expect(trial.expectancy, truth.stats.expectancy);
+              expect(prepared.costModel.extraCostPerSideBps, original);
+              expect(prepared.dongpaV2Settings?.toJson(), snapshot);
+              expect(prepared.prices, initialPrices);
+            }
+            final repeated = await runner.execute(prepared);
+            expect(
+              repeated.stats.totalReturnRate,
+              reference.stats.totalReturnRate,
+            );
+            expect(
+              repeated.stats.cashBlockedBuys,
+              reference.stats.cashBlockedBuys,
+            );
+          },
+          timeout: const Timeout(Duration(minutes: 2)),
+        );
+      }
+
+      test('${kind.name} · 상한 직전·정확히 1,000bp·초과 및 비유한 증분', () async {
+        final start = await prepare(kind, 950);
+        for (final delta in [49.999999, 50.0]) {
+          final stress = await runner.stressCosts(start, additionalBps: delta);
+          final normal = await runner.execute(await prepare(kind, 950 + delta));
+          expect(stress.totalReturnRate, normal.stats.totalReturnRate);
+        }
+        for (final delta in [
+          50.000001,
+          -.001,
+          double.nan,
+          double.infinity,
+          double.negativeInfinity,
+        ]) {
+          await expectLater(
+            runner.stressCosts(start, additionalBps: delta),
+            throwsStateError,
+          );
+        }
+      });
+    }
+    PreparedBacktestRun replace(
+      PreparedBacktestRun source, {
+      DongpaV2Settings? basis,
+      double? scenarioBps,
+      double? capital,
+      DongpaConfig? effective,
+      DateTime? end,
+    }) => PreparedBacktestRun(
+      scenario: scenarioBps == null
+          ? source.scenario
+          : BacktestScenario(
+              strategy: source.scenario.strategy,
+              startDate: source.scenario.startDate,
+              endDate: source.scenario.endDate,
+              extraCostPerSideBps: scenarioBps,
+            ),
+      prices: source.prices,
+      weekModes: source.weekModes,
+      dongpaV2WeeklyRsi: source.dongpaV2WeeklyRsi,
+      observedClosedWeekdays: source.observedClosedWeekdays,
+      simulationEnd: end ?? source.simulationEnd,
+      initialCapital: capital ?? source.initialCapital,
+      coverage: source.coverage,
+      provenance: source.provenance,
+      costModel: source.costModel,
+      dongpaConfig: effective ?? source.dongpaConfig,
+      dongpaV2Settings: source.dongpaV2Settings,
+      v2CostBasis: basis,
+      breakoutConfig: source.breakoutConfig,
+    );
+
+    test('V2 원본이나 후반기 수수료가 다르면 추가 실험만 보류하고 원래 실행을 보존', () async {
+      final input = await prepare(BacktestStrategy.dongpaV2, 2);
+      final alternate = DongpaV2Settings(
+        startDate: settings.startDate,
+        initialCapital: settings.initialCapital,
+        periods: [
+          ...settings.periods.take(2),
+          DongpaV2ConfigPeriod.fromJson({
+            ...settings.periods.last.toJson(),
+            'commission_rate': 0.003,
+          }),
+        ],
+        adjustments: settings.adjustments,
+      );
+      for (final invalid in [
+        replace(input),
+        replace(input, basis: alternate),
+        replace(input, basis: input.dongpaV2Settings),
+      ]) {
+        await expectLater(runner.stressCosts(invalid), throwsStateError);
+        expect((await runner.execute(invalid)).hasAlignedBenchmark, isTrue);
+      }
+    });
+    test('기록과 시나리오의 원래 비용, 기간, 자본과 엔진 수수료 불일치를 보류', () async {
+      final input = await prepare(BacktestStrategy.dongpa, 7);
+      for (final invalid in [
+        for (final bps in [2.0, -1.0, double.nan, double.infinity, 1001.0])
+          replace(input, scenarioBps: bps),
+        replace(
+          input,
+          effective: input.dongpaConfig!.copyWith(commissionRate: 0.005),
+        ),
+        replace(input, end: dates[230]),
+        replace(input, capital: 100),
+      ]) {
+        await expectLater(runner.stressCosts(invalid), throwsStateError);
+      }
+    });
+  });
+
   for (final strategy in BacktestStrategy.values) {
     test('${strategy.name} 같은 입력의 편도 +10bp가 독립 재실행과 같다', () async {
       final runner = _runnerWithFailingService();
@@ -826,6 +1029,12 @@ void main() {
         contains('V2_START_BEFORE_INCEPTION'),
       );
       expect(prepared.dongpaV2Settings!.startDate, inception);
+      for (final step in costStressSteps) {
+        await expectLater(
+          runner.stressCosts(prepared, additionalBps: step),
+          throwsStateError,
+        );
+      }
     });
 
     test('과거 수요일 컷오프는 미래 QQQ 종가와 해시에 영향받지 않는다', () async {

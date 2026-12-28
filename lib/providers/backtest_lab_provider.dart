@@ -6,6 +6,7 @@
 // 유지되고 참고용이다(report-only).
 import 'dart:isolate';
 
+import 'package:collection/collection.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/time.dart';
@@ -25,6 +26,7 @@ import '../domain/backtest/backtest_data_contract.dart';
 import '../domain/backtest/backtest_engine_version.dart';
 import '../domain/backtest/backtest_series.dart';
 import '../domain/backtest/backtest_stats.dart';
+import '../domain/backtest/backtest_trade_book.dart';
 import '../domain/backtest/benchmark.dart';
 import '../domain/backtest/backtest_validation.dart';
 import '../domain/backtest/monte_carlo.dart';
@@ -328,6 +330,8 @@ Future<List<BreakoutSimRow>> _simulateBreakoutInIsolate(
 );
 
 const costStressBps = 10.0;
+const costStressSteps = [5.0, costStressBps, 25.0, 50.0];
+const maxAdditionalCostBps = 1000.0;
 
 bool validBacktestSymbol(String value) =>
     RegExp(r'^[A-Z0-9]+([.-][A-Z0-9]+)*$').hasMatch(value);
@@ -368,7 +372,7 @@ class BacktestLabRunner {
       );
     }
     final extra = scenario.extraCostPerSideBps;
-    if (!extra.isFinite || extra < 0 || extra > 1000) {
+    if (!extra.isFinite || extra < 0 || extra > maxAdditionalCostBps) {
       throw ArgumentError.value(
         extra,
         'extraCostPerSideBps',
@@ -646,26 +650,128 @@ class BacktestLabRunner {
       ),
       dongpaConfig: dongpaConfig,
       dongpaV2Settings: dongpaV2Settings,
+      v2CostBasis: isDongpaV2 ? baseDongpaV2 : null,
       breakoutConfig: breakoutConfig,
     );
   }
 
-  /// Re-execute the same verified bars, warm-up and settings. Additional cost
-  /// applies to both sides, so quantities and later trades can change.
-  Future<BacktestStats> stressCosts(PreparedBacktestRun prepared) async {
-    if (prepared.costModel.extraCostPerSideBps + costStressBps > 1000) {
-      throw StateError('추가 비용 합계가 편도 1,000bp를 넘습니다.');
+  /// Only the surcharge changes. Validate the original configuration before
+  /// each trial, including every V2 period and the filtered cash movements.
+  double _trialTotal(PreparedBacktestRun run, double additional) {
+    final cost = run.costModel;
+    final original = cost.extraCostPerSideBps;
+    final total = original + additional;
+    if (!original.isFinite ||
+        original < 0 ||
+        !additional.isFinite ||
+        additional < 0 ||
+        total > maxAdditionalCostBps ||
+        run.scenario.extraCostPerSideBps != original) {
+      throw StateError('비교할 편도 추가 비용과 합계 한도 1,000bp를 확인하세요.');
     }
-    final series = await _simulate(prepared, extraBps: costStressBps);
-    return computeStatsFromSeries(
-      timeWeightedSeries(series),
+    final rate = cost.baseCommissionRate;
+    final fees = cost.secFeeRate;
+    if (!run.canExecute ||
+        run.simulationEnd != run.coverage.effectiveEnd ||
+        !run.initialCapital.isFinite ||
+        run.initialCapital <= 0 ||
+        !rate.isFinite ||
+        rate < 0 ||
+        !fees.isFinite ||
+        fees < 0 ||
+        cost.effectiveCommissionRate != rate + original / 10000 ||
+        rate + total / 10000 + fees >= 1) {
+      throw StateError('비교에 필요한 실행 범위와 비용 기준을 확인할 수 없습니다.');
+    }
+
+    void check(double capital, double commission, double sec) {
+      if (capital != run.initialCapital ||
+          commission != cost.effectiveCommissionRate ||
+          sec != fees) {
+        throw StateError('준비한 자본과 수수료가 실행 자료와 다릅니다.');
+      }
+    }
+
+    switch (run.scenario.strategy) {
+      case BacktestStrategy.dongpa:
+        final config = run.dongpaConfig;
+        if (config == null || config.startDate != run.scenario.startDate) {
+          throw StateError('동파 설정을 확인할 수 없습니다.');
+        }
+        check(config.initialCapital, config.commissionRate, config.secFeeRate);
+      case BacktestStrategy.breakout:
+        final config = run.breakoutConfig;
+        if (config == null || config.startDate != run.scenario.startDate) {
+          throw StateError('돌파 설정을 확인할 수 없습니다.');
+        }
+        check(config.initialCapital, config.commissionRate, config.secFeeRate);
+      case BacktestStrategy.dongpaV2:
+        final basis = run.v2CostBasis;
+        final effective = run.dongpaV2Settings;
+        if (basis == null || effective == null) {
+          throw StateError('V2 기간별 기본 수수료가 없습니다.');
+        }
+        final start = run.scenario.startDate.isBefore(basis.startDate)
+            ? basis.startDate
+            : run.scenario.startDate;
+        final first = basis.effectiveAt(start);
+        check(
+          basis.initialCapital,
+          first.commissionRate + original / 10000,
+          first.secFeeRate,
+        );
+        if (first.commissionRate != rate ||
+            basis.periods.any(
+              (p) => p.commissionRate + total / 10000 + p.secFeeRate >= 1,
+            ) ||
+            !const DeepCollectionEquality().equals(
+              _backtestDongpaV2Settings(
+                basis,
+                startDate: start,
+                extraCostPerSideBps: original,
+              ).toJson(),
+              effective.toJson(),
+            )) {
+          throw StateError('V2 기간별 비용과 준비한 설정을 대조할 수 없습니다.');
+        }
+    }
+    return total;
+  }
+
+  /// Re-execute the same bars and warm-up. A different cost may change
+  /// affordable quantities, trade count and every subsequent trade.
+  Future<BacktestStats> stressCosts(
+    PreparedBacktestRun prepared, {
+    double additionalBps = costStressBps,
+  }) async {
+    final total = _trialTotal(prepared, additionalBps);
+    final series = await _simulate(prepared, trialTotalBps: total);
+    final performance = timeWeightedSeries(series);
+    final stats = computeStatsFromSeries(
+      performance,
       totalBars: prepared.coverage.resultBarCount,
     );
+    final trades = BacktestTradeBook(
+      series.trades,
+      start: prepared.coverage.effectiveStart,
+      end: prepared.simulationEnd,
+    );
+    if (performance.equity.length != prepared.coverage.resultBarCount + 1 ||
+        performance.equity.last.date != prepared.simulationEnd ||
+        performance.equity.any((p) => !p.equity.isFinite || p.equity < 0) ||
+        !trades.matchesSummary(stats.tradeCount) ||
+        !(stats.totalReturnRate * 100).isFinite ||
+        !stats.maxDrawdownRate.isFinite ||
+        stats.maxDrawdownRate < 0 ||
+        stats.maxDrawdownRate > 1) {
+      throw StateError('비교할 일별 성과와 거래를 확인할 수 없습니다.');
+    }
+    return stats;
   }
 
   Future<BacktestSeries> _simulate(
     PreparedBacktestRun prepared, {
-    double extraBps = 0,
+    double? trialTotalBps,
   }) async {
     if (!prepared.canExecute) {
       final reasons = prepared.coverage.issues
@@ -677,14 +783,16 @@ class BacktestLabRunner {
         '${reasons.isEmpty ? '' : ' ($reasons)'}.',
       );
     }
+    final trialRate = trialTotalBps == null
+        ? null
+        : prepared.costModel.baseCommissionRate + trialTotalBps / 10000;
     final BacktestSeries rawSeries;
     switch (prepared.scenario.strategy) {
       case BacktestStrategy.dongpa:
         final rows = await _simulateDongpaInIsolate(
-          prepared.dongpaConfig!.copyWith(
-            commissionRate:
-                prepared.dongpaConfig!.commissionRate + extraBps / 10000,
-          ),
+          trialRate == null
+              ? prepared.dongpaConfig!
+              : prepared.dongpaConfig!.copyWith(commissionRate: trialRate),
           prepared.prices,
           prepared.weekModes,
           prepared.observedClosedWeekdays,
@@ -693,12 +801,12 @@ class BacktestLabRunner {
         rawSeries = seriesFromSimRows(rows);
       case BacktestStrategy.dongpaV2:
         final state = await _simulateDongpaV2InIsolate(
-          extraBps == 0
+          trialTotalBps == null
               ? prepared.dongpaV2Settings!
               : _backtestDongpaV2Settings(
-                  prepared.dongpaV2Settings!,
+                  prepared.v2CostBasis!,
                   startDate: prepared.dongpaV2Settings!.startDate,
-                  extraCostPerSideBps: extraBps,
+                  extraCostPerSideBps: trialTotalBps,
                 ),
           prepared.prices,
           prepared.dongpaV2WeeklyRsi,
@@ -707,10 +815,9 @@ class BacktestLabRunner {
         rawSeries = seriesFromDongpaV2State(state);
       case BacktestStrategy.breakout:
         final rows = await _simulateBreakoutInIsolate(
-          prepared.breakoutConfig!.copyWith(
-            commissionRate:
-                prepared.breakoutConfig!.commissionRate + extraBps / 10000,
-          ),
+          trialRate == null
+              ? prepared.breakoutConfig!
+              : prepared.breakoutConfig!.copyWith(commissionRate: trialRate),
           prepared.prices,
           prepared.simulationEnd,
         );
@@ -917,7 +1024,13 @@ final backtestLabResultProvider = StateProvider<BacktestRunResult?>(
 /// Independent of the panel's lifetime. Closing an otherwise uncontested run
 /// must still deliver its result, while a new edit or run owns the same slot.
 class BacktestActivity {
-  Object? _latest;
+  Object _latest = Object();
+
+  /// Observe the current run without replacing it when starting a diagnostic.
+  bool Function() observe() {
+    final ticket = _latest;
+    return () => identical(ticket, _latest);
+  }
 
   bool Function() begin() {
     final ticket = Object();
@@ -925,7 +1038,7 @@ class BacktestActivity {
     return () => identical(_latest, ticket);
   }
 
-  void supersede() => _latest = null;
+  void supersede() => _latest = Object();
 }
 
 final backtestActivityProvider = Provider<BacktestActivity>((ref) {

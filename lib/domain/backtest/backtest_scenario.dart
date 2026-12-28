@@ -94,6 +94,7 @@ class PreparedBacktestRun {
     required this.costModel,
     this.dongpaConfig,
     this.dongpaV2Settings,
+    this.v2CostBasis,
     this.breakoutConfig,
   });
 
@@ -109,6 +110,10 @@ class PreparedBacktestRun {
   final BacktestCostModelSnapshot costModel;
   final DongpaConfig? dongpaConfig;
   final DongpaV2Settings? dongpaV2Settings;
+
+  /// Immutable schedule before the scenario's surcharge. Never reconstructed
+  /// by subtracting floating-point rates from the prepared configuration.
+  final DongpaV2Settings? v2CostBasis;
   final BreakoutConfig? breakoutConfig;
 
   bool get canExecute => coverage.canExecute;
